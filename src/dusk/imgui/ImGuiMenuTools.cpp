@@ -93,7 +93,6 @@ namespace dusk {
             }
 
             WGPUTexture depthTex = aurora_get_depth_texture();
-            const auto& texViews = self->m_collector.texture_views();
             if (self->m_tlasBuilder.is_ready()) {
                 const bool dynReady = dynUploaded && self->m_bvhBuilder.is_ready();
                 self->m_aoPass.execute_tlas(device, encoder, depthTex, camData,
@@ -103,8 +102,7 @@ namespace dusk {
                                             self->m_tlasBuilder.blas_tri_buf(),
                                             dynReady ? self->m_bvhBuilder.node_buf() : nullptr,
                                             dynReady ? self->m_bvhBuilder.tri_buf()  : nullptr,
-                                            dynReady ? self->m_bvhBuilder.last_stats().nodeCount : 0u,
-                                            texViews);
+                                            dynReady ? self->m_bvhBuilder.last_stats().nodeCount : 0u);
 
                 // Shadow pass: one ray per pixel toward the sun/light source.
                 if (self->m_shadowEnabled) {

@@ -34,8 +34,7 @@ public:
                       const GeometryCollector::CameraData& cam,
                       WGPUBuffer tlasNodeBuf, WGPUBuffer instanceBuf,
                       WGPUBuffer blasNodeBuf, WGPUBuffer blasTriBuf,
-                      WGPUBuffer dynNodeBuf, WGPUBuffer dynTriBuf, uint32_t dynNodeCount,
-                      const std::vector<void*>& texViews);
+                      WGPUBuffer dynNodeBuf, WGPUBuffer dynTriBuf, uint32_t dynNodeCount);
 
     // Run the shadow compute pass using the same BLAS/TLAS BVH as execute_tlas.
     // Traces one ray per pixel from the surface toward cam.lightWorldPos and writes
@@ -118,13 +117,6 @@ private:
     WGPUTextureView     m_shadowView             = nullptr;
     bool                m_shadowReady            = false;  // true after first dispatch
     float               m_lastLightViewPos[3]    = {};     // for debug display
-
-    // Alpha-texture sampler + 1×1 opaque-white fallback (pad empty slots).
-    WGPUSampler     m_alphaSampler = nullptr;
-    WGPUTexture     m_fallbackTex  = nullptr;
-    WGPUTextureView m_fallbackView = nullptr;
-    // Per-frame snapshot of texture_views() — invalidates bind group on change.
-    std::vector<void*> m_lastTexViews;
 
     uint32_t m_width  = 0;
     uint32_t m_height = 0;

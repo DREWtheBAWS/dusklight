@@ -212,24 +212,15 @@ struct Camera {
 @group(0) @binding(3) var               t_depth        : texture_depth_2d;
 @group(0) @binding(4) var               ao_out         : texture_storage_2d<rgba8unorm, write>;
 @group(0) @binding(5) var               limits_out     : texture_storage_2d<rgba8unorm, write>;
-@group(0) @binding(6) var               s_alpha        : sampler;
-@group(0) @binding(7) var<storage, read> blas_nodes     : array<AcNode>;
-@group(0) @binding(8) var<storage, read> blas_tris      : array<BlasTri>;
+@group(0) @binding(6) var<storage, read> blas_nodes     : array<AcNode>;
+@group(0) @binding(7) var<storage, read> blas_tris      : array<BlasTri>;
 )";
-    // Alpha textures: same 16 slots as LBVH for future UV support.
-    for (int i = 0; i < 16; ++i) {
-        s += "@group(0) @binding(";
-        s += std::to_string(9 + i);
-        s += ") var t_alpha_";
-        s += std::to_string(i);
-        s += " : texture_2d<f32>;\n";
-    }
-    // Dynamic LBVH bindings (bindings 25 and 26).
+    // Dynamic LBVH bindings (bindings 8 and 9).
     // LbvhNode matches GpuBvhNode layout (48 bytes) with left/right children for stack traversal.
     // DynBlasTri matches GpuTriangle layout (80 bytes) from GpuBvhBuilder; only positions read.
     s += R"(
-@group(0) @binding(25) var<storage, read> dyn_blas_nodes : array<LbvhNode>;
-@group(0) @binding(26) var<storage, read> dyn_blas_tris  : array<DynBlasTri>;
+@group(0) @binding(8) var<storage, read> dyn_blas_nodes : array<LbvhNode>;
+@group(0) @binding(9) var<storage, read> dyn_blas_tris  : array<DynBlasTri>;
 
 struct LbvhNode {
     bounds_min  : vec3<f32>,  // offset 0
@@ -718,9 +709,6 @@ AoPass::~AoPass() {
     if (m_limTex)         wgpuTextureRelease(m_limTex);
     if (m_aoView)         wgpuTextureViewRelease(m_aoView);
     if (m_aoTex)          wgpuTextureRelease(m_aoTex);
-    if (m_fallbackView)   wgpuTextureViewRelease(m_fallbackView);
-    if (m_fallbackTex)    wgpuTextureRelease(m_fallbackTex);
-    if (m_alphaSampler)   wgpuSamplerRelease(m_alphaSampler);
     if (m_cameraUbo)      wgpuBufferRelease(m_cameraUbo);
 
 }
@@ -736,9 +724,8 @@ void AoPass::ensure_tlas_pipeline(WGPUDevice device) {
     smDesc.nextInChain = &wgslSrc.chain;
     WGPUShaderModule sm = wgpuDeviceCreateShaderModule(device, &smDesc);
 
-    // 9 fixed bindings (0-8) + 1 sampler (6) + 16 alpha textures (9-24)
-    // + 2 dynamic LBVH buffers (25-26) = 27 total
-    WGPUBindGroupLayoutEntry entries[27] = {};
+    // 8 fixed bindings (0-7) + 2 dynamic LBVH buffers (8-9) = 10 total
+    WGPUBindGroupLayoutEntry entries[10] = {};
 
     // 0: TLAS nodes
     entries[0].binding = 0; entries[0].visibility = WGPUShaderStage_Compute;
@@ -763,31 +750,21 @@ void AoPass::ensure_tlas_pipeline(WGPUDevice device) {
     entries[5].storageTexture.access        = WGPUStorageTextureAccess_WriteOnly;
     entries[5].storageTexture.format        = WGPUTextureFormat_RGBA8Unorm;
     entries[5].storageTexture.viewDimension = WGPUTextureViewDimension_2D;
-    // 6: Sampler
+    // 6: Monolithic BLAS nodes (static geometry only)
     entries[6].binding = 6; entries[6].visibility = WGPUShaderStage_Compute;
-    entries[6].sampler.type = WGPUSamplerBindingType_Filtering;
-    // 7: Monolithic BLAS nodes (static geometry only)
+    entries[6].buffer.type = WGPUBufferBindingType_ReadOnlyStorage;
+    // 7: Monolithic BLAS tris (static geometry only)
     entries[7].binding = 7; entries[7].visibility = WGPUShaderStage_Compute;
     entries[7].buffer.type = WGPUBufferBindingType_ReadOnlyStorage;
-    // 8: Monolithic BLAS tris (static geometry only)
+    // 8: Dynamic LBVH nodes (skinned geo, GPU LBVH format — empty dummy when no dyn geo)
     entries[8].binding = 8; entries[8].visibility = WGPUShaderStage_Compute;
     entries[8].buffer.type = WGPUBufferBindingType_ReadOnlyStorage;
-    // 9-24: Alpha textures
-    for (int i = 0; i < 16; ++i) {
-        entries[9 + i].binding               = 9 + i;
-        entries[9 + i].visibility            = WGPUShaderStage_Compute;
-        entries[9 + i].texture.sampleType    = WGPUTextureSampleType_Float;
-        entries[9 + i].texture.viewDimension = WGPUTextureViewDimension_2D;
-    }
-    // 25: Dynamic LBVH nodes (skinned geo, GPU LBVH format — empty dummy when no dyn geo)
-    entries[25].binding = 25; entries[25].visibility = WGPUShaderStage_Compute;
-    entries[25].buffer.type = WGPUBufferBindingType_ReadOnlyStorage;
-    // 26: Dynamic LBVH tris (GpuTriangle 80-byte format, positions only used)
-    entries[26].binding = 26; entries[26].visibility = WGPUShaderStage_Compute;
-    entries[26].buffer.type = WGPUBufferBindingType_ReadOnlyStorage;
+    // 9: Dynamic LBVH tris (GpuTriangle 80-byte format, positions only used)
+    entries[9].binding = 9; entries[9].visibility = WGPUShaderStage_Compute;
+    entries[9].buffer.type = WGPUBufferBindingType_ReadOnlyStorage;
 
     WGPUBindGroupLayoutDescriptor bglDesc{};
-    bglDesc.entryCount = 27;
+    bglDesc.entryCount = 10;
     bglDesc.entries    = entries;
     m_tlasBgl = wgpuDeviceCreateBindGroupLayout(device, &bglDesc);
 
@@ -1316,29 +1293,21 @@ void AoPass::rebuild_tlas_bind_group(WGPUDevice device) {
     WGPUBuffer dynNodeBuf = m_tlasLastDynNodeBuf ? m_tlasLastDynNodeBuf : m_dynDummyNodeBuf;
     WGPUBuffer dynTriBuf  = m_tlasLastDynTriBuf  ? m_tlasLastDynTriBuf  : m_dynDummyTriBuf;
 
-    WGPUBindGroupEntry entries[27] = {};
+    WGPUBindGroupEntry entries[10] = {};
     entries[0].binding = 0; entries[0].buffer = m_tlasLastNodeBuf;     entries[0].size = WGPU_WHOLE_SIZE;
     entries[1].binding = 1; entries[1].buffer = m_tlasLastInstBuf;     entries[1].size = WGPU_WHOLE_SIZE;
     entries[2].binding = 2; entries[2].buffer = m_cameraUbo;           entries[2].size = sizeof(GpuCamera);
     entries[3].binding = 3; entries[3].textureView = m_depthView;
     entries[4].binding = 4; entries[4].textureView = m_aoView;
     entries[5].binding = 5; entries[5].textureView = m_limView;
-    entries[6].binding = 6; entries[6].sampler = m_alphaSampler;
-    entries[7].binding = 7; entries[7].buffer = m_tlasLastBlasNodeBuf; entries[7].size = WGPU_WHOLE_SIZE;
-    entries[8].binding = 8; entries[8].buffer = m_tlasLastBlasTriBuf;  entries[8].size = WGPU_WHOLE_SIZE;
-    for (int i = 0; i < 16; ++i) {
-        entries[9 + i].binding = 9 + i;
-        entries[9 + i].textureView =
-            (i < static_cast<int>(m_lastTexViews.size()))
-            ? static_cast<WGPUTextureView>(m_lastTexViews[i])
-            : m_fallbackView;
-    }
-    entries[25].binding = 25; entries[25].buffer = dynNodeBuf; entries[25].size = WGPU_WHOLE_SIZE;
-    entries[26].binding = 26; entries[26].buffer = dynTriBuf;  entries[26].size = WGPU_WHOLE_SIZE;
+    entries[6].binding = 6; entries[6].buffer = m_tlasLastBlasNodeBuf; entries[6].size = WGPU_WHOLE_SIZE;
+    entries[7].binding = 7; entries[7].buffer = m_tlasLastBlasTriBuf;  entries[7].size = WGPU_WHOLE_SIZE;
+    entries[8].binding = 8; entries[8].buffer = dynNodeBuf;            entries[8].size = WGPU_WHOLE_SIZE;
+    entries[9].binding = 9; entries[9].buffer = dynTriBuf;             entries[9].size = WGPU_WHOLE_SIZE;
 
     WGPUBindGroupDescriptor bgd{};
     bgd.layout     = m_tlasBgl;
-    bgd.entryCount = 27;
+    bgd.entryCount = 10;
     bgd.entries    = entries;
     m_tlasBindGroup      = wgpuDeviceCreateBindGroup(device, &bgd);
     m_tlasBindGroupDirty = false;
@@ -1395,8 +1364,7 @@ void AoPass::execute_tlas(WGPUDevice device, WGPUCommandEncoder encoder,
                           const GeometryCollector::CameraData& cam,
                           WGPUBuffer tlasNodeBuf, WGPUBuffer instanceBuf,
                           WGPUBuffer blasNodeBuf, WGPUBuffer blasTriBuf,
-                          WGPUBuffer dynNodeBuf, WGPUBuffer dynTriBuf, uint32_t dynNodeCount,
-                          const std::vector<void*>& texViews) {
+                          WGPUBuffer dynNodeBuf, WGPUBuffer dynTriBuf, uint32_t dynNodeCount) {
     if (!cam.valid || !depthTex) return;
     if (!tlasNodeBuf || !instanceBuf || !blasNodeBuf || !blasTriBuf) return;
 
@@ -1410,10 +1378,6 @@ void AoPass::execute_tlas(WGPUDevice device, WGPUCommandEncoder encoder,
         m_tlasLastDynNodeBuf  = dynNodeBuf;
         m_tlasLastDynTriBuf   = dynTriBuf;
         m_tlasBindGroupDirty  = true;
-    }
-    if (texViews != m_lastTexViews) {
-        m_lastTexViews       = texViews;
-        m_tlasBindGroupDirty = true;
     }
 
     const uint32_t w = wgpuTextureGetWidth(depthTex);
@@ -1448,29 +1412,6 @@ void AoPass::execute_tlas(WGPUDevice device, WGPUCommandEncoder encoder,
         m_cameraUbo = create_buffer(device, sizeof(GpuCamera), WGPUBufferUsage_Uniform);
         m_tlasBindGroupDirty = true;
     }
-    if (!m_alphaSampler) {
-        WGPUSamplerDescriptor sd{};
-        sd.addressModeU = WGPUAddressMode_Repeat; sd.addressModeV = WGPUAddressMode_Repeat;
-        sd.minFilter = WGPUFilterMode_Linear;     sd.magFilter = WGPUFilterMode_Linear;
-        sd.mipmapFilter = WGPUMipmapFilterMode_Nearest; sd.maxAnisotropy = 1;
-        m_alphaSampler = wgpuDeviceCreateSampler(device, &sd);
-        m_tlasBindGroupDirty = true;
-    }
-    if (!m_fallbackTex) {
-        WGPUTextureDescriptor ftd{};
-        ftd.usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst;
-        ftd.dimension = WGPUTextureDimension_2D; ftd.size = {1,1,1};
-        ftd.format = WGPUTextureFormat_RGBA8Unorm; ftd.mipLevelCount = 1; ftd.sampleCount = 1;
-        m_fallbackTex  = wgpuDeviceCreateTexture(device, &ftd);
-        m_fallbackView = wgpuTextureCreateView(m_fallbackTex, nullptr);
-        const uint8_t white[4] = {255,255,255,255};
-        WGPUTexelCopyTextureInfo ict{}; ict.texture = m_fallbackTex;
-        WGPUTexelCopyBufferLayout tdl{}; tdl.bytesPerRow = 4; tdl.rowsPerImage = 1;
-        WGPUExtent3D ext{1,1,1};
-        wgpuQueueWriteTexture(aurora_get_queue(), &ict, white, 4, &tdl, &ext);
-        m_tlasBindGroupDirty = true;
-    }
-
     wgpuQueueWriteBuffer(aurora_get_queue(), m_cameraUbo, 0, &gpuCam, sizeof(GpuCamera));
 
     if (m_tlasBindGroupDirty) rebuild_tlas_bind_group(device);
