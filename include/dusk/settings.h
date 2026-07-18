@@ -201,6 +201,7 @@ struct UserSettings {
         ConfigVar<int>   rtaoRayLength;
         ConfigVar<float> rtaoIntensity;
         ConfigVar<int>   rtaoDenoiserIterations;
+        ConfigVar<bool>  rtaoTemporalEnabled;
         ConfigVar<bool>  rtShadowEnabled;
         ConfigVar<float> rtShadowIntensity;
 

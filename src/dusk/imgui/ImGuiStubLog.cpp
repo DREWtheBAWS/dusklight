@@ -129,7 +129,9 @@ namespace dusk {
             // persistent settings (the window overrides these when visible).
             if (!m_showRtaoCapture) {
                 const float dist = static_cast<float>(getSettings().game.rtaoRayLength.getValue());
-                static constexpr uint32_t kQualityRays[] = {1u, 4u, 8u};
+                // Temporal accumulation multiplies effective rays/pixel, so the
+                // presets drop from the pre-temporal {1,4,8}.
+                static constexpr uint32_t kQualityRays[] = {1u, 2u, 4u};
                 const int q = std::clamp(getSettings().game.rtaoQuality.getValue(), 0, 2);
                 m_aoPass.set_params({kQualityRays[q], dist, 0.01f, 0u, 0u, 0.02f, 3000.f});
                 m_aoStrength     = getSettings().game.rtaoIntensity.getValue();
@@ -138,6 +140,7 @@ namespace dusk {
                 const int iters = getSettings().game.rtaoDenoiserIterations.getValue();
                 m_denoiseIterations = iters;
                 m_denoiseEnabled = (iters > 0);
+                m_temporalEnabled = getSettings().game.rtaoTemporalEnabled.getValue();
                 m_aoEnabled    = true;
                 m_tlasBuilder.set_force_rebuild(false);
                 m_collector.set_max_distance(dist * 4.f);

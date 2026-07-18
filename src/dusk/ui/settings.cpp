@@ -89,7 +89,7 @@ constexpr std::array kMenuScalingModeLabels = {
 };
 
 constexpr std::array kRtaoQualityNames = {"Low", "Medium", "High"};
-constexpr std::array kRtaoQualityRayCount = {1, 4, 8};
+constexpr std::array kRtaoQualityRayCount = {1, 2, 4};
 
 constexpr std::array kMagicArmorModes = {
     "Normal",
@@ -1023,6 +1023,14 @@ SettingsWindow::SettingsWindow(bool prelaunch) : mPrelaunch(prelaunch) {
             "smoother results at a small GPU cost. Set to 0 to disable denoising.",
             0, 5, 1,
             [] { return !getSettings().game.rtaoEnabled.getValue(); });
+        config_bool_select(leftPane, rightPane, getSettings().game.rtaoTemporalEnabled, {
+            .key = "Temporal Accumulation",
+            .helpText =
+                "Accumulate AO and shadow rays across frames, multiplying the effective ray "
+                "count over time for smoother results at no extra GPU cost. May cause faint "
+                "ghosting trails behind fast-moving objects.",
+            .isDisabled = [] { return !getSettings().game.rtaoEnabled.getValue(); },
+        });
         config_bool_select(leftPane, rightPane, getSettings().game.rtShadowEnabled, {
             .key = "RT Shadows",
             .helpText =

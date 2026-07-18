@@ -17,16 +17,19 @@ public:
     // Returns the denoised view, or aoView if numIterations == 0 / not ready.
     // sigmaZ: depth edge sensitivity   (larger = more blur across depth edges)
     // sigmaL: AO value edge sensitivity (larger = more blur across AO edges)
+    // srcHasVariance: aoView is the temporal pass output (.g = second moment);
+    //                 iteration 0 scales sigmaL by the per-pixel std deviation.
     WGPUTextureView execute(WGPUDevice device, WGPUCommandEncoder encoder,
                             WGPUTextureView aoView, WGPUTexture depthTex,
-                            uint32_t numIterations, float sigmaZ, float sigmaL);
+                            uint32_t numIterations, float sigmaZ, float sigmaL,
+                            bool srcHasVariance = false);
 
 private:
     void ensure_pipeline(WGPUDevice device);
     void rebuild_textures(WGPUDevice device, uint32_t w, uint32_t h);
     void rebuild_depth_view(WGPUTexture depthTex);
     void rebuild_bind_groups(WGPUDevice device, WGPUTextureView aoView);
-    void update_ubos(WGPUDevice device, float sigmaZ, float sigmaL);
+    void update_ubos(WGPUDevice device, float sigmaZ, float sigmaL, bool srcHasVariance);
 
     WGPUComputePipeline m_pipeline = nullptr;
     WGPUBindGroupLayout m_bgl      = nullptr;
@@ -48,6 +51,7 @@ private:
 
     float m_lastSigmaZ = -1.f;
     float m_lastSigmaL = -1.f;
+    bool  m_lastSrcVariance = false;
 
     uint32_t m_width  = 0;
     uint32_t m_height = 0;

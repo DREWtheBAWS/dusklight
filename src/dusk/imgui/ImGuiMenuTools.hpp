@@ -15,6 +15,7 @@
 #include "dusk/rtao/depth_viewer.hpp"
 #include "dusk/rtao/ao_pass.hpp"
 #include "dusk/rtao/ao_denoise.hpp"
+#include "dusk/rtao/ao_temporal.hpp"
 #include "dusk/rtao/ao_composite.hpp"
 #include "dusk/rtao/gpu_bvh_builder.hpp"
 
@@ -79,9 +80,12 @@ namespace dusk {
         bool     m_denoiseEnabled     = true;
         float    m_preUiMs            = 0.f;  // CPU ms of the whole preUICb body (last frame)
         float    m_rtEncodeMs         = 0.f;  // CPU ms of the RT section: TLAS build → composite
-        int      m_denoiseIterations  = 4;
+        int      m_denoiseIterations  = 3;    // temporal accumulation covers the rest
         float    m_denoiseSigmaZ      = 1.0f;
         float    m_denoiseSigmaL      = 1.0f;
+        bool     m_temporalEnabled    = true;   // temporal accumulation (AO + shadow)
+        float    m_temporalAlphaMin   = 0.1f;   // min blend factor; 1.0 = temporal off per-pixel
+        float    m_temporalDepthEps   = 0.02f;  // reprojection depth-mismatch tolerance
         // Main-thread snapshots taken in afterDraw() once the frame's draws are
         // complete.  The pre-UI callback runs on the render worker concurrently
         // with the NEXT frame's draws on the main thread, so it must not read
@@ -98,6 +102,8 @@ namespace dusk {
         dusk::rtao::DepthTextureViewer m_depthViewer;
         dusk::rtao::GpuBvhBuilder      m_bvhBuilder;
         dusk::rtao::AoPass             m_aoPass;
+        dusk::rtao::AoTemporalPass     m_temporalPass;
+        dusk::rtao::AoTemporalPass     m_shadowTemporalPass;
         dusk::rtao::AoDenoisePass      m_denoisePass;
         dusk::rtao::AoDenoisePass      m_shadowDenoisePass;
         dusk::rtao::AoCompositePass    m_compositePass;

@@ -31,6 +31,7 @@ void ImGuiMenuTools::ShowRtaoCaptureWindow() {
             const int iters  = getSettings().game.rtaoDenoiserIterations.getValue();
             m_denoiseIterations = iters;
             m_denoiseEnabled    = (iters > 0);
+            m_temporalEnabled   = getSettings().game.rtaoTemporalEnabled.getValue();
         }
     }
 
@@ -333,6 +334,18 @@ void ImGuiMenuTools::ShowRtaoCaptureWindow() {
     ImGui::SameLine();
     ImGui::SetNextItemWidth(80.f);
     ImGui::SliderFloat("σ AO", &m_denoiseSigmaL, 0.001f, 1.f, "%.3f", ImGuiSliderFlags_Logarithmic);
+    ImGui::EndDisabled();
+
+    // Temporal accumulation
+    ImGui::Checkbox("Temporal", &m_temporalEnabled);
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!m_temporalEnabled);
+    ImGui::SetNextItemWidth(80.f);
+    // Higher min α = shorter history = less ghosting (1.0 disables accumulation).
+    ImGui::SliderFloat("min α", &m_temporalAlphaMin, 0.05f, 1.f, "%.2f");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(80.f);
+    ImGui::SliderFloat("depth ε", &m_temporalDepthEps, 0.001f, 0.2f, "%.3f", ImGuiSliderFlags_Logarithmic);
     ImGui::EndDisabled();
 
     ImGui::Separator();

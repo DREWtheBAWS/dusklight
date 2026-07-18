@@ -116,23 +116,37 @@ namespace dusk {
                                                        dynReady ? self->m_bvhBuilder.last_stats().nodeCount : 0u);
                 }
 
-                // Denoise + composite: apply filtered AO and shadow to the EFB.
+                // Temporal accumulation → denoise → composite.
                 if (self->m_aoEnabled && self->m_aoPass.is_ready()) {
                     WGPUTextureView aoView = self->m_aoPass.ao_texture_view();
+                    bool aoHasVariance = false;
+                    if (self->m_temporalEnabled) {
+                        WGPUTextureView accum = self->m_temporalPass.execute(
+                            device, encoder, aoView, depthTex, camData,
+                            self->m_temporalDepthEps, self->m_temporalAlphaMin);
+                        if (accum) { aoView = accum; aoHasVariance = true; }
+                    }
                     if (self->m_denoiseEnabled && self->m_denoiseIterations > 0) {
                         WGPUTextureView filtered = self->m_denoisePass.execute(
                             device, encoder, aoView, depthTex,
                             static_cast<uint32_t>(self->m_denoiseIterations),
-                            self->m_denoiseSigmaZ, self->m_denoiseSigmaL);
+                            self->m_denoiseSigmaZ, self->m_denoiseSigmaL, aoHasVariance);
                         if (filtered) aoView = filtered;
                     }
                     WGPUTextureView shadowView = self->m_shadowEnabled
                                               ? self->m_aoPass.shadow_texture_view() : nullptr;
+                    bool shadowHasVariance = false;
+                    if (shadowView && self->m_temporalEnabled) {
+                        WGPUTextureView accum = self->m_shadowTemporalPass.execute(
+                            device, encoder, shadowView, depthTex, camData,
+                            self->m_temporalDepthEps, self->m_temporalAlphaMin);
+                        if (accum) { shadowView = accum; shadowHasVariance = true; }
+                    }
                     if (shadowView && self->m_denoiseEnabled && self->m_denoiseIterations > 0) {
                         WGPUTextureView filtered = self->m_shadowDenoisePass.execute(
                             device, encoder, shadowView, depthTex,
                             static_cast<uint32_t>(self->m_denoiseIterations),
-                            self->m_denoiseSigmaZ, self->m_denoiseSigmaL);
+                            self->m_denoiseSigmaZ, self->m_denoiseSigmaL, shadowHasVariance);
                         if (filtered) shadowView = filtered;
                     }
                     WGPUTexture colorTex = aurora_get_color_texture();

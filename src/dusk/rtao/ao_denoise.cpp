@@ -22,7 +22,7 @@ struct Params {
     step    : u32,
     sigma_z : f32,
     sigma_l : f32,
-    _pad    : f32,
+    use_var : u32,   // 1 = t_src.g holds the second moment (temporal output)
 };
 @group(0) @binding(3) var<uniform> u : Params;
 
@@ -33,8 +33,17 @@ fn cs_main(@builtin(global_invocation_id) gid : vec3<u32>) {
     if (coord.x >= dims.x || coord.y >= dims.y) { return; }
 
     let step = i32(u.step);
-    let ao_c = textureLoad(t_src,   coord, 0).r;
+    let c    = textureLoad(t_src,   coord, 0);
+    let ao_c = c.r;
     let d_c  = textureLoad(t_depth, coord, 0);
+
+    // SVGF-style: scale the luminance edge-stop by the temporal variance so
+    // converged (low-variance) regions keep their edges and noisy regions blur.
+    var inv_sl = 1.0 / (u.sigma_l + 1e-6);
+    if (u.use_var == 1u) {
+        let variance = max(c.g - c.r * c.r, 0.0);
+        inv_sl = 1.0 / (u.sigma_l * sqrt(variance) + 1e-3);
+    }
 
     let offsets = array<vec2<i32>, 5>(
         vec2<i32>(    0,     0),
@@ -55,7 +64,7 @@ fn cs_main(@builtin(global_invocation_id) gid : vec3<u32>) {
         let d_q  = textureLoad(t_depth, q, 0);
 
         let w_z = exp(-abs(d_q - d_c) / (u.sigma_z + 1e-6));
-        let w_l = exp(-abs(ao_q - ao_c) / (u.sigma_l + 1e-6));
+        let w_l = exp(-abs(ao_q - ao_c) * inv_sl);
         let w   = w_z * w_l;
 
         sum_w  += w;
@@ -217,22 +226,27 @@ void AoDenoisePass::rebuild_bind_groups(WGPUDevice device, WGPUTextureView aoVie
     m_lastAoView = aoView;
 }
 
-void AoDenoisePass::update_ubos(WGPUDevice device, float sigmaZ, float sigmaL) {
-    struct alignas(16) Params { uint32_t step; float sigmaZ; float sigmaL; float pad; };
+void AoDenoisePass::update_ubos(WGPUDevice device, float sigmaZ, float sigmaL,
+                                bool srcHasVariance) {
+    struct alignas(16) Params { uint32_t step; float sigmaZ; float sigmaL; uint32_t useVar; };
 
     WGPUQueue q = aurora_get_queue();
     for (uint32_t i = 0; i < kMaxIterations; ++i) {
-        const Params p{1u << i, sigmaZ, sigmaL, 0.f};
+        // Variance only guides iteration 0 — the ping/pong intermediates are
+        // plain rgba8 filtered values, their .g no longer holds a second moment.
+        const Params p{1u << i, sigmaZ, sigmaL, (srcHasVariance && i == 0) ? 1u : 0u};
         wgpuQueueWriteBuffer(q, m_ubo[i], 0, &p, sizeof(p));
     }
 
-    m_lastSigmaZ = sigmaZ;
-    m_lastSigmaL = sigmaL;
+    m_lastSigmaZ      = sigmaZ;
+    m_lastSigmaL      = sigmaL;
+    m_lastSrcVariance = srcHasVariance;
 }
 
 WGPUTextureView AoDenoisePass::execute(WGPUDevice device, WGPUCommandEncoder encoder,
                                         WGPUTextureView aoView, WGPUTexture depthTex,
-                                        uint32_t numIterations, float sigmaZ, float sigmaL) {
+                                        uint32_t numIterations, float sigmaZ, float sigmaL,
+                                        bool srcHasVariance) {
     if (numIterations == 0 || !aoView || !depthTex) return aoView;
     numIterations = numIterations < kMaxIterations ? numIterations : kMaxIterations;
 
@@ -252,8 +266,8 @@ WGPUTextureView AoDenoisePass::execute(WGPUDevice device, WGPUCommandEncoder enc
     if (aoView != m_lastAoView || !m_bindGroups[0])
         rebuild_bind_groups(device, aoView);
 
-    if (sigmaZ != m_lastSigmaZ || sigmaL != m_lastSigmaL)
-        update_ubos(device, sigmaZ, sigmaL);
+    if (sigmaZ != m_lastSigmaZ || sigmaL != m_lastSigmaL || srcHasVariance != m_lastSrcVariance)
+        update_ubos(device, sigmaZ, sigmaL, srcHasVariance);
 
     const uint32_t gx = (w + 7) / 8;
     const uint32_t gy = (h + 7) / 8;
