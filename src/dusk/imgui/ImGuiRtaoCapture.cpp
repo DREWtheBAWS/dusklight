@@ -60,7 +60,6 @@ void ImGuiMenuTools::ShowRtaoCaptureWindow() {
     if (ImGui::CollapsingHeader("Timing", ImGuiTreeNodeFlags_DefaultOpen)) {
         const auto tBlas = m_blasCache.last_stats();
         const auto tTlas = m_tlasBuilder.last_stats();
-        const auto tDyn  = m_bvhBuilder.last_stats();
         ImGui::Text("FPS: %.1f (%.2f ms/frame)", ImGui::GetIO().Framerate,
                     1000.f / std::max(ImGui::GetIO().Framerate, 1.f));
         ImGui::Text("preUI callback total:   %.2f ms  (RT encode: %.2f ms)",
@@ -69,7 +68,8 @@ void ImGuiMenuTools::ShowRtaoCaptureWindow() {
         ImGui::Text("BLAS record (main thread): %.2f ms  |  flush (main thread): %.2f ms",
                     tBlas.recordMs, tBlas.flushMs);
         ImGui::Text("TLAS build: %.2f ms  |  flush: %.2f ms", tTlas.buildMs, tTlas.flushMs);
-        ImGui::Text("dyn LBVH encode: %.2f ms (%u tris)", tDyn.buildMs, tBlas.dynTriCount);
+        ImGui::Text("dyn BLAS build (main thread): %.2f ms (%u tris)",
+                    m_dynBlasBuildMs, tBlas.dynTriCount);
     }
 
     ImGui::Separator();
@@ -108,27 +108,20 @@ void ImGuiMenuTools::ShowRtaoCaptureWindow() {
 
     ImGui::Separator();
 
-    // Dynamic (skinned) GPU LBVH stats — static geometry uses the BLAS/TLAS below.
-    ImGui::TextDisabled("Dynamic LBVH (skinned)");
-    const auto bvhStats = m_bvhBuilder.last_stats();
-    if (bvhStats.nodeCount > 0) {
-        ImGui::Text("%u nodes, %u tris, %.2f ms", bvhStats.nodeCount, bvhStats.triCount, bvhStats.buildMs);
-        {
-            const float* mn = bvhStats.sceneMin;
-            const float* mx = bvhStats.sceneMax;
-            const float eX = mx[0]-mn[0], eY = mx[1]-mn[1], eZ = mx[2]-mn[2];
-            ImGui::Text("Full AABB:   %.0f x %.0f x %.0f", eX, eY, eZ);
-        }
-        {
-            const float* mn = bvhStats.mortonMin;
-            const float* mx = bvhStats.mortonMax;
-            const float eX = mx[0]-mn[0], eY = mx[1]-mn[1], eZ = mx[2]-mn[2];
-            ImGui::Text("Morton AABB: %.0f x %.0f x %.0f  (mean+/-3s)", eX, eY, eZ);
-            if (eX > 7000.f || eY > 7000.f || eZ > 7000.f)
-                ImGui::TextColored({1.f,0.4f,0.f,1.f}, "  ^ Morton range still large");
-        }
-    } else {
-        ImGui::TextDisabled("(not built yet)");
+    // Dynamic (skinned) BLAS stats — rides in the TLAS with the static geometry.
+    ImGui::TextDisabled("Dynamic BLAS (skinned)");
+    {
+        const auto dynBlas  = m_blasCache.last_stats();
+        const auto tlasStat = m_tlasBuilder.last_stats();
+        ImGui::Text("%u nodes, %u tris, %.2f ms build",
+                    tlasStat.dynBlasNodeCount, tlasStat.dynBlasTriCount, m_dynBlasBuildMs);
+        ImGui::Text("captured tris: %u  |  dist-culled: %u  |  cap hit: %s  |  cpu-skinned keys: %u",
+                    dynBlas.dynTriCount,
+                    dynBlas.dynTriCulledDist,
+                    dynBlas.dynCapHit ? "YES" : "no",
+                    dynBlas.dynContentKeys);
+        if (dynBlas.dynCapHit)
+            ImGui::TextColored({1.f,0.4f,0.f,1.f}, "  ^ kMaxDynTris reached — later skinned draws dropped whole");
     }
     // ---- Layer 2: BLAS cache stats ----------------------------------------
     ImGui::Separator();
@@ -157,9 +150,6 @@ void ImGuiMenuTools::ShowRtaoCaptureWindow() {
     }
     ImGui::Text("record_draw() total ever: %u", m_blasCache.total_record_draw_calls_ever());
     ImGui::Text("flush: %.2f ms", blasStats.flushMs);
-    const auto dynLbvhStats = m_bvhBuilder.last_stats();
-    ImGui::Text("Dynamic (skinned): %u tris -> GPU LBVH: %u nodes (%.2f ms)",
-                blasStats.dynTriCount, dynLbvhStats.nodeCount, dynLbvhStats.buildMs);
 
     // ---- Layer 2b: TLAS stats -------------------------------------------
     ImGui::Separator();
@@ -387,7 +377,6 @@ void ImGuiMenuTools::ShowRtaoCaptureWindow() {
     // characters keep casting shadows regardless of camera distance.
     {
         const float dynRange = std::max(s_maxDist * 4.f, s_shadowMaxDist);
-        m_bvhBuilder.set_morton_range(dynRange);
         m_blasCache.set_max_distance(dynRange);
     }
     m_collector.set_max_distance(s_maxDist * 4.f);
@@ -396,7 +385,9 @@ void ImGuiMenuTools::ShowRtaoCaptureWindow() {
     // coarse terrain patches that inflate every ancestor AABB in the BVH tree
     // without contributing meaningful occlusion detail.
     m_collector.set_max_edge_length(s_maxDist * 3.f);
-    m_blasCache.set_max_distance(s_maxDist * 4.f);
+    // (BlasCache max distance already set above with the shadow-caster floor —
+    // overriding it with s_maxDist*4 here re-introduced the skinned-shadow
+    // flicker whenever this window was open.)
 
     static const char* kPanelNames1[] = {"AO", "Normals", "Depth dist", "Root AABB"};
     static const char* kPanelNames2[] = {"Limit Hits", "AO", "Normals", "Depth dist", "Root AABB", "Visit Heat", "Limit %"};

@@ -69,40 +69,24 @@ namespace dusk {
             ScopeMsStore rtEncodeTimer{std::chrono::high_resolution_clock::now(), self->m_rtEncodeMs};
 
             dusk::rtao::GeometryCollector::CameraData camData;
-            bool dynUploaded = false;
-            size_t dynSnapCount = 0;
             {
                 std::lock_guard rtLock(self->m_rtPrepMutex);
                 camData = self->m_camSnapshot;
-                dynSnapCount = self->m_dynTrisSnapshot.size();
-                // Upload the TLAS built in afterDraw() (same lock generation as camData).
+                // Upload the TLAS built in afterDraw() (same lock generation as
+                // camData).  The skinned dynamic BLAS rides along in its tail.
                 self->m_tlasBuilder.flush(device);
-                if (!self->m_dynTrisSnapshot.empty()) {
-                    self->m_bvhBuilder.upload_triangles(device, self->m_dynTrisSnapshot);
-                    dynUploaded = true;
-                }
             }
             if (!camData.valid) {
                 return;
             }
 
-            // GPU LBVH for skinned (multi-matrix) geometry, from the snapshot
-            // copied in afterDraw().  Static geometry traces via the BLAS/TLAS.
-            if (dynUploaded) {
-                self->m_bvhBuilder.build(device, encoder);
-            }
-
             WGPUTexture depthTex = aurora_get_depth_texture();
             if (self->m_tlasBuilder.is_ready()) {
-                const bool dynReady = dynUploaded && self->m_bvhBuilder.is_ready();
                 self->m_aoPass.execute_tlas(device, encoder, depthTex, camData,
                                             self->m_tlasBuilder.tlas_node_buf(),
                                             self->m_tlasBuilder.instance_buf(),
                                             self->m_tlasBuilder.blas_node_buf(),
-                                            self->m_tlasBuilder.blas_tri_buf(),
-                                            dynReady ? self->m_bvhBuilder.node_buf() : nullptr,
-                                            dynReady ? self->m_bvhBuilder.tri_buf()  : nullptr,
-                                            dynReady ? self->m_bvhBuilder.last_stats().nodeCount : 0u);
+                                            self->m_tlasBuilder.blas_tri_buf());
 
                 // Shadow pass: one ray per pixel toward the sun/light source.
                 if (self->m_shadowEnabled) {
@@ -110,10 +94,7 @@ namespace dusk {
                                                        self->m_tlasBuilder.tlas_node_buf(),
                                                        self->m_tlasBuilder.instance_buf(),
                                                        self->m_tlasBuilder.blas_node_buf(),
-                                                       self->m_tlasBuilder.blas_tri_buf(),
-                                                       dynReady ? self->m_bvhBuilder.node_buf() : nullptr,
-                                                       dynReady ? self->m_bvhBuilder.tri_buf()  : nullptr,
-                                                       dynReady ? self->m_bvhBuilder.last_stats().nodeCount : 0u);
+                                                       self->m_tlasBuilder.blas_tri_buf());
                 }
 
                 // Temporal accumulation → denoise → composite.

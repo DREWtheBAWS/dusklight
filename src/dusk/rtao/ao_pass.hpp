@@ -25,16 +25,13 @@ public:
 
     void set_params(const Params& p) { m_params = p; }
 
-    // Run the AO compute pass using the BLAS/TLAS two-level BVH (static geometry) plus
-    // an optional GPU LBVH for dynamic (skinned) geometry in view space.
-    // dynNodeBuf/dynTriBuf may be null when there is no skinned geometry this frame;
-    // dynNodeCount must be 0 in that case.
+    // Run the AO compute pass using the BLAS/TLAS two-level BVH.  Skinned
+    // geometry is included as a per-frame dynamic BLAS inside the same buffers.
     void execute_tlas(WGPUDevice device, WGPUCommandEncoder encoder,
                       WGPUTexture depthTex,
                       const GeometryCollector::CameraData& cam,
                       WGPUBuffer tlasNodeBuf, WGPUBuffer instanceBuf,
-                      WGPUBuffer blasNodeBuf, WGPUBuffer blasTriBuf,
-                      WGPUBuffer dynNodeBuf, WGPUBuffer dynTriBuf, uint32_t dynNodeCount);
+                      WGPUBuffer blasNodeBuf, WGPUBuffer blasTriBuf);
 
     // Run the shadow compute pass using the same BLAS/TLAS BVH as execute_tlas.
     // Traces one ray per pixel from the surface toward cam.lightWorldPos and writes
@@ -44,8 +41,7 @@ public:
                              WGPUTexture depthTex,
                              const GeometryCollector::CameraData& cam,
                              WGPUBuffer tlasNodeBuf, WGPUBuffer instanceBuf,
-                             WGPUBuffer blasNodeBuf, WGPUBuffer blasTriBuf,
-                             WGPUBuffer dynNodeBuf, WGPUBuffer dynTriBuf, uint32_t dynNodeCount);
+                             WGPUBuffer blasNodeBuf, WGPUBuffer blasTriBuf);
 
     ImTextureID     imgui_texture_id()       const;
     ImTextureID     limits_texture_id()      const;
@@ -92,10 +88,6 @@ private:
     WGPUBuffer          m_tlasLastInstBuf        = nullptr;
     WGPUBuffer          m_tlasLastBlasNodeBuf    = nullptr;
     WGPUBuffer          m_tlasLastBlasTriBuf     = nullptr;
-    WGPUBuffer          m_tlasLastDynNodeBuf     = nullptr;  // nullable; dynamic LBVH nodes
-    WGPUBuffer          m_tlasLastDynTriBuf      = nullptr;  // nullable; dynamic LBVH tris
-    WGPUBuffer          m_dynDummyNodeBuf        = nullptr;  // 4-byte fallback when no dynamic geo
-    WGPUBuffer          m_dynDummyTriBuf         = nullptr;
     WGPUBindGroup       m_tlasBindGroup          = nullptr;
     bool                m_tlasBindGroupDirty     = true;
 
@@ -107,10 +99,6 @@ private:
     WGPUBuffer          m_shadowLastInstBuf      = nullptr;
     WGPUBuffer          m_shadowLastBlasNodeBuf  = nullptr;
     WGPUBuffer          m_shadowLastBlasTriBuf   = nullptr;
-    WGPUBuffer          m_shadowLastDynNodeBuf   = nullptr;
-    WGPUBuffer          m_shadowLastDynTriBuf    = nullptr;
-    WGPUBuffer          m_shadowDummyNodeBuf     = nullptr;
-    WGPUBuffer          m_shadowDummyTriBuf      = nullptr;
     WGPUBindGroup       m_shadowBindGroup        = nullptr;
     bool                m_shadowBindGroupDirty   = true;
     WGPUTexture         m_shadowTex              = nullptr;

@@ -28,6 +28,24 @@ static BlasKey compute_blas_key(const AuroraGxCaptureDraw& draw) {
     return { reinterpret_cast<uintptr_t>(draw.posArray), h };
 }
 
+// Fingerprint the actual position bytes of the first 8 referenced vertices.
+// The BlasKey identifies a mesh by array address + index pattern only; for
+// CPU-skinned meshes the game rewrites the position CONTENT each frame under
+// the same key, which this detects (a stale cached BLAS = frozen-pose shadow).
+static uint32_t compute_content_fingerprint(const AuroraGxCaptureDraw& draw) {
+    if (!draw.posArray || !draw.vertData || draw.posArrayStride == 0) return 0;
+    uint32_t h = 2166136261u;
+    const uint32_t N  = std::min(draw.vertCount, 8u);
+    const uint32_t nb = std::min<uint32_t>(draw.posArrayStride, 12u);
+    for (uint32_t vi = 0; vi < N; ++vi) {
+        const uint8_t* p = draw.vertData + vi * draw.vertStride + draw.posOffset;
+        const uint32_t idx = (draw.posAttrType == kGxIndex8) ? p[0] : (uint32_t(p[0]) << 8) | p[1];
+        const uint8_t* pos = draw.posArray + size_t(idx) * draw.posArrayStride;
+        for (uint32_t b = 0; b < nb; ++b) h = (h ^ pos[b]) * 16777619u;
+    }
+    return h;
+}
+
 // ---------------------------------------------------------------------------
 // BlasCache
 // ---------------------------------------------------------------------------
@@ -83,43 +101,50 @@ uint32_t BlasCache::record_draw(const AuroraGxCaptureDraw& draw) {
         }
         if (isMultiMatrix) {
             ++m_rejectedSkinned;
-            // Decode view-space triangles for the GPU LBVH.  Apply the same per-triangle
-            // distance filter as GeometryCollector (set via set_max_distance()) so that
-            // characters beyond the AO range don't pollute the LBVH with out-of-range data.
-            if (m_dynamicTrisBuf.size() < kMaxDynTris) {
-                auto viewTris = decode_triangles(draw);
-                for (const Triangle& t : viewTris) {
-                    if (m_dynamicTrisBuf.size() >= kMaxDynTris) break;
-                    if (m_maxDistSq > 0.f) {
-                        const float cx = (t.a.x + t.b.x + t.c.x) * (1.f / 3.f);
-                        const float cy = (t.a.y + t.b.y + t.c.y) * (1.f / 3.f);
-                        const float cz = (t.a.z + t.b.z + t.c.z) * (1.f / 3.f);
-                        if (cx*cx + cy*cy + cz*cz > m_maxDistSq) continue;
-                    }
-                    m_dynamicTrisBuf.push_back(t);
-                }
-            }
+            append_dynamic_triangles(draw);
             return 0;
         }
     }
 
     const BlasKey key = compute_blas_key(draw);
 
-    // Record instance for TLAS (Phase 2) and Layer 3 overlay.
-    Instance inst{};
-    inst.blasKey = key;
-    memcpy(inst.pnMtx, draw.pnMtx[matrixSlot], sizeof(inst.pnMtx));
-    m_instances.push_back(inst);
+    // CPU-skinned mesh detected earlier this session: content changes per frame,
+    // so it draws via the per-frame dynamic LBVH (correct pose every frame).
+    if (m_dynContentKeys.count(key)) {
+        append_dynamic_triangles(draw);
+        return 0;
+    }
 
-    // Mark cached entry as seen.
+    // Mark cached entry as seen — and verify its position content is still what
+    // the BLAS was built from.  A mismatch means the game re-posed the vertices
+    // under the same key (CPU skinning): evict and reroute to the dynamic path.
     auto it = m_entries.find(key);
     if (it != m_entries.end()) {
+        if (it->second.contentFp != compute_content_fingerprint(draw)) {
+            m_entries.erase(it);
+            ++m_generation;
+            ++m_evictionGeneration;  // BLAS offsets shift — TLAS must fully repack
+            m_dynContentKeys.insert(key);
+            append_dynamic_triangles(draw);
+            return 0;
+        }
+        // Record instance for TLAS (Phase 2) and Layer 3 overlay.
+        Instance inst{};
+        inst.blasKey = key;
+        memcpy(inst.pnMtx, draw.pnMtx[matrixSlot], sizeof(inst.pnMtx));
+        m_instances.push_back(inst);
         if (it->second.lastSeenFrame != m_frame) {
             it->second.lastSeenFrame = m_frame;
             ++m_seenThisFrame;
         }
         return 0;
     }
+
+    // Record instance for TLAS (Phase 2) and Layer 3 overlay.
+    Instance inst{};
+    inst.blasKey = key;
+    memcpy(inst.pnMtx, draw.pnMtx[matrixSlot], sizeof(inst.pnMtx));
+    m_instances.push_back(inst);
 
     // Skip if already queued for build (O(1) hash check).
     if (m_pendingKeys.count(key)) return 0;
@@ -133,8 +158,29 @@ uint32_t BlasCache::record_draw(const AuroraGxCaptureDraw& draw) {
 
     uint32_t count = static_cast<uint32_t>(localTris.size());
     m_pendingKeys.insert(key);
-    m_pending.push_back({ key, std::move(localTris) });
+    m_pending.push_back({ key, std::move(localTris), compute_content_fingerprint(draw) });
     return count;
+}
+
+void BlasCache::append_dynamic_triangles(const AuroraGxCaptureDraw& draw) {
+    // Decode view-space triangles for the GPU LBVH.  Apply the same per-triangle
+    // distance filter as GeometryCollector (set via set_max_distance()) so that
+    // characters beyond the AO range don't pollute the LBVH with out-of-range data.
+    if (m_dynamicTrisBuf.size() >= kMaxDynTris) {
+        m_dynCapHit = true;  // this draw's skinned tris dropped whole
+        return;
+    }
+    auto viewTris = decode_triangles(draw);
+    for (const Triangle& t : viewTris) {
+        if (m_dynamicTrisBuf.size() >= kMaxDynTris) { m_dynCapHit = true; break; }
+        if (m_maxDistSq > 0.f) {
+            const float cx = (t.a.x + t.b.x + t.c.x) * (1.f / 3.f);
+            const float cy = (t.a.y + t.b.y + t.c.y) * (1.f / 3.f);
+            const float cz = (t.a.z + t.b.z + t.c.z) * (1.f / 3.f);
+            if (cx*cx + cy*cy + cz*cz > m_maxDistSq) { ++m_dynCulledDist; continue; }
+        }
+        m_dynamicTrisBuf.push_back(t);
+    }
 }
 
 uint32_t BlasCache::flush() {
@@ -155,6 +201,7 @@ uint32_t BlasCache::flush() {
         entry.triCount   = static_cast<uint32_t>(entry.bvh.tris().size());
         entry.nodeCount  = entry.bvh.node_count();
         entry.lastSeenFrame = m_frame;
+        entry.contentFp  = p.contentFp;
 
         m_entries[p.key] = std::move(entry);
         ++m_seenThisFrame;
@@ -203,6 +250,9 @@ void BlasCache::advance_frame() {
     m_lastStats.rejectedDirect      = m_rejectedDirect;
     m_lastStats.rejectedSkinned     = m_rejectedSkinned;
     m_lastStats.totalCallsThisFrame = m_totalCallsThisFrame;
+    m_lastStats.dynTriCulledDist    = m_dynCulledDist;
+    m_lastStats.dynCapHit           = m_dynCapHit;
+    m_lastStats.dynContentKeys      = static_cast<uint32_t>(m_dynContentKeys.size());
     m_lastStats.recordMs            = m_recordMsAccum;
     // Save instance count from the just-completed aurora_end_frame before deferring the clear.
     m_lastStats.instanceCount       = static_cast<uint32_t>(m_instances.size());
@@ -214,6 +264,8 @@ void BlasCache::advance_frame() {
     m_rejectedDirect      = 0;
     m_rejectedSkinned     = 0;
     m_totalCallsThisFrame = 0;
+    m_dynCulledDist       = 0;
+    m_dynCapHit           = false;
     ++m_frame;
 }
 

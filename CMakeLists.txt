@@ -539,7 +539,6 @@ set(DUSK_FILES src/dusk/main.cpp ${GAME_BASE_FILES} ${GAME_DEBUG_FILES}
     src/dusk/rtao/ao_denoise.cpp
     src/dusk/rtao/ao_temporal.cpp
     src/dusk/rtao/ao_composite.cpp
-    src/dusk/rtao/gpu_bvh_builder.cpp
     src/dusk/imgui/ImGuiRtaoCapture.cpp
 )
 if(ANDROID)

@@ -14,29 +14,7 @@ namespace dusk::rtao {
 // GPU-side struct layouts (must match WGSL structs byte-for-byte)
 // ---------------------------------------------------------------------------
 
-// 48 bytes — matches WGSL BvhNode
-struct GpuBvhNode {
-    float    boundsMin[3]; // offset 0
-    uint32_t leftChild;    // offset 12
-    float    boundsMax[3]; // offset 16
-    uint32_t rightChild;   // offset 28
-    uint32_t triOffset;    // offset 32
-    uint32_t triCount;     // offset 36
-    uint32_t _pad[2];      // offset 40 → total 48
-};
-static_assert(sizeof(GpuBvhNode) == 48);
-
-// 80 bytes — matches WGSL GpuTriangle (positions + UVs + alpha-texture index/flags)
-struct GpuTriangle {
-    float    a[3]; float    _p0;      // @ 0-15
-    float    b[3]; float    _p1;      // @ 16-31
-    float    c[3]; float    _p2;      // @ 32-47
-    float    uva[2]; float  uvb[2];   // @ 48-63
-    float    uvc[2]; uint32_t texIdx; uint32_t flags; // @ 64-79
-};
-static_assert(sizeof(GpuTriangle) == 80);
-
-// 192 bytes — matches WGSL Camera uniform (LBVH, TLAS AO, and shadow shaders)
+// 192 bytes — matches WGSL Camera uniform (TLAS AO and shadow shaders)
 struct GpuCamera {
     float    invViewProj[16]; // col-major mat4x4 = inv(P), offset 0; unprojects NDC → view space
     uint32_t screenWidth;     // offset 64
@@ -133,35 +111,6 @@ struct Camera {
 @group(0) @binding(5) var               limits_out     : texture_storage_2d<rgba8unorm, write>;
 @group(0) @binding(6) var<storage, read> blas_nodes     : array<AcNode>;
 @group(0) @binding(7) var<storage, read> blas_tris      : array<BlasTri>;
-)";
-    // Dynamic LBVH bindings (bindings 8 and 9).
-    // LbvhNode matches GpuBvhNode layout (48 bytes) with left/right children for stack traversal.
-    // DynBlasTri matches GpuTriangle layout (80 bytes) from GpuBvhBuilder; only positions read.
-    s += R"(
-@group(0) @binding(8) var<storage, read> dyn_blas_nodes : array<LbvhNode>;
-@group(0) @binding(9) var<storage, read> dyn_blas_tris  : array<DynBlasTri>;
-
-struct LbvhNode {
-    bounds_min  : vec3<f32>,  // offset 0
-    left_child  : u32,        // offset 12  (0xFFFFFFFF for leaf)
-    bounds_max  : vec3<f32>,  // offset 16
-    right_child : u32,        // offset 28
-    tri_offset  : u32,        // offset 32
-    tri_count   : u32,        // offset 36
-    _pad0       : u32,        // offset 40
-    _pad1       : u32,        // offset 44
-}
-
-struct DynBlasTri {
-    a    : vec3<f32>,  // offset 0
-    _p0  : f32,        // offset 12
-    b    : vec3<f32>,  // offset 16
-    _p1  : f32,        // offset 28
-    c    : vec3<f32>,  // offset 32
-    _p2  : f32,        // offset 44
-    _u0  : vec4<f32>,  // offset 48 (UVs — unused for skinned meshes)
-    _u1  : vec4<f32>,  // offset 64 (UVs + texIdx + flags — unused)
-}
 )";
     s += R"(
 
@@ -266,10 +215,6 @@ fn blas_ray_tri_hit(origin: vec3<f32>, dir: vec3<f32>, tri: BlasTri, tmax: f32) 
 // Returns 0=miss, 1=hit, 2=blas-visit-limit reached.
 const kMaxTlasVisits: u32 = 1024u;  // TLAS-level node budget per ray
 const kMaxBlasVisits: u32 = 2048u;  // per-BLAS node budget (each leaf capped separately)
-// The dynamic (skinned) LBVH degenerates when small triangles share Morton codes
-// (deep tie-broken chains), so its traversal needs far more headroom than the
-// SAH-built BLAS trees — an exhausted budget shows as flickering shadows/AO.
-const kMaxDynVisits: u32 = 8192u;
 
 fn traverse_blas(inst: TlasInstance, l_origin: vec3<f32>, l_dir: vec3<f32>,
                  tmax: f32, heat_acc: ptr<function, u32>) -> u32 {
@@ -299,72 +244,12 @@ fn traverse_blas(inst: TlasInstance, l_origin: vec3<f32>, l_dir: vec3<f32>,
     return 0u;
 }
 
-// ---- Dynamic LBVH traversal (view space, stack-based, GPU LBVH format) ----
-// Checks the skinned-mesh GPU LBVH.  The BVH and triangles are in view space so
-// no coordinate transform is needed — origin_view/dir_view are used directly.
-// Skipped immediately when cam.dyn_node_count == 0 (no dynamic geometry this frame).
-fn aabb_hit_lbvh(node: LbvhNode, origin: vec3<f32>, inv_dir: vec3<f32>, tmax: f32) -> bool {
-    let t1 = (node.bounds_min - origin) * inv_dir;
-    let t2 = (node.bounds_max - origin) * inv_dir;
-    let tmin_v = min(t1, t2);
-    let tmax_v = max(t1, t2);
-    let tmin_s = max(max(tmin_v.x, tmin_v.y), max(tmin_v.z, 0.0));
-    let tmax_s = min(min(tmax_v.x, tmax_v.y), min(tmax_v.z, tmax));
-    return tmin_s <= tmax_s;
-}
-
-fn dyn_ray_tri_hit(origin: vec3<f32>, dir: vec3<f32>, tri: DynBlasTri, tmax: f32) -> bool {
-    let e1 = tri.b - tri.a;
-    let e2 = tri.c - tri.a;
-    let h   = cross(dir, e2);
-    let det = dot(e1, h);
-    if (abs(det) < 1e-7) { return false; }
-    let inv_det = 1.0 / det;
-    let sv = origin - tri.a;
-    let u  = dot(sv, h) * inv_det;
-    if (u < 0.0 || u > 1.0) { return false; }
-    let q = cross(sv, e1);
-    let v = dot(dir, q) * inv_det;
-    if (v < 0.0 || u + v > 1.0) { return false; }
-    let t = dot(e2, q) * inv_det;
-    return (t > 1e-4 && t < tmax);
-}
-
-fn traverse_dyn_lbvh(origin: vec3<f32>, dir: vec3<f32>, tmax: f32,
-                      heat_acc: ptr<function, u32>) -> u32 {
-    if (cam.dyn_node_count == 0u) { return 0u; }
-    let inv_dir = vec3<f32>(1.0/dir.x, 1.0/dir.y, 1.0/dir.z);
-    var stk: array<u32, 128>;
-    var sp: i32 = 1; stk[0] = 0u;
-    var visits: u32 = 0u;
-    loop {
-        if (sp <= 0 || visits >= kMaxDynVisits) { break; }
-        sp -= 1; visits += 1u;
-        let idx  = stk[u32(sp)];
-        let node = dyn_blas_nodes[idx];
-        if (!aabb_hit_lbvh(node, origin, inv_dir, tmax)) { continue; }
-        if (node.tri_count > 0u) {
-            for (var i = node.tri_offset; i < node.tri_offset + node.tri_count; i += 1u) {
-                if (dyn_ray_tri_hit(origin, dir, dyn_blas_tris[i], tmax)) {
-                    *heat_acc += visits; return 1u;
-                }
-            }
-        } else {
-            if (sp < 126) {
-                stk[u32(sp)] = node.right_child; sp += 1;
-                stk[u32(sp)] = node.left_child;  sp += 1;
-            }
-        }
-    }
-    *heat_acc += visits;
-    return select(0u, 2u, visits >= kMaxDynVisits);
-}
-
 // ---- Two-level TLAS traversal (world space at TLAS, view space at BLAS) ----
 // origin_view/dir_view are in view space (from the depth unproject + hemisphere sample).
 // The TLAS is in world space; ray is converted once at the top.
 // BLAS leaves receive the world-space ray via worldToLocal (camera-independent).
-// After the TLAS, the dynamic GPU LBVH (skinned geo, view space) is checked as a second pass.
+// Skinned geometry rides along as one identity-transform instance whose BLAS is
+// rebuilt on the CPU every frame (no separate traversal path).
 // Returns 0=miss, 1=hit, 2=visit-limit reached.
 fn intersects_any(origin_view: vec3<f32>, dir_view: vec3<f32>, tmax: f32,
                   acc_visits: ptr<function, u32>) -> u32 {
@@ -396,8 +281,7 @@ fn intersects_any(origin_view: vec3<f32>, dir_view: vec3<f32>, tmax: f32,
         }
         *acc_visits += tlas_v;
     }
-    // Second pass: dynamic (skinned) geometry via GPU LBVH in view space.
-    return traverse_dyn_lbvh(origin_view, dir_view, tmax, acc_visits);
+    return 0u;
 }
 
 // ---- Depth / unproject / normal (identical to LBVH shader) ----
@@ -609,16 +493,12 @@ static WGPUBuffer create_buffer(WGPUDevice device, uint64_t size, WGPUBufferUsag
 // ---------------------------------------------------------------------------
 
 AoPass::~AoPass() {
-    if (m_shadowDummyNodeBuf) wgpuBufferRelease(m_shadowDummyNodeBuf);
-    if (m_shadowDummyTriBuf)  wgpuBufferRelease(m_shadowDummyTriBuf);
     if (m_shadowBindGroup)    wgpuBindGroupRelease(m_shadowBindGroup);
     if (m_shadowBgl)          wgpuBindGroupLayoutRelease(m_shadowBgl);
     if (m_shadowCamUbo)       wgpuBufferRelease(m_shadowCamUbo);
     if (m_shadowPipeline)     wgpuComputePipelineRelease(m_shadowPipeline);
     if (m_shadowView)         wgpuTextureViewRelease(m_shadowView);
     if (m_shadowTex)          wgpuTextureRelease(m_shadowTex);
-    if (m_dynDummyNodeBuf) wgpuBufferRelease(m_dynDummyNodeBuf);
-    if (m_dynDummyTriBuf)  wgpuBufferRelease(m_dynDummyTriBuf);
     if (m_tlasBindGroup)  wgpuBindGroupRelease(m_tlasBindGroup);
     if (m_tlasBgl)        wgpuBindGroupLayoutRelease(m_tlasBgl);
     if (m_tlasPipeline)   wgpuComputePipelineRelease(m_tlasPipeline);
@@ -643,8 +523,8 @@ void AoPass::ensure_tlas_pipeline(WGPUDevice device) {
     smDesc.nextInChain = &wgslSrc.chain;
     WGPUShaderModule sm = wgpuDeviceCreateShaderModule(device, &smDesc);
 
-    // 8 fixed bindings (0-7) + 2 dynamic LBVH buffers (8-9) = 10 total
-    WGPUBindGroupLayoutEntry entries[10] = {};
+    // 8 bindings (0-7); skinned geometry lives inside the BLAS/TLAS buffers.
+    WGPUBindGroupLayoutEntry entries[8] = {};
 
     // 0: TLAS nodes
     entries[0].binding = 0; entries[0].visibility = WGPUShaderStage_Compute;
@@ -675,15 +555,8 @@ void AoPass::ensure_tlas_pipeline(WGPUDevice device) {
     // 7: Monolithic BLAS tris (static geometry only)
     entries[7].binding = 7; entries[7].visibility = WGPUShaderStage_Compute;
     entries[7].buffer.type = WGPUBufferBindingType_ReadOnlyStorage;
-    // 8: Dynamic LBVH nodes (skinned geo, GPU LBVH format — empty dummy when no dyn geo)
-    entries[8].binding = 8; entries[8].visibility = WGPUShaderStage_Compute;
-    entries[8].buffer.type = WGPUBufferBindingType_ReadOnlyStorage;
-    // 9: Dynamic LBVH tris (GpuTriangle 80-byte format, positions only used)
-    entries[9].binding = 9; entries[9].visibility = WGPUShaderStage_Compute;
-    entries[9].buffer.type = WGPUBufferBindingType_ReadOnlyStorage;
-
     WGPUBindGroupLayoutDescriptor bglDesc{};
-    bglDesc.entryCount = 10;
+    bglDesc.entryCount = 8;
     bglDesc.entries    = entries;
     m_tlasBgl = wgpuDeviceCreateBindGroupLayout(device, &bglDesc);
 
@@ -765,28 +638,6 @@ struct Camera {
     shadow_cone_radius  : f32,  // offset 188  half-angle (rad) of sun disk for soft shadows
 }
 
-struct LbvhNode {
-    bounds_min  : vec3<f32>,
-    left_child  : u32,
-    bounds_max  : vec3<f32>,
-    right_child : u32,
-    tri_offset  : u32,
-    tri_count   : u32,
-    _pad0       : u32,
-    _pad1       : u32,
-}
-
-struct DynBlasTri {
-    a    : vec3<f32>,
-    _p0  : f32,
-    b    : vec3<f32>,
-    _p1  : f32,
-    c    : vec3<f32>,
-    _p2  : f32,
-    _u0  : vec4<f32>,
-    _u1  : vec4<f32>,
-}
-
 // ---- Bindings ---------------------------------------------------------------
 @group(0) @binding(0) var<storage, read> tlas_nodes     : array<AcNode>;
 @group(0) @binding(1) var<storage, read> tlas_instances : array<TlasInstance>;
@@ -795,8 +646,6 @@ struct DynBlasTri {
 @group(0) @binding(4) var               shadow_out     : texture_storage_2d<rgba8unorm, write>;
 @group(0) @binding(5) var<storage, read> blas_nodes     : array<AcNode>;
 @group(0) @binding(6) var<storage, read> blas_tris      : array<BlasTri>;
-@group(0) @binding(7) var<storage, read> dyn_blas_nodes : array<LbvhNode>;
-@group(0) @binding(8) var<storage, read> dyn_blas_tris  : array<DynBlasTri>;
 
 // ---- View→world and local-space transforms ----------------------------------
 fn xf_vtw_point(p: vec3<f32>) -> vec3<f32> {
@@ -829,14 +678,6 @@ fn aabb_hit(node: AcNode, origin: vec3<f32>, inv_dir: vec3<f32>, tmax: f32) -> b
     let tmax_s = min(min(tmax_v.x, tmax_v.y), min(tmax_v.z, tmax));
     return tmin_s <= tmax_s;
 }
-fn aabb_hit_lbvh(node: LbvhNode, origin: vec3<f32>, inv_dir: vec3<f32>, tmax: f32) -> bool {
-    let t1 = (node.bounds_min - origin) * inv_dir;
-    let t2 = (node.bounds_max - origin) * inv_dir;
-    let tmin_v = min(t1, t2); let tmax_v = max(t1, t2);
-    let tmin_s = max(max(tmin_v.x, tmin_v.y), max(tmin_v.z, 0.0));
-    let tmax_s = min(min(tmax_v.x, tmax_v.y), min(tmax_v.z, tmax));
-    return tmin_s <= tmax_s;
-}
 
 // ---- Triangle intersection --------------------------------------------------
 fn blas_ray_tri_hit(origin: vec3<f32>, dir: vec3<f32>, tri: BlasTri, tmax: f32) -> bool {
@@ -853,26 +694,10 @@ fn blas_ray_tri_hit(origin: vec3<f32>, dir: vec3<f32>, tri: BlasTri, tmax: f32) 
     let t = dot(e2, q) * inv_det;
     return (t > 1e-4 && t < tmax);
 }
-fn dyn_ray_tri_hit(origin: vec3<f32>, dir: vec3<f32>, tri: DynBlasTri, tmax: f32) -> bool {
-    let e1 = tri.b - tri.a; let e2 = tri.c - tri.a;
-    let h = cross(dir, e2); let det = dot(e1, h);
-    if (abs(det) < 1e-7) { return false; }
-    let inv_det = 1.0 / det;
-    let sv = origin - tri.a;
-    let u = dot(sv, h) * inv_det;
-    if (u < 0.0 || u > 1.0) { return false; }
-    let q = cross(sv, e1);
-    let v = dot(dir, q) * inv_det;
-    if (v < 0.0 || u + v > 1.0) { return false; }
-    let t = dot(e2, q) * inv_det;
-    return (t > 1e-4 && t < tmax);
-}
-
 )" R"(
 // ---- BVH traversal ----------------------------------------------------------
 const kMaxTlasVisits: u32 = 1024u;
 const kMaxBlasVisits: u32 = 2048u;
-const kMaxDynVisits: u32 = 8192u;  // degenerate skinned LBVH needs extra headroom
 
 fn traverse_blas(inst: TlasInstance, l_origin: vec3<f32>, l_dir: vec3<f32>,
                  tmax: f32, heat_acc: ptr<function, u32>) -> u32 {
@@ -896,36 +721,6 @@ fn traverse_blas(inst: TlasInstance, l_origin: vec3<f32>, l_dir: vec3<f32>,
     }
     *heat_acc += local_v;
     return 0u;
-}
-
-fn traverse_dyn_lbvh(origin: vec3<f32>, dir: vec3<f32>, tmax: f32,
-                      heat_acc: ptr<function, u32>) -> u32 {
-    if (cam.dyn_node_count == 0u) { return 0u; }
-    let inv_dir = vec3<f32>(1.0/dir.x, 1.0/dir.y, 1.0/dir.z);
-    var stk: array<u32, 128>;
-    var sp: i32 = 1; stk[0] = 0u;
-    var visits: u32 = 0u;
-    loop {
-        if (sp <= 0 || visits >= kMaxDynVisits) { break; }
-        sp -= 1; visits += 1u;
-        let idx  = stk[u32(sp)];
-        let node = dyn_blas_nodes[idx];
-        if (!aabb_hit_lbvh(node, origin, inv_dir, tmax)) { continue; }
-        if (node.tri_count > 0u) {
-            for (var i = node.tri_offset; i < node.tri_offset + node.tri_count; i += 1u) {
-                if (dyn_ray_tri_hit(origin, dir, dyn_blas_tris[i], tmax)) {
-                    *heat_acc += visits; return 1u;
-                }
-            }
-        } else {
-            if (sp < 126) {
-                stk[u32(sp)] = node.right_child; sp += 1;
-                stk[u32(sp)] = node.left_child;  sp += 1;
-            }
-        }
-    }
-    *heat_acc += visits;
-    return select(0u, 2u, visits >= kMaxDynVisits);
 }
 
 fn intersects_any(origin_view: vec3<f32>, dir_view: vec3<f32>, tmax: f32,
@@ -953,7 +748,7 @@ fn intersects_any(origin_view: vec3<f32>, dir_view: vec3<f32>, tmax: f32,
         }
         *acc_visits += tlas_v;
     }
-    return traverse_dyn_lbvh(origin_view, dir_view, tmax, acc_visits);
+    return 0u;
 }
 
 // ---- Depth unproject and normal estimation ----------------------------------
@@ -1114,7 +909,7 @@ void AoPass::ensure_shadow_pipeline(WGPUDevice device) {
     WGPUShaderModule sm = wgpuDeviceCreateShaderModule(device, &smDesc);
 
     // 9 bindings: TLAS nodes/instances, Camera, depth, shadow_out, BLAS nodes/tris, dyn LBVH nodes/tris
-    WGPUBindGroupLayoutEntry entries[9] = {};
+    WGPUBindGroupLayoutEntry entries[7] = {};
     entries[0].binding = 0; entries[0].visibility = WGPUShaderStage_Compute;
     entries[0].buffer.type = WGPUBufferBindingType_ReadOnlyStorage;
     entries[1].binding = 1; entries[1].visibility = WGPUShaderStage_Compute;
@@ -1132,13 +927,9 @@ void AoPass::ensure_shadow_pipeline(WGPUDevice device) {
     entries[5].buffer.type = WGPUBufferBindingType_ReadOnlyStorage;
     entries[6].binding = 6; entries[6].visibility = WGPUShaderStage_Compute;
     entries[6].buffer.type = WGPUBufferBindingType_ReadOnlyStorage;
-    entries[7].binding = 7; entries[7].visibility = WGPUShaderStage_Compute;
-    entries[7].buffer.type = WGPUBufferBindingType_ReadOnlyStorage;
-    entries[8].binding = 8; entries[8].visibility = WGPUShaderStage_Compute;
-    entries[8].buffer.type = WGPUBufferBindingType_ReadOnlyStorage;
 
     WGPUBindGroupLayoutDescriptor bglDesc{};
-    bglDesc.entryCount = 9;
+    bglDesc.entryCount = 7;
     bglDesc.entries    = entries;
     m_shadowBgl = wgpuDeviceCreateBindGroupLayout(device, &bglDesc);
 
@@ -1160,21 +951,7 @@ void AoPass::ensure_shadow_pipeline(WGPUDevice device) {
 void AoPass::rebuild_shadow_bind_group(WGPUDevice device) {
     if (m_shadowBindGroup) { wgpuBindGroupRelease(m_shadowBindGroup); m_shadowBindGroup = nullptr; }
 
-    if (!m_shadowDummyNodeBuf) {
-        WGPUBufferDescriptor d{}; d.size = 4;
-        d.usage = WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst;
-        m_shadowDummyNodeBuf = wgpuDeviceCreateBuffer(device, &d);
-    }
-    if (!m_shadowDummyTriBuf) {
-        WGPUBufferDescriptor d{}; d.size = 4;
-        d.usage = WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst;
-        m_shadowDummyTriBuf = wgpuDeviceCreateBuffer(device, &d);
-    }
-
-    WGPUBuffer dynNodeBuf = m_shadowLastDynNodeBuf ? m_shadowLastDynNodeBuf : m_shadowDummyNodeBuf;
-    WGPUBuffer dynTriBuf  = m_shadowLastDynTriBuf  ? m_shadowLastDynTriBuf  : m_shadowDummyTriBuf;
-
-    WGPUBindGroupEntry entries[9] = {};
+    WGPUBindGroupEntry entries[7] = {};
     entries[0].binding = 0; entries[0].buffer = m_shadowLastNodeBuf;     entries[0].size = WGPU_WHOLE_SIZE;
     entries[1].binding = 1; entries[1].buffer = m_shadowLastInstBuf;     entries[1].size = WGPU_WHOLE_SIZE;
     entries[2].binding = 2; entries[2].buffer = m_shadowCamUbo;          entries[2].size = sizeof(GpuCamera);
@@ -1182,12 +959,10 @@ void AoPass::rebuild_shadow_bind_group(WGPUDevice device) {
     entries[4].binding = 4; entries[4].textureView = m_shadowView;
     entries[5].binding = 5; entries[5].buffer = m_shadowLastBlasNodeBuf; entries[5].size = WGPU_WHOLE_SIZE;
     entries[6].binding = 6; entries[6].buffer = m_shadowLastBlasTriBuf;  entries[6].size = WGPU_WHOLE_SIZE;
-    entries[7].binding = 7; entries[7].buffer = dynNodeBuf;              entries[7].size = WGPU_WHOLE_SIZE;
-    entries[8].binding = 8; entries[8].buffer = dynTriBuf;               entries[8].size = WGPU_WHOLE_SIZE;
 
     WGPUBindGroupDescriptor bgd{};
     bgd.layout     = m_shadowBgl;
-    bgd.entryCount = 9;
+    bgd.entryCount = 7;
     bgd.entries    = entries;
     m_shadowBindGroup      = wgpuDeviceCreateBindGroup(device, &bgd);
     m_shadowBindGroupDirty = false;
@@ -1196,23 +971,7 @@ void AoPass::rebuild_shadow_bind_group(WGPUDevice device) {
 void AoPass::rebuild_tlas_bind_group(WGPUDevice device) {
     if (m_tlasBindGroup) { wgpuBindGroupRelease(m_tlasBindGroup); m_tlasBindGroup = nullptr; }
 
-    // Create 4-byte dummy storage buffers for dynamic LBVH when no skinned geometry exists.
-    // The shader guards against access via cam.dyn_node_count == 0.
-    if (!m_dynDummyNodeBuf) {
-        WGPUBufferDescriptor d{}; d.size = 4;
-        d.usage = WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst;
-        m_dynDummyNodeBuf = wgpuDeviceCreateBuffer(device, &d);
-    }
-    if (!m_dynDummyTriBuf) {
-        WGPUBufferDescriptor d{}; d.size = 4;
-        d.usage = WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst;
-        m_dynDummyTriBuf = wgpuDeviceCreateBuffer(device, &d);
-    }
-
-    WGPUBuffer dynNodeBuf = m_tlasLastDynNodeBuf ? m_tlasLastDynNodeBuf : m_dynDummyNodeBuf;
-    WGPUBuffer dynTriBuf  = m_tlasLastDynTriBuf  ? m_tlasLastDynTriBuf  : m_dynDummyTriBuf;
-
-    WGPUBindGroupEntry entries[10] = {};
+    WGPUBindGroupEntry entries[8] = {};
     entries[0].binding = 0; entries[0].buffer = m_tlasLastNodeBuf;     entries[0].size = WGPU_WHOLE_SIZE;
     entries[1].binding = 1; entries[1].buffer = m_tlasLastInstBuf;     entries[1].size = WGPU_WHOLE_SIZE;
     entries[2].binding = 2; entries[2].buffer = m_cameraUbo;           entries[2].size = sizeof(GpuCamera);
@@ -1221,12 +980,10 @@ void AoPass::rebuild_tlas_bind_group(WGPUDevice device) {
     entries[5].binding = 5; entries[5].textureView = m_limView;
     entries[6].binding = 6; entries[6].buffer = m_tlasLastBlasNodeBuf; entries[6].size = WGPU_WHOLE_SIZE;
     entries[7].binding = 7; entries[7].buffer = m_tlasLastBlasTriBuf;  entries[7].size = WGPU_WHOLE_SIZE;
-    entries[8].binding = 8; entries[8].buffer = dynNodeBuf;            entries[8].size = WGPU_WHOLE_SIZE;
-    entries[9].binding = 9; entries[9].buffer = dynTriBuf;             entries[9].size = WGPU_WHOLE_SIZE;
 
     WGPUBindGroupDescriptor bgd{};
     bgd.layout     = m_tlasBgl;
-    bgd.entryCount = 10;
+    bgd.entryCount = 8;
     bgd.entries    = entries;
     m_tlasBindGroup      = wgpuDeviceCreateBindGroup(device, &bgd);
     m_tlasBindGroupDirty = false;
@@ -1282,20 +1039,16 @@ void AoPass::execute_tlas(WGPUDevice device, WGPUCommandEncoder encoder,
                           WGPUTexture depthTex,
                           const GeometryCollector::CameraData& cam,
                           WGPUBuffer tlasNodeBuf, WGPUBuffer instanceBuf,
-                          WGPUBuffer blasNodeBuf, WGPUBuffer blasTriBuf,
-                          WGPUBuffer dynNodeBuf, WGPUBuffer dynTriBuf, uint32_t dynNodeCount) {
+                          WGPUBuffer blasNodeBuf, WGPUBuffer blasTriBuf) {
     if (!cam.valid || !depthTex) return;
     if (!tlasNodeBuf || !instanceBuf || !blasNodeBuf || !blasTriBuf) return;
 
     if (tlasNodeBuf != m_tlasLastNodeBuf || instanceBuf != m_tlasLastInstBuf ||
-        blasNodeBuf != m_tlasLastBlasNodeBuf || blasTriBuf != m_tlasLastBlasTriBuf ||
-        dynNodeBuf  != m_tlasLastDynNodeBuf  || dynTriBuf  != m_tlasLastDynTriBuf) {
+        blasNodeBuf != m_tlasLastBlasNodeBuf || blasTriBuf != m_tlasLastBlasTriBuf) {
         m_tlasLastNodeBuf     = tlasNodeBuf;
         m_tlasLastInstBuf     = instanceBuf;
         m_tlasLastBlasNodeBuf = blasNodeBuf;
         m_tlasLastBlasTriBuf  = blasTriBuf;
-        m_tlasLastDynNodeBuf  = dynNodeBuf;
-        m_tlasLastDynTriBuf   = dynTriBuf;
         m_tlasBindGroupDirty  = true;
     }
 
@@ -1325,7 +1078,6 @@ void AoPass::execute_tlas(WGPUDevice device, WGPUCommandEncoder encoder,
     gpuCam.viewToWorld[4]=0; gpuCam.viewToWorld[5]=1; gpuCam.viewToWorld[6]=0;  gpuCam.viewToWorld[7]=0;
     gpuCam.viewToWorld[8]=0; gpuCam.viewToWorld[9]=0; gpuCam.viewToWorld[10]=1; gpuCam.viewToWorld[11]=0;
     compute_view_to_world(cam, gpuCam.viewToWorld);
-    gpuCam.dynNodeCount = dynNodeCount;
 
     if (!m_cameraUbo) {
         m_cameraUbo = create_buffer(device, sizeof(GpuCamera), WGPUBufferUsage_Uniform);
@@ -1353,20 +1105,16 @@ void AoPass::execute_shadow_tlas(WGPUDevice device, WGPUCommandEncoder encoder,
                                   WGPUTexture depthTex,
                                   const GeometryCollector::CameraData& cam,
                                   WGPUBuffer tlasNodeBuf, WGPUBuffer instanceBuf,
-                                  WGPUBuffer blasNodeBuf, WGPUBuffer blasTriBuf,
-                                  WGPUBuffer dynNodeBuf, WGPUBuffer dynTriBuf, uint32_t dynNodeCount) {
+                                  WGPUBuffer blasNodeBuf, WGPUBuffer blasTriBuf) {
     if (!cam.valid || !depthTex) return;
     if (!tlasNodeBuf || !instanceBuf || !blasNodeBuf || !blasTriBuf) return;
 
     if (tlasNodeBuf != m_shadowLastNodeBuf || instanceBuf != m_shadowLastInstBuf ||
-        blasNodeBuf != m_shadowLastBlasNodeBuf || blasTriBuf != m_shadowLastBlasTriBuf ||
-        dynNodeBuf  != m_shadowLastDynNodeBuf  || dynTriBuf  != m_shadowLastDynTriBuf) {
+        blasNodeBuf != m_shadowLastBlasNodeBuf || blasTriBuf != m_shadowLastBlasTriBuf) {
         m_shadowLastNodeBuf     = tlasNodeBuf;
         m_shadowLastInstBuf     = instanceBuf;
         m_shadowLastBlasNodeBuf = blasNodeBuf;
         m_shadowLastBlasTriBuf  = blasTriBuf;
-        m_shadowLastDynNodeBuf  = dynNodeBuf;
-        m_shadowLastDynTriBuf   = dynTriBuf;
         m_shadowBindGroupDirty  = true;
     }
 
@@ -1389,7 +1137,6 @@ void AoPass::execute_shadow_tlas(WGPUDevice device, WGPUCommandEncoder encoder,
     gpuCam.normalBias       = m_params.normalBias;
     gpuCam.maxDistance      = m_params.shadowMaxDistance;  // caps tmax to avoid skybox hits
     gpuCam.shadowConeRadius = m_params.shadowConeRadius;
-    gpuCam.dynNodeCount     = dynNodeCount;
     if (!compute_inv_proj(cam, gpuCam.invViewProj)) return;
     gpuCam.viewToWorld[0]=1; gpuCam.viewToWorld[1]=0; gpuCam.viewToWorld[2]=0;  gpuCam.viewToWorld[3]=0;
     gpuCam.viewToWorld[4]=0; gpuCam.viewToWorld[5]=1; gpuCam.viewToWorld[6]=0;  gpuCam.viewToWorld[7]=0;

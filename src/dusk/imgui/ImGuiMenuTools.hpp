@@ -17,7 +17,7 @@
 #include "dusk/rtao/ao_denoise.hpp"
 #include "dusk/rtao/ao_temporal.hpp"
 #include "dusk/rtao/ao_composite.hpp"
-#include "dusk/rtao/gpu_bvh_builder.hpp"
+#include "dusk/rtao/bvh.hpp"
 
 namespace dusk {
     class ImGuiMenuTools {
@@ -86,6 +86,7 @@ namespace dusk {
         bool     m_temporalEnabled    = true;   // temporal accumulation (AO + shadow)
         float    m_temporalAlphaMin   = 0.1f;   // min blend factor; 1.0 = temporal off per-pixel
         float    m_temporalDepthEps   = 0.02f;  // reprojection depth-mismatch tolerance
+        float    m_dynBlasBuildMs     = 0.f;    // CPU ms: skinned world-transform + BVH build (afterDraw)
         // Main-thread snapshots taken in afterDraw() once the frame's draws are
         // complete.  The pre-UI callback runs on the render worker concurrently
         // with the NEXT frame's draws on the main thread, so it must not read
@@ -95,12 +96,14 @@ namespace dusk {
         // breaks ray transforms (visible as an all-red root-AABB debug view).
         std::mutex                                m_rtPrepMutex;
         dusk::rtao::GeometryCollector::CameraData m_camSnapshot{};
-        std::vector<dusk::rtao::Triangle>         m_dynTrisSnapshot;
+        // Scratch for the per-frame skinned BLAS (world-space tris + CPU BVH),
+        // built in afterDraw() and copied into the TlasBuilder under the mutex.
+        std::vector<dusk::rtao::Triangle>         m_dynWorldTris;
+        dusk::rtao::Bvh                           m_dynBlasBvh;
         dusk::rtao::BlasCache          m_blasCache;   // declared before m_collector (callback sets up pointer)
         dusk::rtao::TlasBuilder        m_tlasBuilder;
         dusk::rtao::GeometryCollector  m_collector;
         dusk::rtao::DepthTextureViewer m_depthViewer;
-        dusk::rtao::GpuBvhBuilder      m_bvhBuilder;
         dusk::rtao::AoPass             m_aoPass;
         dusk::rtao::AoTemporalPass     m_temporalPass;
         dusk::rtao::AoTemporalPass     m_shadowTemporalPass;

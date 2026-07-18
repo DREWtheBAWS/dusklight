@@ -140,22 +140,6 @@ static void tlas_link_node(std::vector<BvhNode>& nodes, uint32_t root, uint32_t 
 // GPU upload
 // ---------------------------------------------------------------------------
 
-static WGPUBuffer upload_gpu(WGPUDevice dev, const void* data, size_t size) {
-    WGPUBufferDescriptor d{};
-    d.usage = WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst;
-    if (size == 0 || !data) {
-        d.size = 4;
-        return wgpuDeviceCreateBuffer(dev, &d);
-    }
-    d.size = size;
-    d.mappedAtCreation = true;
-    WGPUBuffer buf = wgpuDeviceCreateBuffer(dev, &d);
-    void* ptr = wgpuBufferGetMappedRange(buf, 0, size);
-    if (ptr) memcpy(ptr, data, size);
-    wgpuBufferUnmap(buf);
-    return buf;
-}
-
 static void release_buf(WGPUBuffer& b) { if (b) { wgpuBufferRelease(b); b = nullptr; } }
 
 // ---------------------------------------------------------------------------
@@ -167,6 +151,17 @@ TlasBuilder::~TlasBuilder() {
     release_buf(m_instanceBuf);
     release_buf(m_blasNodeBuf);
     release_buf(m_blasTriBuf);
+}
+
+void TlasBuilder::set_dynamic_blas(const Bvh* bvh) {
+    m_dynNodes.clear();
+    m_dynTris.clear();
+    m_dynAabb = AABB{};
+    if (bvh && !bvh->empty()) {
+        m_dynNodes = bvh->nodes();
+        m_dynTris  = bvh->tris();
+        m_dynAabb  = m_dynNodes[0].bounds;
+    }
 }
 
 void TlasBuilder::build(const BlasCache& cache, const float viewMtx[4][4]) {
@@ -250,11 +245,18 @@ void TlasBuilder::build(const BlasCache& cache, const float viewMtx[4][4]) {
     // worldAabb per instance to detect any moved objects.  Falls back to the slow
     // path if blasKey sequence changes or any instance is unmatchable.
     // ---------------------------------------------------------------------------
+    // Dynamic (skinned) BLAS: its AABB moves with animation every frame, so the
+    // fast path (which assumes a static world) is disabled while it exists and
+    // for one frame after it disappears.
+    const bool hasDyn = !m_excludeSkinned && !m_dynNodes.empty();
     bool fastPathOk = !m_forceRebuild
                    && !genChanged
+                   && !hasDyn
+                   && !m_hadDynLastBuild
                    && instances.size() == m_lastCacheInstCount
                    && !m_instances.empty()
                    && m_instanceDrawIdx.size() == m_instances.size();
+    m_hadDynLastBuild = hasDyn;
     if (fastPathOk) {
         // Cheap blasKey-only hash (no pnMtx involved — camera-independent).
         uint64_t bkh = uint64_t(instances.size()) * 0x9e3779b97f4a7c15ULL;
@@ -377,6 +379,25 @@ void TlasBuilder::build(const BlasCache& cache, const float viewMtx[4][4]) {
         }
         m_lastStats.dedupRejected = dedupRej;
 
+        // Append the dynamic (skinned) BLAS as one identity-transform instance:
+        // its triangles are already world-space, packed at flush() into the tail
+        // of the monolithic buffers right after the static region.
+        if (hasDyn) {
+            CpuInstance ci;
+            for (int r = 0; r < 3; ++r)
+                for (int c = 0; c < 4; ++c)
+                    ci.worldToLocal[r][c] = (r == c) ? 1.f : 0.f;
+            ci.worldAabb      = m_dynAabb;
+            ci.localAabb      = m_dynAabb;
+            ci.blasKey        = BlasKey{};
+            ci.blasNodeOffset = m_staticBlasNodeCount;
+            ci.blasTriOffset  = m_staticBlasTriCount;
+            ci.blasNodeCount  = static_cast<uint32_t>(m_dynNodes.size());
+            ci.blasTriCount   = static_cast<uint32_t>(m_dynTris.size());
+            m_instances.push_back(ci);
+            m_instanceDrawIdx.push_back(UINT32_MAX);  // no draw source (fast path is disabled)
+        }
+
         // Cache blasKey sequence for fast-path detection next frame.
         m_lastCacheInstCount = static_cast<uint32_t>(instances.size());
         {
@@ -498,8 +519,8 @@ void TlasBuilder::build(const BlasCache& cache, const float viewMtx[4][4]) {
         Validation v{};
         v.ran            = true;
         v.instanceCount  = static_cast<uint32_t>(m_instances.size());
-        v.blasNodeBufSize = static_cast<uint32_t>(m_pendingBlasNodes.size());
-        v.blasTriBufSize  = static_cast<uint32_t>(m_pendingBlasTris.size());
+        v.blasNodeBufSize = static_cast<uint32_t>(m_pendingBlasNodes.size() + m_dynNodes.size());
+        v.blasTriBufSize  = static_cast<uint32_t>(m_pendingBlasTris.size()  + m_dynTris.size());
         v.tlasNodeCount   = static_cast<uint32_t>(m_tlasNodes.size());
         for (const auto& n : m_tlasNodes) {
             if (n.tri_count == 1u && n.tri_offset >= v.instanceCount) {
@@ -622,26 +643,71 @@ void TlasBuilder::flush(WGPUDevice device) {
 
     // Monolithic BLAS buffer: static region (cached) + dynamic tail (re-uploaded every frame).
     {
-        const uint32_t minNodes = std::max(m_staticBlasNodeCount, 1u);
-        const uint32_t minTris  = std::max(m_staticBlasTriCount,  1u);
+        const uint32_t dynNodes  = static_cast<uint32_t>(m_dynNodes.size());
+        const uint32_t dynTris   = static_cast<uint32_t>(m_dynTris.size());
+        const uint32_t needNodes = std::max(m_staticBlasNodeCount + dynNodes, 1u);
+        const uint32_t needTris  = std::max(m_staticBlasTriCount  + dynTris,  1u);
 
-        if (m_blasNodesDirty) {
-            // Full re-upload using mappedAtCreation (avoids wgpuQueueWriteBuffer).
+        // Recreate + re-upload the static region when it changed or the dynamic
+        // tail outgrew the headroom.  Capacity includes tail headroom so buffer
+        // identity stays stable frame-to-frame (bind groups survive).
+        const bool grow = needNodes > m_blasNodeBufCapacity || needTris > m_blasTriBufCapacity;
+        if (m_blasNodesDirty || grow || !m_blasNodeBuf) {
             release_buf(m_blasNodeBuf);
             release_buf(m_blasTriBuf);
-            m_blasNodeBuf = upload_gpu(device,
-                m_pendingBlasNodes.empty() ? nullptr : m_pendingBlasNodes.data(),
-                m_staticBlasNodeCount * sizeof(BlasCache::GpuNode));
-            m_blasTriBuf  = upload_gpu(device,
-                m_pendingBlasTris.empty() ? nullptr : m_pendingBlasTris.data(),
-                m_staticBlasTriCount  * sizeof(BlasCache::GpuTri));
-            m_blasNodeBufCapacity    = minNodes;
-            m_blasTriBufCapacity     = minTris;
+            m_blasNodeBufCapacity = needNodes + needNodes / 4 + 256;
+            m_blasTriBufCapacity  = needTris  + needTris  / 4 + 256;
+            WGPUBufferDescriptor d{};
+            d.usage = WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst;
+            d.size  = uint64_t(m_blasNodeBufCapacity) * sizeof(BlasCache::GpuNode);
+            m_blasNodeBuf = wgpuDeviceCreateBuffer(device, &d);
+            d.size  = uint64_t(m_blasTriBufCapacity) * sizeof(BlasCache::GpuTri);
+            m_blasTriBuf  = wgpuDeviceCreateBuffer(device, &d);
+            if (m_staticBlasNodeCount > 0)
+                wgpuQueueWriteBuffer(aurora_get_queue(), m_blasNodeBuf, 0,
+                    m_pendingBlasNodes.data(), m_staticBlasNodeCount * sizeof(BlasCache::GpuNode));
+            if (m_staticBlasTriCount > 0)
+                wgpuQueueWriteBuffer(aurora_get_queue(), m_blasTriBuf, 0,
+                    m_pendingBlasTris.data(), m_staticBlasTriCount * sizeof(BlasCache::GpuTri));
             m_blasNodesDirty         = false;
             m_blasFullRebuildPending = false;
             m_uploadedNodeCount      = m_staticBlasNodeCount;
             m_uploadedTriCount       = m_staticBlasTriCount;
         }
+
+        // Dynamic (skinned) tail: pack with absolute offsets and upload every frame.
+        if (dynNodes > 0) {
+            std::vector<BlasCache::GpuNode> gn(dynNodes);
+            for (uint32_t i = 0; i < dynNodes; ++i) {
+                const BvhNode& n = m_dynNodes[i];
+                BlasCache::GpuNode& g = gn[i];
+                g.aabb_min[0]=n.bounds.min.x; g.aabb_min[1]=n.bounds.min.y;
+                g.aabb_min[2]=n.bounds.min.z;
+                g.hit_next  = (n.hit_next  == UINT32_MAX) ? UINT32_MAX : n.hit_next  + m_staticBlasNodeCount;
+                g.aabb_max[0]=n.bounds.max.x; g.aabb_max[1]=n.bounds.max.y;
+                g.aabb_max[2]=n.bounds.max.z;
+                g.miss_next = (n.miss_next == UINT32_MAX) ? UINT32_MAX : n.miss_next + m_staticBlasNodeCount;
+                g.tri_offset = n.tri_offset + m_staticBlasTriCount;
+                g.tri_count  = n.tri_count;
+                g._pad[0]=0; g._pad[1]=0;
+            }
+            std::vector<BlasCache::GpuTri> gt(dynTris);
+            for (uint32_t i = 0; i < dynTris; ++i) {
+                const Triangle& t = m_dynTris[i];
+                BlasCache::GpuTri& g = gt[i];
+                g.v[0][0]=t.a.x; g.v[0][1]=t.a.y; g.v[0][2]=t.a.z; g.v[0][3]=0.f;
+                g.v[1][0]=t.b.x; g.v[1][1]=t.b.y; g.v[1][2]=t.b.z; g.v[1][3]=0.f;
+                g.v[2][0]=t.c.x; g.v[2][1]=t.c.y; g.v[2][2]=t.c.z; g.v[2][3]=0.f;
+            }
+            wgpuQueueWriteBuffer(aurora_get_queue(), m_blasNodeBuf,
+                uint64_t(m_staticBlasNodeCount) * sizeof(BlasCache::GpuNode),
+                gn.data(), dynNodes * sizeof(BlasCache::GpuNode));
+            wgpuQueueWriteBuffer(aurora_get_queue(), m_blasTriBuf,
+                uint64_t(m_staticBlasTriCount) * sizeof(BlasCache::GpuTri),
+                gt.data(), dynTris * sizeof(BlasCache::GpuTri));
+        }
+        m_lastStats.dynBlasNodeCount = dynNodes;
+        m_lastStats.dynBlasTriCount  = dynTris;
     }
 
     // Update stats; keep node count / root AABB from the last full rebuild when nodes are cached.

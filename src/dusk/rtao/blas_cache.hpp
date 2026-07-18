@@ -48,6 +48,7 @@ public:
         uint32_t triCount      = 0;
         uint32_t nodeCount     = 0;
         uint32_t lastSeenFrame = 0;
+        uint32_t contentFp     = 0;  // position-content fingerprint at build time
     };
 
     // GPU buffer layouts — shared with TlasBuilder for monolithic BLAS packing.
@@ -83,6 +84,9 @@ public:
         float    flushMs;             // CPU time for flush() this frame (ms)
         float    recordMs;            // CPU time summed over record_draw() calls this frame (ms)
         uint32_t dynTriCount;         // skinned tris accumulated for the GPU dynamic LBVH this frame
+        uint32_t dynTriCulledDist;    // skinned tris dropped by the distance filter this frame
+        bool     dynCapHit;           // kMaxDynTris reached — later skinned draws were dropped whole
+        uint32_t dynContentKeys;      // keys rerouted to the dyn LBVH (CPU-skinned content detected)
     };
 
     ~BlasCache();
@@ -129,7 +133,13 @@ private:
     struct Pending {
         BlasKey               key;
         std::vector<Triangle> localTris;
+        uint32_t              contentFp = 0;
     };
+
+    // Decode this draw's view-space triangles into m_dynamicTrisBuf (distance
+    // filter + kMaxDynTris cap applied).  Used by multi-matrix draws and by
+    // draws whose position content changes per frame (CPU-skinned meshes).
+    void append_dynamic_triangles(const AuroraGxCaptureDraw& draw);
 
     std::vector<Pending>                               m_pending;
     std::unordered_set<BlasKey, BlasKeyHash>           m_pendingKeys;  // O(1) duplicate check
@@ -150,6 +160,13 @@ private:
     // Dynamic (skinned) triangles — view-space, accumulated per frame, fed to GPU LBVH.
     std::vector<Triangle> m_dynamicTrisBuf;
     float                 m_maxDistSq = 0.f; // centroid distance² filter (0 = disabled)
+    uint32_t              m_dynCulledDist = 0; // per-frame: tris dropped by distance filter
+    bool                  m_dynCapHit     = false; // per-frame: kMaxDynTris reached
+    // Keys whose position content changed under a stable key: CPU-skinned meshes
+    // (the game re-poses vertices into the same arrays each frame).  A cached
+    // BLAS would freeze the first-seen pose, so these draw via the dynamic LBVH
+    // instead.  Sticky for the session — content that changed once will change again.
+    std::unordered_set<BlasKey, BlasKeyHash> m_dynContentKeys;
 };
 
 } // namespace dusk::rtao

@@ -1,9 +1,11 @@
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <vector>
 #include <mutex>
 
 #include "dusk/logging.h"
+#include "dusk/rtao/rt_camera_math.hpp"
 #include "dusk/settings.h"
 #include "dusk/main.h"
 #include "d/d_kankyo.h"
@@ -148,9 +150,8 @@ namespace dusk {
                 m_collector.set_max_edge_length(dist * 3.f);
                 // Skinned (dynamic) range must cover shadow casters, not just the
                 // AO radius: at dist*4 (~400u) Link sat right at the cutoff and
-                // his triangles flickered in/out of the LBVH with camera drift.
+                // his triangles flickered in/out with camera drift.
                 const float dynRange = std::max(dist * 4.f, 3000.f);
-                m_bvhBuilder.set_morton_range(dynRange);
                 m_blasCache.set_max_distance(dynRange);
             }
             // Triangle collection stays off: instances come from the BlasCache
@@ -201,17 +202,41 @@ namespace dusk {
             m_camSnapshot.lightWorldPos[1] = lightPos.y;
             m_camSnapshot.lightWorldPos[2] = lightPos.z;
 
+            // Per-frame skinned BLAS: transform this frame's view-space skinned
+            // triangles to world space and build a CPU BVH over them.  The
+            // TlasBuilder appends it to the monolithic buffers as one
+            // identity-transform instance — same traversal path as everything else.
+            {
+                const auto tDyn0 = std::chrono::high_resolution_clock::now();
+                m_dynWorldTris.clear();
+                const auto& viewTris = m_blasCache.dynamic_triangles();
+                float invV[12];
+                if (!m_excludeSkinned && !viewTris.empty() && m_camSnapshot.valid &&
+                    dusk::rtao::compute_view_to_world(m_camSnapshot, invV)) {
+                    m_dynWorldTris.reserve(viewTris.size());
+                    auto xf = [&](const dusk::rtao::Vec3& p) {
+                        return dusk::rtao::Vec3{
+                            invV[0]*p.x + invV[1]*p.y + invV[2]*p.z  + invV[3],
+                            invV[4]*p.x + invV[5]*p.y + invV[6]*p.z  + invV[7],
+                            invV[8]*p.x + invV[9]*p.y + invV[10]*p.z + invV[11]};
+                    };
+                    for (const auto& t : viewTris)
+                        m_dynWorldTris.push_back({xf(t.a), xf(t.b), xf(t.c)});
+                }
+                if (!m_dynWorldTris.empty()) {
+                    m_dynBlasBvh.build(m_dynWorldTris);
+                    m_tlasBuilder.set_dynamic_blas(&m_dynBlasBvh);
+                } else {
+                    m_tlasBuilder.set_dynamic_blas(nullptr);
+                }
+                m_dynBlasBuildMs = std::chrono::duration<float, std::milli>(
+                    std::chrono::high_resolution_clock::now() - tDyn0).count();
+            }
+
             // World-space TLAS over this frame's instances (must follow flush()
             // so newly built BLAS entries are visible).
             m_tlasBuilder.set_exclude_skinned(m_excludeSkinned);
             m_tlasBuilder.build(m_blasCache, m_camSnapshot.view);
-
-            // Copy the skinned triangles for the render worker's GPU LBVH build.
-            if (!m_excludeSkinned) {
-                m_dynTrisSnapshot = m_blasCache.dynamic_triangles();
-            } else {
-                m_dynTrisSnapshot.clear();
-            }
         }
 
         m_blasCache.advance_frame();

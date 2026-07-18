@@ -48,6 +48,8 @@ public:
         float    flushMs;          // CPU time for flush() this frame (ms)
         bool     cached;      // true when TLAS BVH nodes were reused (world-space geometry unchanged)
         bool     instCached;  // true when instance buffer was also reused (worldToLocal unchanged)
+        uint32_t dynBlasNodeCount; // dynamic (skinned) BLAS nodes uploaded this frame
+        uint32_t dynBlasTriCount;  // dynamic (skinned) BLAS tris uploaded this frame
     };
 
     // On-demand structural validation — run once per frame when m_validateNext is set.
@@ -76,6 +78,12 @@ public:
     void set_force_rebuild(bool v) { m_forceRebuild = v; }
 
     ~TlasBuilder();
+
+    // Set this frame's dynamic (skinned) geometry: a world-space BVH re-uploaded
+    // every frame into the tail of the monolithic BLAS buffers and referenced by
+    // one identity-transform TLAS instance.  Node/tri data is copied out.
+    // Call before build(); pass nullptr (or an empty BVH) to clear.
+    void set_dynamic_blas(const Bvh* bvh);
 
     // CPU phase: collect instances, compute world-space AABBs, build SAH BVH.
     // viewMtx is the 4×4 GX world→view matrix (row-major).  Call after BlasCache::flush().
@@ -147,6 +155,13 @@ private:
 
     // Per-frame instance dedup (reused scratch, cleared each build()).
     std::unordered_set<size_t> m_dedupSeen;
+
+    // Dynamic (skinned) BLAS: world-space per-frame BVH appended after the
+    // static region of the monolithic buffers via one identity instance.
+    std::vector<BvhNode>  m_dynNodes;
+    std::vector<Triangle> m_dynTris;
+    AABB m_dynAabb;
+    bool m_hadDynLastBuild = false;  // disables the fast path across dyn transitions
 
     bool     m_excludeSkinned   = false; // debug: skip dynamic BLAS instance
     bool     m_forceRebuild     = false; // debug: always run full slow-path rebuild
