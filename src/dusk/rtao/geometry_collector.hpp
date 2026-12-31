@@ -17,6 +17,25 @@ public:
         float    decodeMs      = 0.f; // CPU time spent in decode/cull/subdivide this frame
     };
 
+    // Census of draws dropped by collector-level filters (per frame, capped).
+    // Used to find world geometry the RT passes currently never see.
+    struct NoZWriteInfo {
+        uint32_t vertCount  = 0;
+        uint32_t triCount   = 0;
+        uint8_t  alphaComp0 = 0;   // GXCompare; 7 (ALWAYS) = no alpha test
+        bool     tex0HasAlpha = false;
+        uint8_t  blendMode   = 0;  // GXBlendMode at draw time
+        uint8_t  blendFacSrc = 0;  // GXBlendFactor (when blendMode == GX_BM_BLEND)
+        uint8_t  blendFacDst = 0;
+        uint8_t  depthCompare = 0; // depth TEST enabled (independent of write)
+        float    viewDist   = 0.f; // |translation| of the draw's pnMtx (camera distance of origin)
+        // 1=no-z-write translucent (rejected), 2=camera-anchored (rejected),
+        // 3=mirrored pass (rejected), 4=no-z-write opaque (KEPT — census only),
+        // 5=backdrop: no z-write AND no z-test (rejected — sky dome signature)
+        uint8_t  reason     = 0;
+    };
+    const std::vector<NoZWriteInfo>& nozwrite_log() const { return m_noZWriteLog; }
+
     struct CameraData {
         float proj[4][4] = {};       // GX projection matrix (row-major), from the first qualifying draw
         float view[4][4] = {};       // GX view matrix (world→view), from GX pnMtx slot 0
@@ -108,6 +127,7 @@ private:
     bool write_obj(const std::string& path) const;
 
     std::vector<Triangle> m_triangles;
+    std::vector<NoZWriteInfo> m_noZWriteLog;  // cleared with the frame, capped
     uint32_t m_drawCallCount = 0;
     float    m_decodeMsAccum = 0.f;
 

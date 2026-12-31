@@ -73,6 +73,12 @@ namespace dusk {
         bool  m_showRtaoCapture   = false;
         bool  m_captureInstalled  = false; // true once install() has been called
         bool  m_excludeSkinned  = false;  // debug: skip dynamic LBVH for skinned meshes
+        // Diagnostic RAW mode: full BLAS+TLAS rebuild from scratch every frame,
+        // no caches, no entry/triangle caps, no distance/frustum culls — the
+        // traced world is a pure function of this frame's draw calls.  Expect a
+        // heavy FPS hit.  Toggle in the RTAO Capture window; default OFF now
+        // that the stage-scoped persistence path is the one under test.
+        bool  m_rtaoRawMode     = false;
         bool     m_aoEnabled          = true;   // apply composite pass to the EFB
         float    m_aoStrength         = 1.0f;   // [0,1] blend factor for AO composite
         bool     m_shadowEnabled      = true;   // run RT shadow pass each frame

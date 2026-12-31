@@ -3,6 +3,7 @@
 #include <aurora/geometry_capture.h>
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 
 namespace dusk::rtao {
@@ -71,6 +72,7 @@ uint32_t BlasCache::record_draw(const AuroraGxCaptureDraw& draw) {
     if (m_instancesClearPending) {
         m_instances.clear();
         m_dynamicTrisBuf.clear();
+        m_rejSkinnedLog.clear();
         m_recordMsAccum = 0.f;
         m_instancesClearPending = false;
     }
@@ -92,17 +94,62 @@ uint32_t BlasCache::record_draw(const AuroraGxCaptureDraw& draw) {
     uint32_t matrixSlot = draw.currentPnMtx;
     if (draw.hasPnMtxIdx && draw.vertCount > 0) {
         matrixSlot = draw.vertData[0] / 3u;
-        bool isMultiMatrix = false;
-        for (uint32_t vi = 1; vi < draw.vertCount; ++vi) {
-            if (draw.vertData[vi * draw.vertStride] / 3u != matrixSlot) {
-                isMultiMatrix = true;
-                break;
+        uint32_t usedMask = 1u << std::min(matrixSlot, 9u);
+        for (uint32_t vi = 1; vi < draw.vertCount; ++vi)
+            usedMask |= 1u << std::min<uint32_t>(draw.vertData[vi * draw.vertStride] / 3u, 9u);
+
+        if (usedMask & (usedMask - 1)) {  // more than one slot referenced
+            // J3D batches STATIC meshes over matrix groups too: large terrain and
+            // tree meshes carry per-vertex matrix indices even though every
+            // referenced slot holds the same matrix.  Classifying them as skinned
+            // sent two-thirds of Faron Woods through the per-frame dynamic path
+            // (camera-centered distance cull + kMaxDynTris cap) — the large-scene
+            // missing/popping shadows.  Only draws whose referenced matrices
+            // actually DIFFER (real skinning) go dynamic.
+            bool allEqual = true;
+            int  firstSlot = -1;
+            for (int s = 0; s < 10 && allEqual; ++s) {
+                if (!(usedMask & (1u << s))) continue;
+                if (firstSlot < 0) { firstSlot = s; continue; }
+                for (int r = 0; r < 3 && allEqual; ++r)
+                    for (int c = 0; c < 4; ++c)
+                        if (std::abs(draw.pnMtx[s][r][c] - draw.pnMtx[firstSlot][r][c]) > 1e-3f) {
+                            allEqual = false;
+                            break;
+                        }
             }
-        }
-        if (isMultiMatrix) {
-            ++m_rejectedSkinned;
-            append_dynamic_triangles(draw);
-            return 0;
+            if (!allEqual) {
+                // Rigid matrix-group mesh: cache per slot.  Falls back to the
+                // per-frame dynamic path only for true vertex skinning.
+                if (record_matrix_group_draw(draw, usedMask)) return 0;
+                ++m_rejectedSkinned;
+                if (m_rejSkinnedLog.size() < 64) {
+                    RejectedSkinnedInfo ri{};
+                    ri.vertCount = draw.vertCount;
+                    ri.triCount  = draw.indexCount / 3;
+                    uint32_t m = usedMask;
+                    while (m) { ri.slotCount += m & 1u; m >>= 1; }
+                    for (uint32_t t = 0; t + 2 < draw.indexCount; t += 3) {
+                        const uint32_t s0 = draw.vertData[draw.indices[t]   * draw.vertStride] / 3u;
+                        const uint32_t s1 = draw.vertData[draw.indices[t+1] * draw.vertStride] / 3u;
+                        const uint32_t s2 = draw.vertData[draw.indices[t+2] * draw.vertStride] / 3u;
+                        if (s0 != s1 || s1 != s2) ++ri.crossTris;
+                    }
+                    int firstS = -1;
+                    for (int s = 0; s < 10; ++s) {
+                        if (!(usedMask & (1u << s))) continue;
+                        if (firstS < 0) { firstS = s; continue; }
+                        for (int r = 0; r < 3; ++r)
+                            for (int c = 0; c < 4; ++c)
+                                ri.maxMtxDiff = std::max(ri.maxMtxDiff,
+                                    std::abs(draw.pnMtx[s][r][c] - draw.pnMtx[firstS][r][c]));
+                    }
+                    m_rejSkinnedLog.push_back(ri);
+                }
+                append_dynamic_triangles(draw);
+                return 0;
+            }
+            matrixSlot = static_cast<uint32_t>(firstSlot);  // static: fall through to BLAS path
         }
     }
 
@@ -150,7 +197,7 @@ uint32_t BlasCache::record_draw(const AuroraGxCaptureDraw& draw) {
     if (m_pendingKeys.count(key)) return 0;
 
     // Don't grow past the entry cap — bounds monolithic buffer size and GPU memory.
-    if (m_entries.size() + m_pending.size() >= kMaxEntries) return 0;
+    if (!m_rawMode && m_entries.size() + m_pending.size() >= kMaxEntries) return 0;
 
     // New mesh: decode local-space triangles and queue for BVH build.
     auto localTris = decode_triangles_local(draw);
@@ -162,25 +209,125 @@ uint32_t BlasCache::record_draw(const AuroraGxCaptureDraw& draw) {
     return count;
 }
 
+bool BlasCache::record_matrix_group_draw(const AuroraGxCaptureDraw& draw, uint32_t usedMask) {
+    const BlasKey baseKey = compute_blas_key(draw);
+
+    const auto slotOfVert = [&](uint32_t vi) {
+        return std::min<uint32_t>(draw.vertData[vi * draw.vertStride] / 3u, 9u);
+    };
+    const auto slotKey = [&](uint32_t s) {
+        BlasKey k = baseKey;
+        k.meshHash = k.meshHash * 31u + s + 1u;  // per-slot salt
+        return k;
+    };
+
+    // Pass 1 (cheap, no decode): record instances for every used slot and find
+    // out whether any slot still needs its BLAS built.
+    bool anyMissing = false;
+    for (uint32_t s = 0; s < 10; ++s) {
+        if (!(usedMask & (1u << s))) continue;
+        const BlasKey key = slotKey(s);
+
+        Instance inst{};
+        inst.blasKey = key;
+        memcpy(inst.pnMtx, draw.pnMtx[s], sizeof(inst.pnMtx));
+        m_instances.push_back(inst);
+
+        auto it = m_entries.find(key);
+        if (it != m_entries.end()) {
+            if (it->second.lastSeenFrame != m_frame) {
+                it->second.lastSeenFrame = m_frame;
+                ++m_seenThisFrame;
+            }
+        } else if (!m_pendingKeys.count(key)) {
+            anyMissing = true;
+        }
+    }
+
+    // Seam triangles (vertices spanning two matrix slots) fit no per-slot BLAS.
+    // They must be rerouted EVERY frame — the dynamic buffer is per-frame —
+    // otherwise rigid-group terrain meshes show holes along their slot seams.
+    {
+        uint32_t crossCount = 0;
+        for (uint32_t t = 0; t + 2 < draw.indexCount; t += 3) {
+            const uint32_t s0 = slotOfVert(draw.indices[t]);
+            const uint32_t s1 = slotOfVert(draw.indices[t + 1]);
+            const uint32_t s2 = slotOfVert(draw.indices[t + 2]);
+            if (s0 != s1 || s1 != s2) ++crossCount;
+        }
+        if (crossCount) {
+            const auto viewTris = decode_triangles(draw);
+            const uint32_t n = static_cast<uint32_t>(
+                std::min<size_t>(viewTris.size(), draw.indexCount / 3));
+            for (uint32_t t = 0; t < n; ++t) {
+                const uint32_t s0 = slotOfVert(draw.indices[t*3]);
+                const uint32_t s1 = slotOfVert(draw.indices[t*3 + 1]);
+                const uint32_t s2 = slotOfVert(draw.indices[t*3 + 2]);
+                if (s0 == s1 && s1 == s2) continue;
+                if (!push_dynamic_triangle(viewTris[t])) break;
+                ++m_crossTrisDyn;
+            }
+        }
+    }
+
+    if (!anyMissing) return true;
+    if (!m_rawMode && m_entries.size() + m_pending.size() >= kMaxEntries) return true;
+
+    // Pass 2 (once per new mesh): decode raw-local triangles and partition by
+    // slot.  Triangles spanning two slots (true skinning seams) are dropped —
+    // rigid matrix groups have none.
+    auto allTris = decode_triangles_local(draw);
+    if (allTris.empty()) return false;
+    const uint32_t triCount = static_cast<uint32_t>(
+        std::min<size_t>(allTris.size(), draw.indexCount / 3));
+    const uint32_t fp = compute_content_fingerprint(draw);
+
+    bool queuedAny = false;
+    for (uint32_t s = 0; s < 10; ++s) {
+        if (!(usedMask & (1u << s))) continue;
+        const BlasKey key = slotKey(s);
+        if (m_entries.count(key) || m_pendingKeys.count(key)) continue;
+
+        std::vector<Triangle> tris;
+        for (uint32_t t = 0; t < triCount; ++t) {
+            const uint32_t i0 = draw.indices[t*3+0];
+            const uint32_t i1 = draw.indices[t*3+1];
+            const uint32_t i2 = draw.indices[t*3+2];
+            if (slotOfVert(i0) == s && slotOfVert(i1) == s && slotOfVert(i2) == s)
+                tris.push_back(allTris[t]);
+        }
+        if (tris.empty()) continue;
+        if (!m_rawMode && m_entries.size() + m_pending.size() >= kMaxEntries) break;
+        m_pendingKeys.insert(key);
+        m_pending.push_back({ key, std::move(tris), fp });
+        queuedAny = true;
+    }
+    return queuedAny || !anyMissing;
+}
+
+bool BlasCache::push_dynamic_triangle(const Triangle& t) {
+    if (!m_rawMode && m_dynamicTrisBuf.size() >= kMaxDynTris) { m_dynCapHit = true; return false; }
+    if (!m_rawMode && m_maxDistSq > 0.f) {
+        const float cx = (t.a.x + t.b.x + t.c.x) * (1.f / 3.f);
+        const float cy = (t.a.y + t.b.y + t.c.y) * (1.f / 3.f);
+        const float cz = (t.a.z + t.b.z + t.c.z) * (1.f / 3.f);
+        if (cx*cx + cy*cy + cz*cz > m_maxDistSq) { ++m_dynCulledDist; return true; }
+    }
+    m_dynamicTrisBuf.push_back(t);
+    return true;
+}
+
 void BlasCache::append_dynamic_triangles(const AuroraGxCaptureDraw& draw) {
     // Decode view-space triangles for the GPU LBVH.  Apply the same per-triangle
     // distance filter as GeometryCollector (set via set_max_distance()) so that
     // characters beyond the AO range don't pollute the LBVH with out-of-range data.
-    if (m_dynamicTrisBuf.size() >= kMaxDynTris) {
+    if (!m_rawMode && m_dynamicTrisBuf.size() >= kMaxDynTris) {
         m_dynCapHit = true;  // this draw's skinned tris dropped whole
         return;
     }
     auto viewTris = decode_triangles(draw);
-    for (const Triangle& t : viewTris) {
-        if (m_dynamicTrisBuf.size() >= kMaxDynTris) { m_dynCapHit = true; break; }
-        if (m_maxDistSq > 0.f) {
-            const float cx = (t.a.x + t.b.x + t.c.x) * (1.f / 3.f);
-            const float cy = (t.a.y + t.b.y + t.c.y) * (1.f / 3.f);
-            const float cz = (t.a.z + t.b.z + t.c.z) * (1.f / 3.f);
-            if (cx*cx + cy*cy + cz*cz > m_maxDistSq) { ++m_dynCulledDist; continue; }
-        }
-        m_dynamicTrisBuf.push_back(t);
-    }
+    for (const Triangle& t : viewTris)
+        if (!push_dynamic_triangle(t)) break;
 }
 
 uint32_t BlasCache::flush() {
@@ -188,8 +335,10 @@ uint32_t BlasCache::flush() {
 
     // Process at most kMaxBuildsPerFrame entries per call to spread CPU/GPU cost
     // over multiple frames.  Remaining entries stay in m_pending for the next flush.
+    // RAW mode: no budget — everything recorded this frame is built this frame.
     const uint32_t built = static_cast<uint32_t>(
-        std::min(m_pending.size(), size_t(kMaxBuildsPerFrame)));
+        m_rawMode ? m_pending.size()
+                  : std::min(m_pending.size(), size_t(kMaxBuildsPerFrame)));
 
     for (uint32_t pi = 0; pi < built; ++pi) {
         auto& p = m_pending[pi];
@@ -232,18 +381,32 @@ uint32_t BlasCache::flush() {
     return built;
 }
 
+void BlasCache::clear_all() {
+    if (!m_entries.empty() || !m_pending.empty()) {
+        m_entries.clear();
+        m_pending.clear();
+        m_pendingKeys.clear();
+        ++m_generation;
+        ++m_evictionGeneration;
+    }
+    m_dynContentKeys.clear();
+}
+
 void BlasCache::advance_frame() {
     uint32_t evicted = 0;
-    for (auto it = m_entries.begin(); it != m_entries.end(); ) {
-        if (m_frame - it->second.lastSeenFrame > kEvictAfterFrames) {
-            it = m_entries.erase(it);
-            ++evicted;
+    if (m_rawMode) {
+        // RAW mode: drop the entire cache so next frame re-decodes and re-builds
+        // every mesh from that frame's draws.  Runs after TlasBuilder::build()
+        // has already copied this frame's BVH data into its staging buffers.
+        if (!m_entries.empty()) {
+            evicted = static_cast<uint32_t>(m_entries.size());
+            m_entries.clear();
             ++m_generation;
             ++m_evictionGeneration;
-        } else {
-            ++it;
         }
     }
+    // Non-raw: no time-based eviction — entries persist until clear_all() on
+    // stage change so off-screen occluders keep casting shadows.
     m_lastStats.evictedLastFrame = evicted;
 
     // Commit per-draw counters before resetting them.
@@ -252,6 +415,7 @@ void BlasCache::advance_frame() {
     m_lastStats.totalCallsThisFrame = m_totalCallsThisFrame;
     m_lastStats.dynTriCulledDist    = m_dynCulledDist;
     m_lastStats.dynCapHit           = m_dynCapHit;
+    m_lastStats.crossTrisDyn        = m_crossTrisDyn;
     m_lastStats.dynContentKeys      = static_cast<uint32_t>(m_dynContentKeys.size());
     m_lastStats.recordMs            = m_recordMsAccum;
     // Save instance count from the just-completed aurora_end_frame before deferring the clear.
@@ -266,6 +430,7 @@ void BlasCache::advance_frame() {
     m_totalCallsThisFrame = 0;
     m_dynCulledDist       = 0;
     m_dynCapHit           = false;
+    m_crossTrisDyn        = 0;
     ++m_frame;
 }
 

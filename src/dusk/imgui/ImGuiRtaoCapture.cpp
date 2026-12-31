@@ -40,6 +40,13 @@ void ImGuiMenuTools::ShowRtaoCaptureWindow() {
         return;
     }
 
+    // RAW diagnostic mode — everything rebuilt from scratch every frame, no
+    // caches/caps/culls.  The traced world == this frame's draw calls, exactly.
+    ImGui::Checkbox("RAW mode (no caches, no culls, full rebuild every frame)", &m_rtaoRawMode);
+    if (m_rtaoRawMode)
+        ImGui::TextColored({1.f, 0.4f, 0.2f, 1.f},
+            "RAW: expect a heavy FPS hit; rtao_world.obj dump is 1:1 with the traced world");
+
     const auto stats = m_collector.last_stats();
     ImGui::Text("Triangles (last frame): %u (collection off; OBJ dump forces one frame)",
                 stats.triangleCount);
@@ -101,6 +108,16 @@ void ImGuiMenuTools::ShowRtaoCaptureWindow() {
     if (ImGui::Button("Dump OBJ")) {
         m_collector.request_dump(s_dumpPath);
     }
+    ImGui::SameLine();
+    // The authoritative dump: every TLAS instance's BLAS triangles in world
+    // space — byte-for-byte the geometry the RT shader traces this frame.
+    static std::string s_worldDumpMsg;
+    if (ImGui::Button("Dump RT world OBJ (1:1 traced)")) {
+        s_worldDumpMsg = m_tlasBuilder.dump_world_obj("rtao_world.obj")
+                       ? "rtao_world.obj written (exact traced geometry)"
+                       : "rtao_world.obj FAILED to open";
+    }
+    if (!s_worldDumpMsg.empty()) ImGui::TextWrapped("%s", s_worldDumpMsg.c_str());
     const auto& msg = m_collector.last_dump_message();
     if (!msg.empty()) {
         ImGui::TextWrapped("%s", msg.c_str());
@@ -166,11 +183,31 @@ void ImGuiMenuTools::ShowRtaoCaptureWindow() {
         if (s_forceRebuild)
             ImGui::SameLine(), ImGui::TextColored({1.f, 0.8f, 0.2f, 1.f}, "(rebuild forced)");
     }
+    {
+        // Instance persistence bridges the game's per-frame frustum/fog/LOD
+        // culling so off-screen occluders keep casting shadows.  Default is
+        // infinite (persist until stage change); dragging the slider sets a
+        // finite frame TTL for debugging, 0 = off.
+        static bool s_ttlOverride = false;
+        static int  s_instTtl     = 3600;
+        ImGui::SetNextItemWidth(120.f);
+        if (ImGui::SliderInt("Instance TTL (frames)", &s_instTtl, 0, 3600)) {
+            s_ttlOverride = true;
+            m_tlasBuilder.set_instance_ttl(static_cast<uint32_t>(s_instTtl));
+        }
+        ImGui::SameLine();
+        ImGui::TextDisabled(s_ttlOverride ? "(override)" : "(infinite: until stage change)");
+    }
     const auto tlasStats = m_tlasBuilder.last_stats();
     if (m_tlasBuilder.is_ready()) {
-        ImGui::Text("Nodes: %u  |  Instances: %u  |  Dedup removed: %u  |  BLASes: %u",
+        ImGui::Text("Nodes: %u  |  Instances: %u (persisted: %u)  |  Dedup removed: %u  |  BLASes: %u",
                     tlasStats.tlasNodeCount, tlasStats.instanceCount,
+                    tlasStats.persistedInstances,
                     tlasStats.dedupRejected, tlasStats.blasEntryCount);
+        if (tlasStats.persistSkippedNoBlas > 0 || tlasStats.persistPurgedUnstable > 0)
+            ImGui::TextColored({1.f, 0.7f, 0.2f, 1.f},
+                "persist: %u skipped (BLAS gone), %u purged (unstable) this frame",
+                tlasStats.persistSkippedNoBlas, tlasStats.persistPurgedUnstable);
         ImGui::Text("Mono BLAS: %u nodes, %u tris",
                     tlasStats.blasNodeTotal, tlasStats.blasTriTotal);
         const char* cacheTag = (tlasStats.cached && tlasStats.instCached) ? "  [CACHED]"
@@ -375,19 +412,22 @@ void ImGuiMenuTools::ShowRtaoCaptureWindow() {
     // the view frustum can never occlude a visible surface, so discard it.
     // Skinned (dynamic) range gets a floor of the shadow ray distance so
     // characters keep casting shadows regardless of camera distance.
-    {
-        const float dynRange = std::max(s_maxDist * 4.f, s_shadowMaxDist);
-        m_blasCache.set_max_distance(dynRange);
+    if (!m_rtaoRawMode) {
+        // Dynamic-path distance cull disabled — see afterDraw(): the far
+        // multi-slot mountain meshes route through the dynamic path and any
+        // radius cull silently drops them from the RT world.
+        m_blasCache.set_max_distance(0.f);
+        m_collector.set_max_distance(s_maxDist * 4.f);
+        m_collector.set_frustum_margin(s_maxDist);
+        // Skip triangles with any edge longer than 3× the AO ray length: these are
+        // coarse terrain patches that inflate every ancestor AABB in the BVH tree
+        // without contributing meaningful occlusion detail.
+        m_collector.set_max_edge_length(s_maxDist * 3.f);
+        // (BlasCache max distance already set above with the shadow-caster floor —
+        // overriding it with s_maxDist*4 here re-introduced the skinned-shadow
+        // flicker whenever this window was open.)
     }
-    m_collector.set_max_distance(s_maxDist * 4.f);
-    m_collector.set_frustum_margin(s_maxDist);
-    // Skip triangles with any edge longer than 3× the AO ray length: these are
-    // coarse terrain patches that inflate every ancestor AABB in the BVH tree
-    // without contributing meaningful occlusion detail.
-    m_collector.set_max_edge_length(s_maxDist * 3.f);
-    // (BlasCache max distance already set above with the shadow-caster floor —
-    // overriding it with s_maxDist*4 here re-introduced the skinned-shadow
-    // flicker whenever this window was open.)
+    // RAW mode: afterDraw() zeroes all of these every frame instead.
 
     static const char* kPanelNames1[] = {"AO", "Normals", "Depth dist", "Root AABB"};
     static const char* kPanelNames2[] = {"Limit Hits", "AO", "Normals", "Depth dist", "Root AABB", "Visit Heat", "Limit %"};

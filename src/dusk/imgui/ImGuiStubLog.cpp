@@ -1,6 +1,8 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <vector>
 #include <mutex>
 
@@ -14,6 +16,10 @@
 #include "ImGuiMenuTools.hpp"
 
 namespace dusk {
+    // RT stage-scoped cache tracking (afterDraw + diagnostics census).
+    static std::string s_rtStageName;
+    static uint32_t    s_rtStageClears = 0;
+
     static ImGuiTextBuffer StubLogBuffer;
     static std::vector<int> LineOffsets;
     static bool StubLogPaused;
@@ -122,6 +128,31 @@ namespace dusk {
             m_captureInstalled = false;
         }
 
+        // Stage-scoped persistence: BLAS keys embed raw posArray pointers and
+        // persisted TLAS instances embed world placements — both invalid across
+        // a stage load (pointers recycled, world replaced).  Within a stage the
+        // caches live forever so off-screen occluders keep casting shadows.
+        {
+            const char* stage = dusk::IsGameLaunched ? dComIfGp_getStartStageName() : nullptr;
+            if (stage && s_rtStageName != stage) {
+                s_rtStageName = stage;
+                ++s_rtStageClears;
+                m_blasCache.clear_all();
+                m_tlasBuilder.clear_persistent();
+            }
+        }
+
+        // RAW diagnostic mode: applied before flush() so the uncapped build
+        // budget takes effect this frame.  See ImGuiMenuTools::m_rtaoRawMode.
+        m_blasCache.set_raw_mode(m_rtaoRawMode);
+        m_tlasBuilder.set_raw_mode(m_rtaoRawMode);
+        if (m_rtaoRawMode) {
+            m_collector.set_max_distance(0.f);
+            m_collector.set_frustum_margin(0.f);
+            m_collector.set_max_edge_length(0.f);
+            m_blasCache.set_max_distance(0.f);
+        }
+
         // Build pending SAH BVHs on the main thread (running them on the render
         // worker caused multi-second stalls when new areas were loaded).
         m_blasCache.flush();
@@ -145,14 +176,18 @@ namespace dusk {
                 m_temporalEnabled = getSettings().game.rtaoTemporalEnabled.getValue();
                 m_aoEnabled    = true;
                 m_tlasBuilder.set_force_rebuild(false);
-                m_collector.set_max_distance(dist * 4.f);
-                m_collector.set_frustum_margin(dist);
-                m_collector.set_max_edge_length(dist * 3.f);
-                // Skinned (dynamic) range must cover shadow casters, not just the
-                // AO radius: at dist*4 (~400u) Link sat right at the cutoff and
-                // his triangles flickered in/out with camera drift.
-                const float dynRange = std::max(dist * 4.f, 3000.f);
-                m_blasCache.set_max_distance(dynRange);
+                if (!m_rtaoRawMode) {
+                    m_collector.set_max_distance(dist * 4.f);
+                    m_collector.set_frustum_margin(dist);
+                    m_collector.set_max_edge_length(dist * 3.f);
+                    // Dynamic-path distance cull disabled: far multi-slot static
+                    // meshes (background mountain ranges, ~17k units) route
+                    // through the dynamic path and the old ~3000-unit cull
+                    // silently removed them from the RT world outside raw mode.
+                    // Decode cost was already paid pre-cull; the kMaxDynTris cap
+                    // still bounds the buffer.
+                    m_blasCache.set_max_distance(0.f);
+                }
             }
             // Triangle collection stays off: instances come from the BlasCache
             // callback; OBJ dumps force one collected frame via request_dump().
@@ -237,6 +272,78 @@ namespace dusk {
             // so newly built BLAS entries are visible).
             m_tlasBuilder.set_exclude_skinned(m_excludeSkinned);
             m_tlasBuilder.build(m_blasCache, m_camSnapshot.view);
+        }
+
+        // Remote diagnostics trigger: drop `rtao_dump_request.txt` in the working
+        // directory to write rtao_instances.txt (every TLAS instance world AABB —
+        // the exact RT world) + rtao_capture_cam.txt, and arm an uncapped OBJ
+        // dump of the next captured frame.
+        {
+            static uint32_t s_dumpPoll = 0;
+            std::error_code ec;
+            if (++s_dumpPoll >= 30 && std::filesystem::exists("rtao_dump_request.txt", ec)) {
+                s_dumpPoll = 0;
+                std::filesystem::remove("rtao_dump_request.txt", ec);
+                // Disable collection culls for the dump frame so the OBJ shows
+                // everything the capture sees (normal values restored next frame).
+                m_collector.set_max_distance(0.f);
+                m_collector.set_frustum_margin(0.f);
+                m_collector.set_max_edge_length(0.f);
+                m_collector.request_dump("rtao_capture.obj");
+
+                std::lock_guard rtLock(m_rtPrepMutex);
+                std::ofstream cf("rtao_capture_cam.txt");
+                cf << "camera_world " << m_camSnapshot.worldPos[0] << " "
+                   << m_camSnapshot.worldPos[1] << " " << m_camSnapshot.worldPos[2] << "\n";
+                cf << "light_world " << m_camSnapshot.lightWorldPos[0] << " "
+                   << m_camSnapshot.lightWorldPos[1] << " " << m_camSnapshot.lightWorldPos[2] << "\n";
+                for (int r = 0; r < 4; ++r)
+                    cf << "view " << m_camSnapshot.view[r][0] << " " << m_camSnapshot.view[r][1]
+                       << " " << m_camSnapshot.view[r][2] << " " << m_camSnapshot.view[r][3] << "\n";
+
+                std::vector<dusk::rtao::AABB> aabbs;
+                m_tlasBuilder.get_instance_world_aabbs(aabbs);
+                std::ofstream inf("rtao_instances.txt");
+                {
+                    const auto ts = m_tlasBuilder.last_stats();
+                    inf << "stage name=" << s_rtStageName << " clears=" << s_rtStageClears << "\n";
+                    inf << "tlas emitted=" << ts.instanceCount
+                        << " persisted=" << ts.persistedInstances
+                        << " skippedNoBlas=" << ts.persistSkippedNoBlas
+                        << " purgedUnstable=" << ts.persistPurgedUnstable << "\n";
+                    const auto bs = m_blasCache.last_stats();
+                    inf << "blas cached=" << bs.totalCached << " pending=" << bs.pendingCount
+                        << " calls=" << bs.totalCallsThisFrame
+                        << " rejDirect=" << bs.rejectedDirect << " rejSkinned=" << bs.rejectedSkinned
+                        << " dynTris=" << bs.dynTriCount << " dynCulled=" << bs.dynTriCulledDist
+                        << " capHit=" << (bs.dynCapHit ? 1 : 0)
+                        << " cpuSkinnedKeys=" << bs.dynContentKeys
+                        << " crossTrisDyn=" << bs.crossTrisDyn << "\n";
+                    for (const auto& ri : m_blasCache.rejected_skinned_log())
+                        inf << "rej verts=" << ri.vertCount << " tris=" << ri.triCount
+                            << " slots=" << ri.slotCount << " crossTris=" << ri.crossTris
+                            << " maxMtxDiff=" << ri.maxMtxDiff << "\n";
+                    for (const auto& ni : m_collector.nozwrite_log())
+                        inf << (ni.reason == 4 ? "colkeep" : "colrej")
+                            << " reason=" << int(ni.reason)
+                            << " verts=" << ni.vertCount << " tris=" << ni.triCount
+                            << " alphaComp=" << int(ni.alphaComp0)
+                            << " texAlpha=" << (ni.tex0HasAlpha ? 1 : 0)
+                            << " blend=" << int(ni.blendMode)
+                            << "/" << int(ni.blendFacSrc) << ":" << int(ni.blendFacDst)
+                            << " zcmp=" << int(ni.depthCompare)
+                            << " viewDist=" << ni.viewDist << "\n";
+                }
+                inf << "count " << aabbs.size() << "\n";
+                for (const auto& a : aabbs)
+                    inf << a.min.x << " " << a.min.y << " " << a.min.z << "  "
+                        << a.max.x << " " << a.max.y << " " << a.max.z << "\n";
+
+                // Ground truth: every BLAS triangle in world space.
+                m_tlasBuilder.dump_world_obj("rtao_world.obj");
+            } else if (s_dumpPoll >= 30) {
+                s_dumpPoll = 0;
+            }
         }
 
         m_blasCache.advance_frame();

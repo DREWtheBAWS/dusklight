@@ -56,6 +56,7 @@ void GeometryCollector::process_draw(const AuroraGxCaptureDraw* draw) {
     // so raw_triangles() stays valid through the post-render callback.
     if (m_pendingTriClear) {
         m_triangles.clear();
+        m_noZWriteLog.clear();
         m_drawCallCount      = 0;
         m_decodeMsAccum      = 0.f;
         m_pendingCameraData  = {};
@@ -75,15 +76,71 @@ void GeometryCollector::process_draw(const AuroraGxCaptureDraw* draw) {
     // Skip draws that don't write depth: sky domes, clouds, and most screen
     // effects.  They are not solid geometry and must not occlude AO/shadow rays
     // (a camera-centered sky dome otherwise puts the whole world in shadow).
-    if (!draw->depthWrite) return;
+    const auto logReject = [&](uint8_t reason) {
+        if (m_noZWriteLog.size() >= 96) return;
+        NoZWriteInfo ni;
+        ni.vertCount    = draw->vertCount;
+        ni.triCount     = draw->indexCount / 3;
+        ni.alphaComp0   = draw->alphaComp0;
+        ni.tex0HasAlpha = draw->tex0HasAlpha;
+        ni.blendMode    = draw->blendMode;
+        ni.blendFacSrc  = draw->blendFacSrc;
+        ni.blendFacDst  = draw->blendFacDst;
+        ni.depthCompare = draw->depthCompare;
+        ni.reason       = reason;
+        const auto& vm = draw->pnMtx[draw->currentPnMtx];
+        ni.viewDist = std::sqrt(vm[0][3]*vm[0][3] + vm[1][3]*vm[1][3] + vm[2][3]*vm[2][3]);
+        m_noZWriteLog.push_back(ni);
+    };
 
-    // Skip skybox: its pnMtx is a pure rotation (translation column = 0) so the scene
-    // rotates with the camera but never translates. Any real-geometry draw has a non-zero
-    // translation because the camera is not at the world origin.
+    if (!draw->depthWrite) {
+        // depthWrite alone can't separate solid backdrop from sky/effects:
+        // distant mountain rings ALSO render without depth writes.  Blend state
+        // is the discriminator — opaque (blend off, or src ONE/dst ZERO
+        // replace) no-z-write draws are real occluders and are kept; blended /
+        // subtractive layers (sky gradient, clouds, glow quads, drop-shadow
+        // blobs) are rejected.
+        const bool opaque =
+            draw->blendMode == 0 /*GX_BM_NONE*/ ||
+            (draw->blendMode == 1 /*GX_BM_BLEND*/ &&
+             draw->blendFacSrc == 1 /*GX_BL_ONE*/ && draw->blendFacDst == 0 /*GX_BL_ZERO*/);
+        if (!opaque) { logReject(1); return; }
+        // Opaque but neither testing nor writing depth: pure backdrop (sky dome
+        // draws opaque with the z-test fully off).  Solid no-z-write world
+        // geometry is expected to still TEST against the depth buffer.
+        if (!draw->depthCompare) { logReject(5); return; }
+        logReject(4);  // census only: no-z-write draw KEPT because it is opaque
+    }
+
+    // Skip camera-anchored draws (vrbox sky dome, cloud/haze layers): their model
+    // origin is the camera eye, so the model-view translation is ~zero.  That zero
+    // is computed as R·eye − R·eye and carries float cancellation residue that
+    // grows with world-coordinate magnitude (~0.004 units at |eye| ≈ 40k) — with
+    // an epsilon threshold the dome leaked into the TLAS in large-coordinate
+    // areas and shadowed distant terrain with camera-dependent garbage.  Use a
+    // scene-scale threshold instead: no legitimate world draw has its model
+    // origin within 10 units of the exact eye point.
     {
         const auto& vm = draw->pnMtx[draw->currentPnMtx];
         const float tx = vm[0][3], ty = vm[1][3], tz = vm[2][3];
-        if (tx*tx + ty*ty + tz*tz < 1e-6f) return;
+        // Always rejected, even in RAW mode: bypassing this put the sky dome
+        // back into the traced world (verified in Faron — the reason-2 draws
+        // ARE the vrbox, not floor geometry).
+        if (tx*tx + ty*ty + tz*tz < 100.f) { logReject(2); return; }
+    }
+
+    // Skip draws from mirrored render passes (planar water reflections): their
+    // view matrix bakes in a mirror, so det(R) < 0.  Composing such a draw's
+    // pnMtx with the MAIN camera's view places its geometry at mirrored world
+    // positions — a phantom flipped copy of the scene that casts camera-dependent
+    // shadows and AO (the large-scene "shadows from geometry that doesn't exist").
+    {
+        const float (&m)[3][4] = draw->pnMtx[0];
+        const float det =
+            m[0][0]*(m[1][1]*m[2][2] - m[1][2]*m[2][1]) -
+            m[0][1]*(m[1][0]*m[2][2] - m[1][2]*m[2][0]) +
+            m[0][2]*(m[1][0]*m[2][1] - m[1][1]*m[2][0]);
+        if (det < 0.f) { logReject(3); return; }
     }
 
     // Fire the optional per-draw callback (used by BlasCache::record_draw).

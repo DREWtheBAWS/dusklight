@@ -213,8 +213,14 @@ fn blas_ray_tri_hit(origin: vec3<f32>, dir: vec3<f32>, tri: BlasTri, tmax: f32) 
 // Per-BLAS visit cap is independent of the TLAS cap so a single complex BLAS
 // cannot exhaust the budget for remaining TLAS instances in the same ray.
 // Returns 0=miss, 1=hit, 2=blas-visit-limit reached.
-const kMaxTlasVisits: u32 = 1024u;  // TLAS-level node budget per ray
-const kMaxBlasVisits: u32 = 2048u;  // per-BLAS node budget (each leaf capped separately)
+// Budgets sized for large streamed areas (Faron Woods, Hyrule Field): long sun
+// rays legitimately cross dozens of instances, and an exhausted budget shows as
+// AO going flat 0.5 and shadows dropping to lit — patchy, view-dependent artifacts.
+const kMaxTlasVisits: u32 = 8192u;  // TLAS-level node budget per ray
+// Large maps pack whole forest/terrain chunks into single giant BLASes (Faron:
+// 26 instances spanning kilometers) — an upward ray under the canopy needs far
+// more than the prop-sized 2048 budget, and exhaustion = shadow silently lit.
+const kMaxBlasVisits: u32 = 16384u;
 
 fn traverse_blas(inst: TlasInstance, l_origin: vec3<f32>, l_dir: vec3<f32>,
                  tmax: f32, heat_acc: ptr<function, u32>) -> u32 {
@@ -696,8 +702,9 @@ fn blas_ray_tri_hit(origin: vec3<f32>, dir: vec3<f32>, tri: BlasTri, tmax: f32) 
 }
 )" R"(
 // ---- BVH traversal ----------------------------------------------------------
-const kMaxTlasVisits: u32 = 1024u;
-const kMaxBlasVisits: u32 = 2048u;
+// Budgets sized for large streamed areas — see the AO shader for rationale.
+const kMaxTlasVisits: u32 = 8192u;
+const kMaxBlasVisits: u32 = 16384u;
 
 fn traverse_blas(inst: TlasInstance, l_origin: vec3<f32>, l_dir: vec3<f32>,
                  tmax: f32, heat_acc: ptr<function, u32>) -> u32 {
@@ -839,17 +846,20 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let pos    = pos_h.xyz;
     let normal = estimate_normal(px, py, pos);
 
-    // Shadow ray: from surface toward light (both in view space)
+    // Directional sun.  The game anchors sun_pos to the CAMERA on an ~80k-unit
+    // celestial arc, so treating it as a point light bends shadow rays for
+    // surfaces far from the camera (error ~atan(dist/80000)) and makes distant
+    // shadows slide with camera motion — the large-scene "shadows from nowhere".
+    // One camera-to-sun direction is correct for every pixel.
     let light_view = vec3<f32>(cam.light_view_x, cam.light_view_y, cam.light_view_z);
-    let to_light   = light_view - pos;
-    let light_dist = length(to_light);
+    let light_dist = length(light_view);
     if (light_dist < 1e-4) {
         let lit = vec4<f32>(1.0, 1.0, 1.0, 1.0);
         textureStore(shadow_out, c00, lit); textureStore(shadow_out, c10, lit);
         textureStore(shadow_out, c01, lit); textureStore(shadow_out, c11, lit);
         return;
     }
-    let ray_dir    = to_light / light_dist;
+    let ray_dir    = light_view / light_dist;
     let dist_cam   = length(pos);
     let ray_origin = pos + normal * max(dist_cam * cam.normal_bias, cam.normal_bias * 10.0);
 

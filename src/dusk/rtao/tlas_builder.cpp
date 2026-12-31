@@ -1,4 +1,5 @@
 #include "tlas_builder.hpp"
+#include <fstream>
 #include <aurora/post_render.h>
 #include <algorithm>
 #include <chrono>
@@ -153,6 +154,48 @@ TlasBuilder::~TlasBuilder() {
     release_buf(m_blasTriBuf);
 }
 
+bool TlasBuilder::dump_world_obj(const char* path) const {
+    std::ofstream f(path);
+    if (!f) return false;
+    uint64_t vbase = 1;
+    for (const auto& ci : m_instances) {
+        float l2w[3][4];
+        if (!invert_3x4(ci.worldToLocal, l2w)) continue;
+        uint32_t emitted = 0;
+        for (uint32_t i = 0; i < ci.blasTriCount; ++i) {
+            const uint32_t ti = ci.blasTriOffset + i;
+            float v[3][3];
+            if (ti < m_pendingBlasTris.size()) {
+                const auto& t = m_pendingBlasTris[ti];
+                for (int k = 0; k < 3; ++k) {
+                    v[k][0] = t.v[k][0]; v[k][1] = t.v[k][1]; v[k][2] = t.v[k][2];
+                }
+            } else {
+                // Dynamic tail: offsets start right after the static region.
+                const uint64_t di = uint64_t(ti) - m_pendingBlasTris.size();
+                if (di >= m_dynTris.size()) break;
+                const Triangle& t = m_dynTris[di];
+                v[0][0]=t.a.x; v[0][1]=t.a.y; v[0][2]=t.a.z;
+                v[1][0]=t.b.x; v[1][1]=t.b.y; v[1][2]=t.b.z;
+                v[2][0]=t.c.x; v[2][1]=t.c.y; v[2][2]=t.c.z;
+            }
+            for (int k = 0; k < 3; ++k) {
+                const float wx = l2w[0][0]*v[k][0] + l2w[0][1]*v[k][1] + l2w[0][2]*v[k][2] + l2w[0][3];
+                const float wy = l2w[1][0]*v[k][0] + l2w[1][1]*v[k][1] + l2w[1][2]*v[k][2] + l2w[1][3];
+                const float wz = l2w[2][0]*v[k][0] + l2w[2][1]*v[k][1] + l2w[2][2]*v[k][2] + l2w[2][3];
+                f << "v " << wx << " " << wy << " " << wz << "\n";
+            }
+            ++emitted;
+        }
+        for (uint32_t i = 0; i < emitted; ++i) {
+            const uint64_t b = vbase + uint64_t(i) * 3;
+            f << "f " << b << " " << b + 1 << " " << b + 2 << "\n";
+        }
+        vbase += uint64_t(emitted) * 3;
+    }
+    return true;
+}
+
 void TlasBuilder::set_dynamic_blas(const Bvh* bvh) {
     m_dynNodes.clear();
     m_dynTris.clear();
@@ -245,14 +288,20 @@ void TlasBuilder::build(const BlasCache& cache, const float viewMtx[4][4]) {
     // worldAabb per instance to detect any moved objects.  Falls back to the slow
     // path if blasKey sequence changes or any instance is unmatchable.
     // ---------------------------------------------------------------------------
+    ++m_buildFrame;
+
     // Dynamic (skinned) BLAS: its AABB moves with animation every frame, so the
     // fast path (which assumes a static world) is disabled while it exists and
-    // for one frame after it disappears.
-    const bool hasDyn = !m_excludeSkinned && !m_dynNodes.empty();
+    // for one frame after it disappears.  Instance persistence also disables it:
+    // the TLAS set can change through cache expiry without the draw list changing.
+    const bool hasDyn   = !m_excludeSkinned && !m_dynNodes.empty();
+    const bool persist  = m_instanceTtl > 0 && !m_rawMode;
     bool fastPathOk = !m_forceRebuild
+                   && !m_rawMode
                    && !genChanged
                    && !hasDyn
                    && !m_hadDynLastBuild
+                   && !persist
                    && instances.size() == m_lastCacheInstCount
                    && !m_instances.empty()
                    && m_instanceDrawIdx.size() == m_instances.size();
@@ -374,10 +423,76 @@ void TlasBuilder::build(const BlasCache& cache, const float viewMtx[4][4]) {
             ci.blasTriOffset  = oit->second.second;
             ci.blasNodeCount  = eit->second.nodeCount;
             ci.blasTriCount   = eit->second.triCount;
-            m_instances.push_back(ci);
-            m_instanceDrawIdx.push_back(di);
+            if (persist) {
+                // Upsert into the persistent cache keyed by (blasKey, quantized
+                // camera-independent transform): the same object at the same
+                // placement maps to one entry across frames.
+                uint64_t ik = BlasKeyHash{}(ci.blasKey);
+                const float* wb = &ci.worldToLocal[0][0];
+                for (int k = 0; k < 12; ++k) {
+                    // worldToLocal is recomputed from this frame's pnMtx, so at
+                    // large world coords (~16k units) it carries camera-dependent
+                    // float noise ~0.01-0.1 on the translation column.  A fine
+                    // (1/16-unit) quantization made the key jitter buckets every
+                    // frame and each young bucket was purged as "unstable" —
+                    // persistence silently never accumulated.  Rotation rows are
+                    // O(1) and clean (x64); translations quantize to whole units.
+                    const double scale = (k % 4 == 3) ? 1.0 : 64.0;
+                    const int64_t q = std::llround(double(wb[k]) * scale);
+                    ik ^= uint64_t(q) * 0x9e3779b97f4a7c15ULL + (ik << 6) + (ik >> 2);
+                }
+                auto [pit, inserted] = m_instCache.try_emplace(ik);
+                pit->second.ci       = ci;
+                pit->second.lastSeen = m_buildFrame;
+                if (inserted) pit->second.firstSeen = m_buildFrame;
+            } else {
+                m_instances.push_back(ci);
+                m_instanceDrawIdx.push_back(di);
+            }
         }
         m_lastStats.dedupRejected = dedupRej;
+
+        if (persist) {
+            // Emit all live cached instances; drop expired ones.  BLAS offsets
+            // are refreshed every frame — repacks move them, and an instance
+            // whose BLAS was evicted stays cached (skipped this frame) until it
+            // either returns or expires.
+            uint32_t skippedNoBlas = 0, purgedUnstable = 0;
+            for (auto it = m_instCache.begin(); it != m_instCache.end(); ) {
+                const auto& pe = it->second;
+                if (pe.lastSeen != m_buildFrame) {
+                    // Unseen this frame: young placements (moving objects spawn a
+                    // new placement every frame) get a short grace window — long
+                    // enough to survive key-quantization flip-flop, short enough
+                    // that a moved object's ghost lasts well under a second.
+                    // Stable placements ride out culling gaps until the TTL.
+                    const bool     unstable = pe.lastSeen - pe.firstSeen < kMinStableFrames;
+                    const uint32_t unseen   = m_buildFrame - pe.lastSeen;
+                    if ((unstable && unseen > kUnstableGraceFrames) || unseen > m_instanceTtl) {
+                        if (unstable) ++purgedUnstable;
+                        it = m_instCache.erase(it);
+                        continue;
+                    }
+                }
+                CpuInstance ci = it->second.ci;
+                const auto peit = entries.find(ci.blasKey);
+                const auto poit = m_blasOffsets.find(ci.blasKey);
+                if (peit != entries.end() && !peit->second.bvh.empty() &&
+                    poit != m_blasOffsets.end()) {
+                    ci.blasNodeOffset = poit->second.first;
+                    ci.blasTriOffset  = poit->second.second;
+                    ci.blasNodeCount  = peit->second.nodeCount;
+                    ci.blasTriCount   = peit->second.triCount;
+                    m_instances.push_back(ci);
+                } else {
+                    ++skippedNoBlas;
+                }
+                ++it;
+            }
+            m_lastStats.persistSkippedNoBlas  = skippedNoBlas;
+            m_lastStats.persistPurgedUnstable = purgedUnstable;
+        }
+        m_lastStats.persistedInstances = static_cast<uint32_t>(m_instCache.size());
 
         // Append the dynamic (skinned) BLAS as one identity-transform instance:
         // its triangles are already world-space, packed at flush() into the tail
@@ -443,7 +558,7 @@ void TlasBuilder::build(const BlasCache& cache, const float viewMtx[4][4]) {
             m_lastInstHash  = h;
         }
 
-        if (m_forceRebuild) {
+        if (m_forceRebuild || m_rawMode) {
             m_tlasNodesDirty = true;
             m_tlasInstDirty  = true;
         }
@@ -459,12 +574,15 @@ void TlasBuilder::build(const BlasCache& cache, const float viewMtx[4][4]) {
 
         if (!m_tlasNodesDirty) {
             // Nodes cached — re-sort instances + draw sources by stored permutation.
+            // m_instanceDrawIdx is empty under instance persistence (no per-draw
+            // mapping) — skip its reorder then, indexing it would be out of bounds.
             if (!m_lastPerm.empty() && m_lastPerm.size() == m_instances.size()) {
+                const bool haveDrawIdx = m_instanceDrawIdx.size() == m_instances.size();
                 std::vector<CpuInstance> sorted(m_instances.size());
                 std::vector<uint32_t>   sortedDraw(m_instanceDrawIdx.size());
                 for (uint32_t i = 0; i < static_cast<uint32_t>(m_lastPerm.size()); ++i) {
-                    sorted[i]     = m_instances[m_lastPerm[i]];
-                    sortedDraw[i] = m_instanceDrawIdx[m_lastPerm[i]];
+                    sorted[i] = m_instances[m_lastPerm[i]];
+                    if (haveDrawIdx) sortedDraw[i] = m_instanceDrawIdx[m_lastPerm[i]];
                 }
                 m_instances       = std::move(sorted);
                 m_instanceDrawIdx = std::move(sortedDraw);
@@ -501,14 +619,19 @@ void TlasBuilder::build(const BlasCache& cache, const float viewMtx[4][4]) {
     tlas_link_node(m_tlasNodes, 0, kTlasEnd);
 
     // Reorder instances (and their draw sources) to match BVH leaf traversal order.
+    // The draw-source list is only valid when it maps EVERY instance (fast-path
+    // invariant).  Under instance persistence it is partial (just the dynamic
+    // sentinel) — indexing it by instIdx read far out of bounds and crashed once
+    // accumulation grew the instance count.  Drop it instead; the fast path is
+    // disabled under persistence anyway.
     m_lastPerm.resize(items.size());
+    const bool haveDrawIdx = m_instanceDrawIdx.size() == m_instances.size();
     std::vector<CpuInstance> sorted(m_instances.size());
-    std::vector<uint32_t>    sortedDraw(m_instanceDrawIdx.size());
+    std::vector<uint32_t>    sortedDraw(haveDrawIdx ? m_instanceDrawIdx.size() : 0);
     for (uint32_t i = 0; i < static_cast<uint32_t>(items.size()); ++i) {
         m_lastPerm[i]  = items[i].instIdx;
         sorted[i]      = m_instances[items[i].instIdx];
-        if (i < static_cast<uint32_t>(m_instanceDrawIdx.size()))
-            sortedDraw[i] = m_instanceDrawIdx[items[i].instIdx];
+        if (haveDrawIdx) sortedDraw[i] = m_instanceDrawIdx[items[i].instIdx];
     }
     m_instances       = std::move(sorted);
     m_instanceDrawIdx = std::move(sortedDraw);

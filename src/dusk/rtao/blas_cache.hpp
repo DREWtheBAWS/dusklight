@@ -87,6 +87,7 @@ public:
         uint32_t dynTriCulledDist;    // skinned tris dropped by the distance filter this frame
         bool     dynCapHit;           // kMaxDynTris reached — later skinned draws were dropped whole
         uint32_t dynContentKeys;      // keys rerouted to the dyn LBVH (CPU-skinned content detected)
+        uint32_t crossTrisDyn;        // matrix-group seam tris rerouted to the dynamic path this frame
     };
 
     ~BlasCache();
@@ -101,9 +102,23 @@ public:
     // Returns number of BLASes built this call.
     uint32_t flush();
 
-    // Advance frame counter, evict entries idle for kEvictAfterFrames, reset
-    // the per-frame instance list.  Call from afterDraw().
+    // Advance frame counter, reset the per-frame instance list.  Call from afterDraw().
     void advance_frame();
+
+    // Drop every cached BLAS, pending build, and content-tracking key.  Call on
+    // stage change: BlasKeys embed raw posArray pointers, which are recycled
+    // across stage loads — a stale entry would alias new geometry.
+    void clear_all();
+
+    // Per-frame diagnostics for draws that fell through to the dynamic path.
+    struct RejectedSkinnedInfo {
+        uint32_t vertCount;
+        uint32_t triCount;
+        uint32_t slotCount;    // matrix slots referenced
+        uint32_t crossTris;    // triangles whose vertices span >1 slot
+        float    maxMtxDiff;   // max abs component difference between referenced slots
+    };
+    const std::vector<RejectedSkinnedInfo>& rejected_skinned_log() const { return m_rejSkinnedLog; }
 
     Stats                                              last_stats()     const { return m_lastStats; }
     uint32_t                                           current_frame()  const { return m_frame; }
@@ -122,9 +137,21 @@ public:
     // same value as GeometryCollector::set_max_distance().
     void set_max_distance(float r) { m_maxDistSq = (r > 0.f) ? r * r : 0.f; }
 
+    // Diagnostic RAW mode: no caching at all.  Every entry is evicted at
+    // advance_frame() so the whole world is re-decoded and re-built from this
+    // frame's draws each frame; the entry cap, per-frame build budget, dynamic
+    // triangle cap, and dynamic distance cull are all disabled.  The resulting
+    // TLAS/BLAS is a pure function of the current frame's draw calls — use to
+    // rule the caching/culling layers out as the source of artifacts.
+    void set_raw_mode(bool v) { m_rawMode = v; }
+    bool raw_mode() const { return m_rawMode; }
+
     // Per-frame build budget: limits per-frame CPU cost while new areas are explored.
     // After kMaxEntries BLASes are cached the queue drains and subsequent frames are free.
-    static constexpr uint32_t kEvictAfterFrames  = 1800;  // ~18 s at 100 fps: short TTLs churn the cache generation every frame (kills TLAS caching)
+    // Time-based eviction is disabled: RT shadows need occluders the game has
+    // frustum/fog/LOD-culled (possibly for minutes), so entries live until the
+    // stage changes (clear_all()) or the entry cap is reached.
+    static constexpr uint32_t kEvictAfterFrames  = UINT32_MAX;
     static constexpr uint32_t kMaxEntries        = 4096;  // bounds monolithic buffer size (~32 MB); the full world geometry is captured post-merge
     static constexpr uint32_t kMaxBuildsPerFrame = 16;    // runs on main thread in afterDraw(); keep per-frame budget small
     static constexpr uint32_t kMaxDynTris        = 24000; // cap on accumulated skinned-mesh tris (radius now covers shadow casters)
@@ -141,6 +168,18 @@ private:
     // draws whose position content changes per frame (CPU-skinned meshes).
     void append_dynamic_triangles(const AuroraGxCaptureDraw& draw);
 
+    // Push one view-space triangle into m_dynamicTrisBuf, applying the
+    // distance filter and kMaxDynTris cap (both bypassed in raw mode).
+    // Returns false when the cap is hit — the caller should stop.
+    bool push_dynamic_triangle(const Triangle& t);
+
+    // Rigid matrix-group draw (jointed trees, terrain sections — referenced
+    // slots hold DIFFERENT rigid matrices): split into one BLAS + instance per
+    // slot so the mesh is cached like static geometry while joint animation
+    // flows through the per-frame instance transforms.  Returns false when the
+    // draw has no fully-single-slot triangles (true vertex skinning).
+    bool record_matrix_group_draw(const AuroraGxCaptureDraw& draw, uint32_t usedMask);
+
     std::vector<Pending>                               m_pending;
     std::unordered_set<BlasKey, BlasKeyHash>           m_pendingKeys;  // O(1) duplicate check
     std::vector<Instance>                              m_instances;
@@ -155,6 +194,7 @@ private:
     uint32_t                                 m_generation          = 0; // bumped on add/evict
     uint32_t                                 m_evictionGeneration  = 0; // bumped on evict only
     bool                                     m_instancesClearPending = false;
+    bool                                     m_rawMode             = false;
     Stats                                    m_lastStats{};
 
     // Dynamic (skinned) triangles — view-space, accumulated per frame, fed to GPU LBVH.
@@ -162,6 +202,9 @@ private:
     float                 m_maxDistSq = 0.f; // centroid distance² filter (0 = disabled)
     uint32_t              m_dynCulledDist = 0; // per-frame: tris dropped by distance filter
     bool                  m_dynCapHit     = false; // per-frame: kMaxDynTris reached
+    uint32_t              m_crossTrisDyn  = 0; // per-frame: seam tris rerouted to dyn path
+    std::vector<RejectedSkinnedInfo> m_rejSkinnedLog;  // cleared with the frame, capped
+
     // Keys whose position content changed under a stable key: CPU-skinned meshes
     // (the game re-poses vertices into the same arrays each frame).  A cached
     // BLAS would freeze the first-seen pose, so these draw via the dynamic LBVH

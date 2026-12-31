@@ -50,6 +50,20 @@ public:
         bool     instCached;  // true when instance buffer was also reused (worldToLocal unchanged)
         uint32_t dynBlasNodeCount; // dynamic (skinned) BLAS nodes uploaded this frame
         uint32_t dynBlasTriCount;  // dynamic (skinned) BLAS tris uploaded this frame
+        uint32_t persistedInstances; // instance-cache size (includes currently unseen entries)
+        uint32_t persistSkippedNoBlas; // persisted entries NOT emitted: their BLAS left the cache
+        uint32_t persistPurgedUnstable; // persisted entries purged this build by the stability rule
+        // Key-churn diagnostics: how many upserts inserted a NEW key vs refreshed
+        // an existing one, and for sampled inserts that have an older sibling
+        // entry with the same blasKey, the nearest sibling's worldToLocal delta
+        // (max abs component, split by translation column vs rotation part).
+        // Persistent churn (inserted ≈ instance count every frame) with small
+        // deltas = quantization jitter; large deltas = genuinely animated
+        // transforms (e.g. swaying trees).
+        uint32_t persistInserted;
+        uint32_t persistRefreshed;
+        float    persistJitterT;
+        float    persistJitterR;
     };
 
     // On-demand structural validation — run once per frame when m_validateNext is set.
@@ -77,7 +91,27 @@ public:
     // TLAS data as the cause of artifacts in large areas.
     void set_force_rebuild(bool v) { m_forceRebuild = v; }
 
+    // Diagnostic RAW mode: implies force-rebuild AND disables instance
+    // persistence (the TTL is ignored, the persisted cache is not emitted).
+    // Together with BlasCache raw mode the traced world becomes a pure function
+    // of the current frame's draw calls — nothing cached, nothing carried over.
+    void set_raw_mode(bool v) { m_rawMode = v; }
+
     ~TlasBuilder();
+
+    // Persist TLAS instances for a TTL after their source draw disappears.
+    // The game frustum/fog/LOD-culls draws per frame; a TLAS built from only
+    // this frame's draws makes off-screen or distance-culled occluders' shadows
+    // pop in and out.  Instance transforms are camera-independent (worldToLocal),
+    // so a stale entry stays valid unless the object itself moves — a moved
+    // object leaves a ghost shadow for at most ttl frames.  0 disables.
+    void set_instance_ttl(uint32_t frames) { m_instanceTtl = frames; }
+    uint32_t instance_ttl() const { return m_instanceTtl; }
+
+    // Drop the persistent instance cache.  Call on stage change together with
+    // BlasCache::clear_all() — persisted placements from the previous stage
+    // would otherwise cast ghost shadows into the new one.
+    void clear_persistent() { m_instCache.clear(); }
 
     // Set this frame's dynamic (skinned) geometry: a world-space BVH re-uploaded
     // every frame into the tail of the monolithic BLAS buffers and referenced by
@@ -101,6 +135,10 @@ public:
     WGPUBuffer instance_buf()  const { return m_instanceBuf; }
     WGPUBuffer blas_node_buf() const { return m_blasNodeBuf; }
     WGPUBuffer blas_tri_buf()  const { return m_blasTriBuf; }
+
+    // Debug: write every TLAS instance's BLAS triangles, transformed to world
+    // space, as an OBJ — the literal geometry rays trace against this frame.
+    bool dump_world_obj(const char* path) const;
 
     // Returns the world-space AABB of each TLAS leaf for debug overlays.
     void get_instance_world_aabbs(std::vector<AABB>& out) const {
@@ -163,8 +201,28 @@ private:
     AABB m_dynAabb;
     bool m_hadDynLastBuild = false;  // disables the fast path across dyn transitions
 
+    // Persistent instance cache: keyed by (blasKey, quantized worldToLocal).
+    // Persistence is earned by placement stability: an entry that vanishes
+    // before kMinStableFrames at one placement is dropped immediately — moving
+    // objects (character bone parts, pushed props) spawn a new placement every
+    // frame and must not leave ghost trails.
+    struct PersistedInstance { CpuInstance ci; uint32_t lastSeen = 0; uint32_t firstSeen = 0; };
+    static constexpr uint32_t kMinStableFrames     = 10;
+    // Grace period before purging a not-yet-stable placement: absorbs key
+    // flip-flop from quantization boundaries without letting moving objects
+    // leave more than a fraction of a second of ghost trail.
+    static constexpr uint32_t kUnstableGraceFrames = 30;
+    std::unordered_map<uint64_t, PersistedInstance> m_instCache;
+    // Effectively infinite: instances persist until the stage changes
+    // (clear_persistent()).  Any frame-count TTL re-exposes the game's
+    // aggressive draw culling as shadow pop-in — off-screen occluders must
+    // keep casting shadows for however long the player stays in the area.
+    uint32_t m_instanceTtl = UINT32_MAX;
+    uint32_t m_buildFrame  = 0;
+
     bool     m_excludeSkinned   = false; // debug: skip dynamic BLAS instance
     bool     m_forceRebuild     = false; // debug: always run full slow-path rebuild
+    bool     m_rawMode          = false; // debug: force rebuild + no instance persistence
 
     // Split-hash caching: structural hash covers world-space AABBs + BLAS refs.
     // Instance hash covers worldToLocal — both camera-independent, so pure camera
