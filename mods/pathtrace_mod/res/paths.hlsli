@@ -1,4 +1,5 @@
 #include "scene.hlsli"
+#include "material.hlsli"
 
 // What the passes that trace from visible surfaces share.
 
@@ -124,8 +125,8 @@ float3 directLight(float3 pos, float3 n, float3 geoN, float lampScale, bool room
 
 // How wet rain has made the ground at a point, 0 to 1. Above a half it is a puddle. Water gathers in
 // patches, and not under a roof.
-float wetAt(float3 pos, float3 n, float3 geoN, float w) {
-    if (Wetness <= 0 || !Gloss || PIXEL_KIND(w) != PIXEL_ROOM || n.y < 0.6) {
+float wetAt(float3 pos, float3 n, float3 geoN) {
+    if (Wetness <= 0 || !Gloss || n.y < 0.6) {
         return 0;
     }
     if (occluded(offsetOrigin(pos, geoN), normalize(float3(0.05, 1, 0.03)), 1e5)) {

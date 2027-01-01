@@ -8,12 +8,12 @@ endif ()
 add_mod(pathtrace_mod
     FEATURES game webgpu fmt
     SOURCES  src/mod.cpp src/scene.cpp src/dev.cpp src/gx_texture.cpp src/renderer.cpp
-             src/particles.cpp src/translucents.cpp src/dlss.cpp
+             src/particles.cpp src/translucents.cpp src/dlss.cpp src/materials.cpp
     MOD_JSON mod.json
     RES_DIR  res
 )
 target_compile_definitions(pathtrace_mod PRIVATE WGPU_SHARED_LIBRARY NOMINMAX)
-target_link_libraries(pathtrace_mod PRIVATE d3d12 dxguid)
+target_link_libraries(pathtrace_mod PRIVATE d3d12 dxguid windowscodecs ole32 xxHash::xxhash)
 
 # NVIDIA's DLSS SDK is optional: https://github.com/NVIDIA/DLSS. Using it means accepting its
 # licence, and its files must stay out of this repository.

@@ -22,12 +22,14 @@
 #include "mods/svc/gfx.h"
 #include "mods/svc/hook.h"
 #include "mods/svc/hook.hpp"
+#include "mods/svc/host.h"
 #include "mods/svc/interp.h"
 #include "mods/svc/log.h"
 #include "mods/svc/resource.h"
 #include "mods/svc/ui.h"
 
 #include "dev.hpp"
+#include "materials.hpp"
 #include "particles.hpp"
 #include "renderer.hpp"
 #include "scene.hpp"
@@ -39,6 +41,7 @@
 #include <cstring>
 #include <deque>
 #include <dolphin/pad.h>
+#include <filesystem>
 #include <fmt/format.h>
 #include <mutex>
 #include <webgpu/webgpu.h>
@@ -55,6 +58,7 @@ IMPORT_SERVICE(GfxService, svc_gfx);
 IMPORT_SERVICE(CameraService, svc_camera);
 IMPORT_SERVICE(HookService, svc_hook);
 IMPORT_SERVICE(InterpService, svc_interp);
+IMPORT_SERVICE(HostService, svc_host);
 
 namespace {
 
@@ -92,6 +96,7 @@ struct Options {
     Option exposure{"exposure"};
     Option autoExposure{"autoExposure"};
     Option reflections{"reflections"};
+    Option materials{"materials"};
     Option shafts{"shafts"};
     Option particles{"particles"};
     Option reuse{"reuse"};
@@ -191,6 +196,32 @@ int64_t get_int(const Option& option, int64_t fallback, int64_t low, int64_t hig
 
 bool active() {
     return g_ready && g_normalsAvailable && get_bool(g_options.enabled, true);
+}
+
+bool load_text(const std::string& name, std::string& out) {
+    if (pt::dev::load_shader(name, out)) {
+        return true;
+    }
+    ResourceBuffer buffer = RESOURCE_BUFFER_INIT;
+    if (svc_resource->load(mod_ctx, name.c_str(), &buffer) != MOD_OK) {
+        return false;
+    }
+    out.assign(static_cast<const char*>(buffer.data), buffer.size);
+    svc_resource->free(mod_ctx, &buffer);
+    return true;
+}
+
+void load_materials() {
+    std::string text;
+    std::string error;
+    if (load_text("materials.txt", text)) {
+        pt::load_material_rules(text, error);
+    } else {
+        error = "materials.txt is missing";
+    }
+    if (!error.empty()) {
+        svc_log->error(mod_ctx, error.c_str());
+    }
 }
 
 // ---- lighting inputs ---------------------------------------------------------------------------
@@ -808,6 +839,7 @@ void on_scene_begin(ModContext*, const GfxStageContext* stage, void*) {
     }
     if (pt::dev::poll()) {
         g_renderer.request_shader_reload();
+        load_materials();
     }
     if (!active() || stage == nullptr || stage->game_view == nullptr) {
         g_havePreviousCamera = false;
@@ -849,7 +881,7 @@ void on_scene_begin(ModContext*, const GfxStageContext* stage, void*) {
     }
     c.exposure = static_cast<float>(get_int(g_options.exposure, 100, 10, 1000)) / 100.0f;
     c.autoExposure = !get_bool(g_options.autoExposure, true) ? 0 : (dKy_darkworld_check() ? 2 : 1);
-    c.debugView = static_cast<uint32_t>(get_int(g_options.debugView, 0, 0, 12));
+    c.debugView = static_cast<uint32_t>(get_int(g_options.debugView, 0, 0, 13));
     fill_camera(*frame, camera);
     fill_lighting(*frame);
     c.gloss = get_bool(g_options.reflections, true) ? 1 : 0;
@@ -861,6 +893,7 @@ void on_scene_begin(ModContext*, const GfxStageContext* stage, void*) {
     pt::dev::override_option("history", history);
     c.historyValid = history != 0 ? c.historyValid : 0;
     g_stats = {};
+    pt::use_materials(get_bool(g_options.materials, true));
     pt::capture_scene(*frame, g_stats);
     frame->hasWater = frame->hasWater && get_bool(g_options.reflections, true);
     c.hasWater = frame->hasWater ? 1 : 0;
@@ -1068,6 +1101,9 @@ ModResult build_controls_tab(
         "walls block some of the lamps.");
     add_toggle(left, "Lit Particles and Glass", g_options.particles,
         "Smoke, dust, splashes, foam and glass take on the light around them.");
+    add_toggle(left, "Detailed Materials", g_options.materials,
+        "Gives surfaces relief, roughness and reflections worked out from their textures. Off: "
+        "only metal and polished stone reflect.");
     add_toggle(left, "Reflections and Water", g_options.reflections,
         "Traces reflections on water, metal, polished stone and wet ground, and lets light ripple "
         "under water.");
@@ -1125,19 +1161,6 @@ bool register_int(Option& option, int64_t value) {
     return svc_config->register_var(mod_ctx, &desc, &option.var) == MOD_OK;
 }
 
-bool load_text(const std::string& name, std::string& out) {
-    if (pt::dev::load_shader(name, out)) {
-        return true;
-    }
-    ResourceBuffer buffer = RESOURCE_BUFFER_INIT;
-    if (svc_resource->load(mod_ctx, name.c_str(), &buffer) != MOD_OK) {
-        return false;
-    }
-    out.assign(static_cast<const char*>(buffer.data), buffer.size);
-    svc_resource->free(mod_ctx, &buffer);
-    return true;
-}
-
 }  // namespace
 
 extern "C" {
@@ -1149,7 +1172,8 @@ MOD_EXPORT ModResult mod_initialize(ModError* error) {
         !register_int(g_options.sun, 100) || !register_int(g_options.sky, 100) ||
         !register_int(g_options.realism, 0) || !register_int(g_options.exposure, 100) ||
         !register_bool(g_options.autoExposure, true) ||
-        !register_bool(g_options.reflections, true) || !register_int(g_options.shafts, 100) ||
+        !register_bool(g_options.reflections, true) ||
+        !register_bool(g_options.materials, true) || !register_int(g_options.shafts, 100) ||
         !register_bool(g_options.particles, true) || !register_bool(g_options.reuse, true) ||
         !register_int(g_options.debugView, 0))
     {
@@ -1229,6 +1253,14 @@ MOD_EXPORT ModResult mod_initialize(ModError* error) {
     panelDesc.build = build_panel;
     svc_ui->register_mods_panel(mod_ctx, &panelDesc);
 
+    load_materials();
+    const char* folder = nullptr;
+    if (svc_host->data_dir(mod_ctx, &folder) == MOD_OK && folder != nullptr) {
+        const auto path =
+            std::filesystem::path{reinterpret_cast<const char8_t*>(folder)} / "materials";
+        svc_log->info(mod_ctx, fmt::format("material files: {}", pt::open_material_files(path)).c_str());
+    }
+
     g_ready = true;
     svc_log->info(mod_ctx, "path tracing ready");
     return MOD_OK;
@@ -1252,6 +1284,7 @@ MOD_EXPORT ModResult mod_shutdown(ModError*) {
         g_pending.clear();
     }
     pt::reset_scene();
+    pt::close_material_files();
     g_renderer.shutdown();
     g_litComposite.release();
     g_reflectionComposite.release();

@@ -61,11 +61,13 @@ The Quality setting picks a row of `kQualities`. Low and Medium calculate light 
 
 A whole frame of the Darkhammer fight (`D_MN11B`) takes 17.5 ms on High at that size.
 
-Metal, polished stone, glass and wet ground mirror the scene (`addGloss` in `bounce.hlsl`). The game has no data that says what
-is metal: it paints the shine into textures. So `shine_flags` goes by the names of materials (`armor`, `gold`, `tetu` for iron,
-`mable` for marble). The result goes through the denoiser with the bounced light, so these mirrors are soft. Rain darkens open
+Every surface has a roughness, a metalness and a relief, and reflects by the usual GGX formula (`material.hlsli`, `addMirrored`
+in `bounce.hlsl`). The game has no data that says what something is made of, so `res/materials.txt` goes by the names of textures
+and materials. Relief and differences in roughness are worked out from the brightness of the game's own textures
+(`make_material_map`), and files can replace them, see V1 in [VISUALS.md](VISUALS.md). Light is stored as a share of what the
+surface reflects, so the picture's own color and the reflections both survive the denoiser. Rain darkens open
 ground and fills puddles (`wetAt`), by the game's own number of rain drops; the dev file takes `wetness 0` to `100`. Debug view 12
-shows metal in yellow and polished surfaces in blue.
+shows roughness, with metal in yellow. Debug view 13 shows the light with the textures switched off.
 
 Smoke, dust and splashes take on the light around them. `particles.cpp` notes where each emitter's particles are,
 `probes.hlsl` traces the light there, the CPU reads it back a few frames later and tints the emitter's colors. Flames and

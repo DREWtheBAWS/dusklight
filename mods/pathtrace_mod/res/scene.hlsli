@@ -182,8 +182,26 @@ float3 motionOf(Geom g, uint instance, uint primitive, float2 bary) {
     return sum;
 }
 
-// Whether an object lies on the ray, the flags of the first surface found and where it came from.
-bool objectAt(float3 origin, float3 dir, float maxT, out uint flags, out float3 motion) {
+template<uint Flags>
+void cornersOf(RayQuery<Flags> q, Geom g, Corner c, out Triangle corners) {
+    [unroll]
+    for (uint i = 0; i < 3; ++i) {
+        if (g.skinOffset != ~0u) {
+            const uint4 v = Skinned.Load4(g.skinOffset + c.index[i] * 16);
+            corners.pos[i] = asfloat(v.xyz);
+            corners.normal[i] = unpackNormal(v.w);
+        } else {
+            const uint4 v = Buffers[NonUniformResourceIndex(g.buffer)].Load4(c.index[i] * VERTEX_STRIDE);
+            corners.pos[i] = mul(q.CommittedObjectToWorld3x4(), float4(asfloat(v.xyz), 1));
+            corners.normal[i] = mul((float3x3)q.CommittedObjectToWorld3x4(), unpackNormal(v.w));
+        }
+    }
+    corners.bary = c.bary;
+}
+
+// Whether an object lies on the ray, the first surface found (geom, primitive and corners only) and where it came
+// from.
+bool objectAt(float3 origin, float3 dir, float maxT, out Surface s, out float3 motion) {
     RayDesc ray;
     ray.Origin = origin;
     ray.Direction = dir;
@@ -192,11 +210,13 @@ bool objectAt(float3 origin, float3 dir, float maxT, out uint flags, out float3 
     RayQuery<RAY_FLAG_NONE> q;
     q.TraceRayInline(Scene, 0, MASK_ACTOR, ray);
     const bool hit = proceed(q, false);
-    flags = 0;
+    s = (Surface)0;
     motion = 0;
     if (hit) {
-        const Geom g = Geoms[q.CommittedInstanceID() + q.CommittedGeometryIndex()];
-        flags = g.flags;
+        s.geom = q.CommittedInstanceID() + q.CommittedGeometryIndex();
+        s.primitive = q.CommittedPrimitiveIndex();
+        const Geom g = Geoms[s.geom];
+        cornersOf(q, g, cornerOf(g, s.primitive, q.CommittedTriangleBarycentrics()), s.corners);
         motion = motionOf(g, q.CommittedInstanceIndex(), q.CommittedPrimitiveIndex(),
             q.CommittedTriangleBarycentrics());
     }
@@ -239,23 +259,9 @@ bool closestHit(float3 origin, float3 dir, float maxT, bool asRaster, uint mask,
 
     const Geom g = Geoms[q.CommittedInstanceID() + q.CommittedGeometryIndex()];
     const Corner c = cornerOf(g, q.CommittedPrimitiveIndex(), q.CommittedTriangleBarycentrics());
-    float3 p[3];
-    float3 n[3];
-    [unroll]
-    for (uint i = 0; i < 3; ++i) {
-        if (g.skinOffset != ~0u) {
-            const uint4 v = Skinned.Load4(g.skinOffset + c.index[i] * 16);
-            p[i] = asfloat(v.xyz);
-            n[i] = unpackNormal(v.w);
-        } else {
-            const uint4 v = Buffers[NonUniformResourceIndex(g.buffer)].Load4(c.index[i] * VERTEX_STRIDE);
-            p[i] = mul(q.CommittedObjectToWorld3x4(), float4(asfloat(v.xyz), 1));
-            n[i] = mul((float3x3)q.CommittedObjectToWorld3x4(), unpackNormal(v.w));
-        }
-    }
-    s.corners.pos = p;
-    s.corners.normal = n;
-    s.corners.bary = c.bary;
+    cornersOf(q, g, c, s.corners);
+    const float3 p[3] = s.corners.pos;
+    const float3 n[3] = s.corners.normal;
     s.geoNormal = normalize(cross(p[1] - p[0], p[2] - p[0]));
     if (dot(s.geoNormal, dir) > 0) {
         s.geoNormal = -s.geoNormal;

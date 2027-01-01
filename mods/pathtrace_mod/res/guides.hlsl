@@ -48,28 +48,18 @@ void main(uint3 id : SV_DispatchThreadID) {
     } else if (kind == PIXEL_SELF_LIT) {
         light = Dlss == DLSS_LIGHT ? 1 : undoDisplay(color);
     } else {
-        if (Dlss != DLSS_LIGHT) {
-            light *= albedo;
+        const float4 material = Img[IMG_MATERIAL][p];
+        const float3 share = reflectance(albedo, material.xy);
+        diffuse = albedo * (1 - material.w);
+        specular = max(share - diffuse, 0);
+        roughness = material.z;
+        if (Dlss == DLSS_LIGHT) {
+            diffuse /= share;
+            specular /= share;
+        } else {
+            light *= share;
         }
-        if (Gloss) {
-            // See addGloss in bounce.hlsl.
-            const float shine = PIXEL_SHINE(raw.w);
-            const bool polished = PIXEL_POLISHED(raw.w);
-            const float3 view = normalize(pos - Eye);
-            const float wet = wetAt(pos, geo.xyz, geometricNormal(pixel, pos, depth, view), raw.w);
-            const float fresnel = pow(1 - saturate(dot(-view, geo.xyz)), 5);
-            if (shine > 0 && !polished) {
-                roughness = sqrt(lerp(0.35, 0.03, shine));
-                specular = saturate(diffuse * 2 * shine);
-                diffuse *= 1 - 0.6 * shine;
-            } else if (shine > 0) {
-                roughness = 0.17;
-                specular = lerp(0.04, 1, fresnel) * shine;
-            } else if (wet > 0) {
-                roughness = sqrt(lerp(0.25, 0.01, wet));
-                specular = lerp(lerp(0.05, 0.2, wet * wet), 1, fresnel) * wet;
-            }
-        }
+        specular = saturate(specular);
     }
 
     Img[IMG_DLSS_COLOR][p] = float4(light, 1);

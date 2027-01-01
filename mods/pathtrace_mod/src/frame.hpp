@@ -45,9 +45,6 @@ enum GeomFlags : uint32_t {
     GeomAlphaWrapShiftT = 11,
     // The game never lights it: lava, ice, glowing eyes. Shows its own color and gives off light.
     GeomSelfLit = 1 << 13,
-    // Four bits: how much like bare metal it is, or how polished with GeomPolished.
-    GeomShineShift = 14,
-    GeomPolished = 1 << 18,  // stone or glass: reflects white, mostly at flat angles
     // The vertex alpha fades between two textures, like a path into grass.
     GeomFade = 1 << 19,
     GeomFadeInverse = 1 << 20,  // alpha shows the second texture rather than the first
@@ -69,6 +66,8 @@ struct Geometry {
     uint32_t fadeTexture = 0;
     float fadeTint[3] = {1.0f, 1.0f, 1.0f};
     float fadeMatrix[2][3] = {{1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}};
+    uint32_t materialMap = 0;  // texture id of the relief and roughness, 0 = none
+    uint32_t surface = 255;    // from pack_surface
 };
 
 struct Matrix34 {
@@ -155,7 +154,7 @@ struct FrameConstants {
     float shafts;           // how strongly light shows in the air, 0 = not at all
     uint32_t shaftScale;    // screen pixels per pixel of them, across and down
     float wetness;          // of ground under the open sky, 0 to 1
-    uint32_t gloss;         // whether metal, polished and wet surfaces reflect
+    uint32_t gloss;         // whether surfaces reflect
     uint32_t hasWater;      // whether there are instances of Layer::Water
     float realism;          // 0 = like the game's artists lit it, 1 = like light behaves
     uint32_t reuse;         // whether pixels share and remember which lamps reach them

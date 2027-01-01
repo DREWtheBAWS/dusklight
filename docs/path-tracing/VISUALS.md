@@ -30,7 +30,7 @@ The path tracer gives us 2. This plan adds 1, 3 and 4 first. 5 is the most work 
   them too. That covers color only.
 - The ray tracing scene decodes the original textures itself (`get_image`), so it does not see replacements yet.
 - The trace pass already finds the surface behind each screen pixel. It can read more maps there, so the game's renderer needs no change.
-- Shine is one number per material today, guessed from its name (`shine_flags`), and metal and polished surfaces use a simple mirror cone.
+- Before V1, shine was one number per material, guessed from its name, and metal and polished surfaces used a simple mirror cone.
 - The `Realism` setting alone mostly makes rooms darker. Materials and lights have to be designed together.
 
 ## Decisions
@@ -53,7 +53,7 @@ the rest of the game would only multiply the problem.
 
 ## Steps
 
-### V1. Real materials in the tracer
+### V1. Real materials in the tracer (done 2027-01-01, checked with captures only)
 - A material file per texture hash: color, normal, roughness, metal, height. Missing maps fall back to values by material type.
 - The ray tracing scene uses replacement colors too, so bounced light matches the picture.
 - Normal maps at the pixel and at ray hits, standard GGX reflection in place of the mirror cone, sampled by roughness.
@@ -61,6 +61,19 @@ the rest of the game would only multiply the problem.
 - Debug views for each map.
 - **Done when:** a test room with hand-set values shows marble, rough stone, gold and cloth that are told apart with the textures switched off, at
   no more than 2 ms extra at 3040x2240.
+
+How it turned out:
+- `res/materials.txt` says which texture is made of what. The Temple of Time has its own rules, the rest of the game goes by common words in names.
+- Every texture gets relief from its own brightness, without any file. It shows on bricks, carvings and joints, but painted-in shadows count as depth too.
+- Files go into `materials` in the mod's data folder: `<name>_color.png` and `<name>_material.png` (red and green normal map with
+  green pointing down, blue roughness, alpha metal). `<name>` is that of a texture replacement, and the scene dump (`dump 1`) prints it. Tested with one
+  made-up pair. `_color` only changes what rays see; the picture itself needs the same file in `texture_replacements`.
+- Trace time in `D_MN06` room 1 at 3040x2240: 2.9 and 3.3 ms without, 3.2 and 3.2 ms with. The difference is smaller than the noise.
+- Normal detail survives half-size tracing with DLSS.
+- With the textures off (debug view 13) brick, carving, marble and metal can be told apart. Cloth is plain matte; it needs V4.
+- Two rules bend physics. Lamps without a visible source don't glare at flat angles, or they bleach gold and marble. Dark parts of rough
+  textures reflect less, or black fur and soot turn gray.
+- Left out: normal maps where bounced rays hit, which would hardly show, and height maps, which belong to V5.
 
 ### V2. Pilot: Temple of Time
 - Materials for its own textures, and for Armogohma.
@@ -91,14 +104,14 @@ the rest of the game would only multiply the problem.
 
 - Video memory: four times the size with color, normal and packed roughness maps, compressed (BC7), is about 8 GB for the whole game, but only around 250 MB
   for an area like the Temple of Time. Fine on 10 GB when loaded per area.
-- Disk: 8 GB for all of it, plus the tools. Drive C: has 12 GB free now, so V6 needs space first. V1 and V2 do not.
+- Disk: 8 GB for all of it, plus the tools. Drive C: has 69 GB free (2027-01-01).
 - Time per frame: 2 ms for V1, 1 ms for V3.
 
 ## Risks
 
 | Risk | Handling |
 |---|---|
-| Light is traced at half size with DLSS, so normal map detail may blur | Test first thing in V1. Fallback: apply the fine normals when the light is fitted to the full picture |
+| Light is traced at half size with DLSS, so normal map detail may blur | Checked in V1: it holds at the sizes the game's textures have. Check again with four times the detail in V2 |
 | Many materials mix several textures or animate them | The color stays the game's own. Extra maps follow the first texture, like the tint does now |
 | Painted-in shadows fight the traced ones | Reduce them where the color is replaced; measure on walls with strong painted light |
 | Realistic stone next to simple models looks worse than both old | Judge in the pilot, before V6. Hold detail back where the model is plain |

@@ -1,0 +1,112 @@
+# What surfaces are made of. Read when the game starts, and by the "reload" command of the dev file.
+#
+# kind <name> <roughness> <metal> <bump> <variation> [<mirror>]
+#   roughness  0 is a mirror, 1 is chalk
+#   metal      0 or 1; metal reflects in its own color and has no other light
+#   bump       how deep the relief is that gets worked out from the brightness of the texture, 0 to 2
+#   variation  how much rougher the dark parts of the texture are than the bright ones, 0 to 1
+#   mirror     how much it reflects when looked at straight on, 0 to 0.25; 0.04 when left out
+#
+# <pattern> <kind>
+#   Compared with the name of the texture, then that of the material. * stands for anything, case doesn't
+#   matter. The first line that fits wins. What fits none is "room", "object" or "plant".
+
+kind room       0.85 0 0.6  0.2
+kind object     0.75 0 0.0  0.1
+kind plant      0.75 0 0.0  0.0
+
+kind marble     0.12 0 0.15 0.35 0.09
+kind honed      0.45 0 0.2  0.25 0.05
+kind polished   0.3  0 0.3  0.35 0.06
+kind stone      0.75 0 1.0  0.3
+kind brick      0.85 0 1.3  0.25
+kind plaster    0.8  0 0.6  0.2
+kind carving    0.6  0 1.3  0.3
+kind rock       0.9  0 1.2  0.2
+kind soil       0.95 0 0.8  0.1
+kind wood       0.65 0 0.9  0.25
+kind glass      0.05 0 0.0  0.0
+kind gold       0.25 1 0.5  0.35
+kind steel      0.3  1 0.25 0.3
+kind iron       0.5  1 0.6  0.3
+kind leather    0.55 0 0.5  0.2
+kind cloth      0.9  0 0.3  0.0
+kind skin       0.55 0 0.0  0.0
+kind hair       0.45 0 0.2  0.1
+kind eye        0.08 0 0.0  0.0
+
+# ---- Temple of Time, D_MN06 ----
+R_maintile*         marble
+R_corrido*          marble
+R_mable*            marble
+E_mable*            marble
+E_marb*             marble
+E_floorpatern*      marble
+R_whitesquea*       honed
+R_cercle*           marble
+R_steps*            polished
+R_churchwall*       plaster
+R_planewall*        plaster
+R_releafwall*       carving
+R_goldline*         carving
+R_poleline*         carving
+R_lv6door*          carving
+R_lv6boss*          carving
+dn_sword*           steel
+R_kuromoyou*        carving
+R_poledeco*         carving
+R_windoshadowal*    carving
+E_lv6_kazari*       carving
+E_dairi_fuchi*      carving
+Q_Moyou*            carving
+Q_RengaDeco*        carving
+R_linepole*         polished
+E_wallpole*         polished
+Q_SquarePiller*     stone
+Q_Rengapiller*      stone
+Q_BukimiTile*       polished
+R_kinbutigaku*      gold
+R_tenbinobj*        gold
+R_lv6stop*          gold
+
+# ---- everywhere ----
+*mirror*            steel
+*sword*             steel
+*gauntlet*          steel
+*armor*             steel
+*shield*            steel
+*spear*             steel
+*yari*              steel
+*silver*            steel
+*gold*              gold
+*tiara*             gold
+*mace*              iron
+*metal*             iron
+*magne*             iron
+*pipe*              iron
+*chain*             iron
+*iron*              iron
+*tetu*              iron
+*teppan*            iron
+*kanagu*            iron
+*mable*             marble
+*marble*            marble
+*glass*             glass
+*garasu*            glass
+*eyeball*           eye
+*hair*              hair
+*face*              skin
+*hand*              skin
+*renga*             brick
+*brick*             brick
+*iwa*               rock
+*rock*              rock
+*ishi*              stone
+*stone*             stone
+*block*             stone
+*tile*              stone
+*tuti*              soil
+*kusa*              soil
+*grass*             soil
+*wood*              wood
+*mokume*            wood

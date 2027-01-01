@@ -31,10 +31,10 @@ constexpr uint32_t kHeapSize = 32768;
 constexpr uint32_t kFixedDescriptors = 40;  // screen textures; bindless resources come after
 constexpr uint32_t kInputBase = 0;          // color, depth, normal SRVs
 constexpr uint32_t kOutputBase = 3;         // output UAV followed by the internal images
-constexpr uint32_t kImageCount = 29;
+constexpr uint32_t kImageCount = 30;
 constexpr uint32_t kReflectionImage = 15;  // shared with the game's renderer
 // What DLSS reads and, last, writes. Only exist while it runs.
-constexpr uint32_t kDlssImages = 22;
+constexpr uint32_t kDlssImages = 23;
 constexpr DXGI_FORMAT kDlssFormats[] = {
     DXGI_FORMAT_R16G16B16A16_FLOAT,  // light
     DXGI_FORMAT_R16G16B16A16_FLOAT,  // normal and roughness
@@ -78,7 +78,8 @@ struct GpuGeom {
     uint32_t fadeTexture;
     float fadeMatrix[4];
     float fadeOffset[2];
-    float pad[2];
+    uint32_t materialMap;
+    uint32_t surface;
 };
 static_assert(sizeof(GpuGeom) == 96);
 
@@ -884,7 +885,13 @@ struct Renderer::Impl {
         texture.descriptor = allocate_descriptor();
         device->CreateShaderResourceView(
             texture.resource.Get(), nullptr, cpu_descriptor(texture.descriptor));
-        textures[upload.id] = std::move(texture);
+        Texture& known = textures[upload.id];
+        if (known.resource) {
+            // Replaced by one from a file.
+            slot->garbage.push_back(known.resource);
+            slot->freedDescriptors.push_back(known.descriptor);
+        }
+        known = std::move(texture);
     }
 
     void remove_unused(const FrameData& frame) {
@@ -1051,6 +1058,7 @@ struct Renderer::Impl {
                 const auto tex = textures.find(source.texture);
                 const auto alphaTex = textures.find(source.alphaTexture);
                 const auto fadeTex = textures.find(source.fadeTexture);
+                const auto map = textures.find(source.materialMap);
                 const auto& fade = source.fadeMatrix;
                 geoms[instance.firstGeometry + g] = {
                     .buffer = mesh.descriptor,
@@ -1066,6 +1074,8 @@ struct Renderer::Impl {
                     .fadeTexture = fadeTex != textures.end() ? fadeTex->second.descriptor : ~0u,
                     .fadeMatrix = {fade[0][0], fade[0][1], fade[1][0], fade[1][1]},
                     .fadeOffset = {fade[0][2], fade[1][2]},
+                    .materialMap = map != textures.end() ? map->second.descriptor : ~0u,
+                    .surface = source.surface,
                 };
 
                 D3D12_RAYTRACING_GEOMETRY_DESC desc{};

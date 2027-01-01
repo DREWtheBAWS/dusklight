@@ -4,6 +4,7 @@
 
 #include "display_list.hpp"
 #include "gx_texture.hpp"
+#include "materials.hpp"
 
 #include "JSystem/J3DGraphAnimator/J3DModel.h"
 #include "JSystem/J3DGraphAnimator/J3DModelData.h"
@@ -30,6 +31,8 @@
 #include "mods/svc/interp.h"
 
 #include <fmt/format.h>
+#define XXH_INLINE_ALL
+#include <xxhash.h>
 
 #include <algorithm>
 #include <array>
@@ -74,6 +77,8 @@ struct CachedTexture {
     uint64_t lastUsed = 0;
     bool hasAlpha = false;
     std::array<float, 4> average{1.0f, 1.0f, 1.0f, 1.0f};
+    uint32_t map = 0;       // texture id of the relief and roughness
+    bool fromFile = false;  // that map
 };
 
 struct DrawnShape {
@@ -97,6 +102,8 @@ struct SoftMesh {
 std::unordered_map<J3DModelData*, CachedMesh> g_meshes;
 std::unordered_map<const void*, SoftMesh> g_softMeshes;
 std::unordered_map<const void*, CachedTexture> g_textures;
+std::unordered_set<uint32_t> g_fileMaps;  // ids of maps that have arrived from files
+bool g_useMaterials = true;
 std::vector<DrawnShape> g_drawn;
 std::vector<DrawnShape> g_drawnWater;
 std::vector<J3DPacket*> g_handDrawn;  // everything in the lists that is not a model
@@ -403,8 +410,68 @@ CachedMesh& get_mesh(J3DModelData* modelData, FrameData& frame) {
     return mesh;
 }
 
-const CachedTexture* get_image(const uint8_t* image, uint32_t format, uint32_t width,
+void remove_texture(const CachedTexture& texture, FrameData& frame) {
+    for (const uint32_t id : {texture.id, texture.map}) {
+        if (id != 0) {
+            frame.removedTextures.push_back(id);
+            g_fileMaps.erase(id);
+        }
+    }
+}
+
+// What files that replace a texture are called, as in
+// extern/aurora/lib/gfx/texture_replacement.cpp.
+std::string file_name(const uint8_t* image, uint32_t format, uint32_t width, uint32_t height,
+    uint32_t size, const uint8_t* palette) {
+    const auto hash = static_cast<uint64_t>(XXH64(image, size, 0));
+    if (format != GX_TF_C4 && format != GX_TF_C8) {
+        return fmt::format("tex1_{}x{}_{:016x}_{}", width, height, hash, format);
+    }
+    if (palette == nullptr) {
+        return {};
+    }
+    uint32_t first = 255;
+    uint32_t last = 0;
+    const auto note = [&](uint32_t entry) {
+        first = std::min(first, entry);
+        last = std::max(last, entry);
+    };
+    for (uint32_t i = 0; i < size; ++i) {
+        if (format == GX_TF_C4) {
+            note(image[i] & 15);
+            note(image[i] >> 4);
+        } else {
+            note(image[i]);
+        }
+    }
+    return fmt::format("tex1_{}x{}_{:016x}_{:016x}_{}", width, height, hash,
+        static_cast<uint64_t>(XXH64(palette + first * 2, (last + 1 - first) * 2, 0)), format);
+}
+
+// Makes the relief and roughness of a texture, and asks for the files that replace it.
+void add_material_map(CachedTexture& cached, const uint8_t* image, uint32_t format, uint32_t width,
     uint32_t height, uint32_t paletteFormat, const uint8_t* palette, FrameData& frame) {
+    if (cached.map != 0) {
+        return;
+    }
+    cached.map = g_nextTextureId++;
+    const uint32_t size = gx_texture_size(format, width, height);
+    if (has_material_files()) {
+        const std::string name = file_name(image, format, width, height, size, palette);
+        cached.fromFile = request_material_file(name, MaterialFile::Map, cached.map);
+        request_material_file(name, MaterialFile::Color, cached.id);
+    }
+    TextureUpload upload;
+    upload.id = cached.map;
+    upload.width = width;
+    upload.height = height;
+    upload.rgba = make_material_map(
+        decode_gx_texture(format, width, height, image, paletteFormat, palette), width, height);
+    frame.textures.push_back(std::move(upload));
+}
+
+CachedTexture* get_image(const uint8_t* image, uint32_t format, uint32_t width, uint32_t height,
+    uint32_t paletteFormat, const uint8_t* palette, FrameData& frame) {
     if (image == nullptr) {
         return nullptr;
     }
@@ -420,9 +487,7 @@ const CachedTexture* get_image(const uint8_t* image, uint32_t format, uint32_t w
 
     CachedTexture& cached = g_textures[image];
     if (cached.id == 0 || cached.signature != signature) {
-        if (cached.id != 0) {
-            frame.removedTextures.push_back(cached.id);
-        }
+        remove_texture(cached, frame);
         cached = {};
         cached.signature = signature;
         TextureUpload upload;
@@ -460,7 +525,9 @@ const CachedTexture* get_image(const uint8_t* image, uint32_t format, uint32_t w
     return &cached;
 }
 
-const CachedTexture* get_texture(J3DTexture* texture, uint16_t index, FrameData& frame) {
+// With a relief and roughness map when asked for.
+CachedTexture* get_texture(
+    J3DTexture* texture, uint16_t index, FrameData& frame, bool withMap = false) {
     if (texture == nullptr || index >= texture->getNum()) {
         return nullptr;
     }
@@ -473,8 +540,13 @@ const CachedTexture* get_texture(J3DTexture* texture, uint16_t index, FrameData&
     const uint8_t* header = image - static_cast<int32_t>(timg->imageOffset);
     const uint8_t* palette =
         timg->indexTexture != 0 ? header + static_cast<int32_t>(timg->paletteOffset) : nullptr;
-    return get_image(
+    CachedTexture* cached = get_image(
         image, timg->format, timg->width, timg->height, timg->colorFormat, palette, frame);
+    if (withMap && cached != nullptr) {
+        add_material_map(*cached, image, timg->format, timg->width, timg->height,
+            timg->colorFormat, palette, frame);
+    }
+    return cached;
 }
 
 void resolve_interpolated(MtxP source, Mtx out) {
@@ -982,44 +1054,50 @@ void find_fade(const DrawnShape& drawn, J3DTevBlock* tev, Color vertex, FrameDat
     }
 }
 
-// The game paints metal into textures and nothing else sets it apart, but the names tell. Tetu and
-// teppan are iron, kanagu is metalwork, yari is a spear, mable is marble.
-uint32_t shine_flags(const DrawnShape& drawn, float measured) {
-    struct Word {
-        std::string_view text;
-        float shine;
-        bool polished;
-    };
-    static constexpr Word kWords[] = {{"mirror", 1.0f, false}, {"sword", 1.0f, false},
-        {"gold", 0.8f, false}, {"armor", 0.7f, false}, {"shield", 0.7f, false},
-        {"gauntlet", 0.7f, false}, {"tiara", 0.7f, false}, {"mace", 0.6f, false},
-        {"metal", 0.6f, false}, {"silver", 0.6f, false}, {"yari", 0.5f, false},
-        {"spear", 0.5f, false}, {"magne", 0.5f, false}, {"pipe", 0.4f, false},
-        {"chain", 0.4f, false}, {"iron", 0.4f, false}, {"tetu", 0.4f, false},
-        {"teppan", 0.4f, false}, {"kanagu", 0.4f, false}, {"mable", 1.0f, true},
-        {"glass", 1.0f, true}};
-    float shine = measured;
-    bool polished = false;
-    JUTNameTab* names = drawn.model != nullptr && drawn.model->getModelData() != nullptr ?
-                            drawn.model->getModelData()->getMaterialName() :
-                            nullptr;
-    const char* name =
-        names != nullptr ? names->getName(static_cast<int>(drawn.material->getIndex())) : nullptr;
-    if (name != nullptr) {
-        std::string lower{name};
-        for (char& c : lower) {
-            c = c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c;
-        }
-        for (const Word& word : kWords) {
-            if (word.shine > shine && lower.find(word.text) != std::string::npos) {
-                shine = word.shine;
-                polished = word.polished;
-                break;
-            }
+// What a shape is made of. The game paints that into textures and nothing else sets it apart, but
+// the names tell. Shine is what the game's own mirror pictures and highlights add.
+void find_surface(const DrawnShape& drawn, uint32_t textureIndex, const CachedTexture* texture,
+    float shine, FrameData& frame, Geometry& geometry) {
+    J3DModelData* data = drawn.model != nullptr ? drawn.model->getModelData() : nullptr;
+    JUTNameTab* materials = data != nullptr ? data->getMaterialName() : nullptr;
+    JUTNameTab* textures =
+        data != nullptr && drawn.texture == data->getTexture() ? data->getTextureName() : nullptr;
+    const Material* known = find_material(
+        textures != nullptr && texture != nullptr ? textures->getName(textureIndex) : nullptr,
+        materials != nullptr ? materials->getName(drawn.material->getIndex()) : nullptr);
+    Material material;
+    if (known != nullptr) {
+        material = *known;
+    } else if (shine > 0.1f) {
+        material = {.roughness = 0.6f - 0.4f * shine,
+            .metal = std::min(shine * 1.5f, 1.0f),
+            .variation = 0.2f,
+            .reflects = true};
+    } else if (g_useMaterials) {
+        material =
+            default_material((geometry.flags & GeomAlphaTest) != 0 ? DefaultMaterial::Plant :
+                             drawn.actor                           ? DefaultMaterial::Object :
+                                                                     DefaultMaterial::Room);
+    }
+    if (!g_useMaterials) {
+        material.bump = material.variation = 0.0f;
+        // Only what stands out as metal or polished.
+        material.reflects =
+            material.reflects && (material.metal > 0.0f || material.roughness < 0.4f);
+    }
+    geometry.surface = pack_surface(material);
+    if (texture != nullptr && (material.bump > 0.0f || material.variation > 0.0f)) {
+        get_texture(drawn.texture, static_cast<uint16_t>(textureIndex), frame, true);
+        geometry.materialMap = texture->map;
+        if (texture->fromFile && g_fileMaps.contains(texture->map)) {
+            // The map says it all.
+            geometry.surface = pack_surface({.roughness = 0.5f,
+                .metal = 1.0f,
+                .bump = 1.0f,
+                .variation = 1.0f,
+                .reflects = true});
         }
     }
-    const auto level = static_cast<uint32_t>(std::lround(shine * 15.0f));
-    return level == 0 ? 0 : level << GeomShineShift | (polished ? GeomPolished : 0);
 }
 
 // Whether the light on a material has no effect on its color.
@@ -1081,6 +1159,8 @@ Geometry make_geometry(const DrawnShape& drawn, const CachedShape& shape, FrameD
     const CachedTexture* texture = nullptr;
     J3DTevBlock* tev = material->getTevBlock();
     uint32_t texMap = 0;
+    uint32_t textureIndex = 0;
+    float shine = 0.0f;
     if (tev != nullptr) {
         for (u32 stage = 0; stage < tev->getTevStageNum() && texture == nullptr; ++stage) {
             const J3DTevOrder* order = tev->getTevOrder(stage);
@@ -1092,6 +1172,7 @@ Geometry make_geometry(const DrawnShape& drawn, const CachedShape& shape, FrameD
                 texture = get_texture(drawn.texture, texNo, frame);
                 if (texture != nullptr) {
                     texMap = order->getTexMap();
+                    textureIndex = texNo;
                     const ResTIMG* timg = drawn.texture->getResTIMG(texNo);
                     geometry.flags |= (timg->wrapS & 3) << GeomWrapShiftS | (timg->wrapT & 3)
                                                                                 << GeomWrapShiftT;
@@ -1119,7 +1200,7 @@ Geometry make_geometry(const DrawnShape& drawn, const CachedShape& shape, FrameD
                 vertex[3] = static_cast<float>(color->a) / 255.0f;
             }
         }
-        geometry.flags |= shine_flags(drawn, shine_of(drawn, tev, vertex, frame));
+        shine = shine_of(drawn, tev, vertex, frame);
         const Color first = texture != nullptr ? texture->average : Color{1.0f, 1.0f, 1.0f, 1.0f};
         if (const auto whole = average_color(drawn, tev, vertex, frame)) {
             for (u32 c = 0; c < 3; ++c) {
@@ -1173,6 +1254,7 @@ Geometry make_geometry(const DrawnShape& drawn, const CachedShape& shape, FrameD
             }
         }
     }
+    find_surface(drawn, textureIndex, texture, shine, frame, geometry);
     return geometry;
 }
 
@@ -1995,9 +2077,7 @@ void evict_unused(FrameData& frame) {
     }
     for (auto it = g_textures.begin(); it != g_textures.end();) {
         if (g_frame - it->second.lastUsed > kEvictAfterFrames) {
-            if (it->second.id != 0) {
-                frame.removedTextures.push_back(it->second.id);
-            }
+            remove_texture(it->second, frame);
             it = g_textures.erase(it);
         } else {
             ++it;
@@ -2007,7 +2087,12 @@ void evict_unused(FrameData& frame) {
 
 }  // namespace
 
+void use_materials(bool on) {
+    g_useMaterials = on;
+}
+
 void reset_scene() {
+    g_fileMaps.clear();
     g_meshes.clear();
     g_textures.clear();
     g_drawn.clear();
@@ -2058,6 +2143,19 @@ void capture_scene(FrameData& frame, SceneStats& stats) {
     ++g_frame;
     g_drawn.clear();
     g_handDrawn.clear();
+    for (LoadedImage& image : take_material_files()) {
+        // Its texture may be gone by now, or the file may be broken.
+        const auto user = std::find_if(g_textures.begin(), g_textures.end(),
+            [&](const auto& entry) {
+                return entry.second.id == image.id || entry.second.map == image.id;
+            });
+        if (user != g_textures.end() && !image.rgba.empty()) {
+            if (user->second.map == image.id) {
+                g_fileMaps.insert(image.id);
+            }
+            frame.textures.push_back({image.id, image.width, image.height, std::move(image.rgba)});
+        }
+    }
     auto& lists = g_dComIfG_gameInfo.drawlist;
     for (const int room : {dDlst_list_c::DB_OPA_LIST_BG, dDlst_list_c::DB_OPA_LIST_DARK_BG}) {
         collect_buffer(lists.mDrawBuffers[room], false, g_drawn);
@@ -2269,6 +2367,23 @@ void dump_scene(const float eye[3], void (*print)(const std::string&)) {
                 }
                 line += fmt::format(" mirror {:x} shine {:.2f}", mirror_coords(m),
                     shine_of(d, t, {1.0f, 1.0f, 1.0f, 1.0f}, unused));
+                if (d.texture == d.model->getModelData()->getTexture()) {
+                    for (u32 s = 0; s < 8; ++s) {
+                        const u16 number = t->getTexNo(s);
+                        JUTNameTab* names = d.model->getModelData()->getTextureName();
+                        if (number < d.texture->getNum() && names != nullptr && names->getName(number)) {
+                            line += fmt::format(" tex{}:{}", s, names->getName(number));
+                            const ResTIMG* timg = d.texture->getResTIMG(number);
+                            const u8* image = d.texture->getImgDataPtr(number);
+                            if (s == 0 && timg != nullptr && image != nullptr) {
+                                const u8* header = image - static_cast<s32>(timg->imageOffset);
+                                line += " file:" + file_name(image, timg->format, timg->width, timg->height,
+                                                       gx_texture_size(timg->format, timg->width, timg->height),
+                                                       timg->indexTexture != 0 ? header + static_cast<s32>(timg->paletteOffset) : nullptr);
+                            }
+                        }
+                    }
+                }
             }
             if (J3DTevBlock* t = m->getTevBlock()) {
                 for (u32 s = 0; s < t->getTevStageNum(); ++s)

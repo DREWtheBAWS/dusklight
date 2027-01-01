@@ -43,7 +43,7 @@ cbuffer Frame : register(b0) {
     float Shafts;     // how strongly light shows in the air, 0 = not at all
     uint ShaftScale;  // screen pixels per pixel of them, across and down
     float Wetness;    // of ground under the open sky, 0 to 1
-    uint Gloss;       // whether metal, polished and wet surfaces reflect
+    uint Gloss;       // whether surfaces reflect
     uint HasWater;    // whether there are instances in MASK_WATER
     float Realism;    // 0 = like the game's artists lit it, 1 = like light behaves
     uint Reuse;       // whether pixels share and remember which lamps reach them
@@ -74,7 +74,8 @@ struct Geom {
     uint fadeTexture;
     float4 fadeMatrix;  // turns and scales the texture coordinates,
     float2 fadeOffset;  // then moves them
-    float2 pad;
+    uint materialMap;   // bindless slot: slope across and down, roughness, metal; ~0 = none
+    uint surface;       // see materialAt in material.hlsli
 };
 
 // How an instance moved since the last frame, in the order of the acceleration structure.
@@ -110,8 +111,6 @@ struct Light {
 #define GEOM_ALPHA_WRAP_SHIFT_S 9
 #define GEOM_ALPHA_WRAP_SHIFT_T 11
 #define GEOM_SELF_LIT 8192
-#define GEOM_SHINE_SHIFT 14  // four bits: how much like bare metal, or how polished
-#define GEOM_POLISHED 262144
 #define GEOM_FADE (1 << 19)          // the vertex alpha fades between two textures
 #define GEOM_FADE_INVERSE (1 << 20)  // alpha shows the second one
 #define GEOM_FADE_WRAP_SHIFT_S 21
@@ -128,14 +127,13 @@ struct Light {
 #define DLSS_LIGHT 1  // it cleans up the light,
 #define DLSS_COLOR 2  // or the picture before tone mapping
 
-// Alpha of IMG_RAW_DIRECT holds one of these, plus 4 * shine (0 to 15), plus 64 when polished
+// Alpha of IMG_RAW_DIRECT holds one of these, plus 4 * Material.f0 in steps of 1/1000
 #define PIXEL_SKY 0
 #define PIXEL_ROOM 1
 #define PIXEL_SELF_LIT 2
 #define PIXEL_ACTOR 3  // with the ambient of characters
 #define PIXEL_KIND(w) (uint(w) & 3)
-#define PIXEL_SHINE(w) ((uint(w) >> 2 & 15) / 15.0)
-#define PIXEL_POLISHED(w) ((uint(w) & 64) != 0)
+#define PIXEL_F0(w) ((uint(w) >> 2) / 1000.0)
 
 RaytracingAccelerationStructure Scene : register(t0);
 StructuredBuffer<Geom> Geoms : register(t1);
@@ -153,7 +151,7 @@ Texture2D<float4> InNormal : register(t2, space3);
 
 RWTexture2D<float4> Out : register(u0);
 // Internal images. Indices match enum Image in renderer.cpp.
-RWTexture2D<float4> Img[29] : register(u1);
+RWTexture2D<float4> Img[30] : register(u1);
 
 SamplerState LinearWrap : register(s0);
 
@@ -171,14 +169,15 @@ SamplerState LinearWrap : register(s0);
 #define IMG_SHAFTS 16         // +parity: part of the sun's light, length of the view ray, history length
 #define IMG_AIR 20            // +parity, size of IMG_SHAFTS: light of lamps caught by the air
 #define IMG_LAMP 18           // +parity: the lamp a pixel tried last plus one, whether its light got through, view depth
+#define IMG_MATERIAL 22       // what reflectance takes, roughness, metal
 // Only there with DLSS, see guides.hlsl. All of LightSize but the last, which has Size.
-#define IMG_DLSS_COLOR 22
-#define IMG_DLSS_NORMAL 23    // and roughness
-#define IMG_DLSS_MOTION 24
-#define IMG_DLSS_DIFFUSE 25
-#define IMG_DLSS_SPECULAR 26
-#define IMG_DLSS_DEPTH 27
-#define IMG_DLSS_OUT 28
+#define IMG_DLSS_COLOR 23
+#define IMG_DLSS_NORMAL 24    // and roughness
+#define IMG_DLSS_MOTION 25
+#define IMG_DLSS_DIFFUSE 26
+#define IMG_DLSS_SPECULAR 27
+#define IMG_DLSS_DEPTH 28
+#define IMG_DLSS_OUT 29
 
 // Keeps far away depths inside the range of a 16-bit float.
 #define DEPTH_SCALE (1.0 / 16.0)
@@ -207,6 +206,10 @@ float3 tonemap(float3 c) {
     }
     return lerp(acesCurve(c), kept, kKeepColor);
 }
+
+// The part of even light that a surface reflects, diffuse and mirrored together. Traced light is stored as a factor
+// of this: dividing by the color alone would break on dark polished surfaces. Share is from shareOf in material.hlsli.
+float3 reflectance(float3 albedo, float2 share) { return max(albedo * share.x + share.y, 1e-3); }
 
 float3 worldAt(float2 uv, float depth) {
     float4 p = mul(WorldFromProj, float4(uv.x * 2 - 1, 1 - uv.y * 2, depth, 1));

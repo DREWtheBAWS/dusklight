@@ -31,6 +31,10 @@ struct SceneStats {
     uint32_t texturesCached = 0;
 };
 
+// Whether surfaces get relief and reflections worked out from their textures. Without, only what is
+// known to be metal or polished reflects.
+void use_materials(bool on);
+
 // Game thread only. Reads the opaque J3D draw lists that are about to be drawn and fills in
 // geometry, matrices and any meshes/textures the renderer has not seen yet.
 void capture_scene(FrameData& frame, SceneStats& stats);

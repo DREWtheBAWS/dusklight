@@ -8,12 +8,14 @@ struct Lit {
     uint2 pixel;  // the light pixel that fits best
     float3 direct;
     float3 indirect;  // with DLSS all of it is in direct
+    float2 share;     // for reflectance
 };
 
 // Light for a screen pixel, from the light pixels around it that lie on the same surface.
 Lit lightFor(uint2 p) {
     Lit lit;
     lit.pixel = p / LightScale;
+    lit.share = Img[IMG_MATERIAL][lit.pixel].xy;
     if (LightScale == 1 && Dlss) {
         lit.direct = max(Img[IMG_DLSS_OUT][p].rgb, 0);
         lit.indirect = 0;
@@ -57,6 +59,13 @@ Lit lightFor(uint2 p) {
             bestSelfLit = selfLit[i];
         }
     }
+    float2 share = 0;
+    float shares = 0;
+    for (i = 0; i < 4; ++i) {
+        share += Img[IMG_MATERIAL][pixels[i]].xy * weights[i];
+        shares += weights[i];
+    }
+    lit.share = shares > 0 ? share / shares : float2(1, 0);
     if (Dlss) {
         lit.direct = max(Img[IMG_DLSS_OUT][p].rgb, 0);
         lit.indirect = 0;
@@ -165,16 +174,20 @@ void main(uint3 id : SV_DispatchThreadID) {
         result = Img[IMG_HIST_DIRECT + (FrameIndex & 1)][lit.pixel].w / 48;
         break;
     case 12: {
-        // Metal in yellow, polished surfaces in blue.
-        const float w = Img[IMG_RAW_DIRECT][lit.pixel].w;
-        result = color.rgb * 0.3 +
-                 PIXEL_SHINE(w) * (PIXEL_POLISHED(w) ? float3(0, 0.3, 0.7) : float3(0.7, 0.6, 0));
+        // Roughness, metal in yellow.
+        const float4 material = Img[IMG_MATERIAL][lit.pixel];
+        result = lerp(material.z, material.z * float3(1, 0.8, 0), material.w);
         break;
     }
+    case 13:
+        // As if everything that isn't metal had the same color.
+        result = toGamma(tonemap(reflectance(lerp(0.25, albedo, Img[IMG_MATERIAL][lit.pixel].w), lit.share) *
+                                 (direct + indirect) * exposure));
+        break;
     default: {
         result = PIXEL_KIND(Img[IMG_RAW_DIRECT][lit.pixel].w) == PIXEL_SELF_LIT
                      ? color.rgb
-                     : toGamma(tonemap((Dlss == DLSS_COLOR ? 1 : albedo) * (direct + indirect) * exposure));
+                     : toGamma(tonemap((Dlss == DLSS_COLOR ? 1 : reflectance(albedo, lit.share)) * (direct + indirect) * exposure));
         if (FogEnd > FogStart) {
             const float4 clip = mul(ProjFromWorld,
                 float4(worldAt((id.xy + 0.5) / Size, InDepth[id.xy]), 1));

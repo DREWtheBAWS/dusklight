@@ -12,8 +12,8 @@ static const float kSpread = 14;  // pixels
 // tried last and whether its light got through. Lamps that are blocked here get picked less often, and count
 // for more when they are, so the light stays right on average. Every pick is a fresh one: lamps handed from
 // frame to frame (ReSTIR) repeat themselves, which the blend over time can't average out.
-float3 reusedLamps(uint2 p, float3 pos, float3 n, float3 geoN, float viewDepth, float3 motion,
-    float lampScale, bool room, Triangle corners) {
+float3 reusedLamps(uint2 p, float3 pos, float3 n, float3 geoN, float3 view, float viewDepth, float3 motion,
+    float lampScale, bool room, Triangle corners, Material m, float3 albedo, float3 share) {
     const uint lampImage = IMG_LAMP + (FrameIndex & 1);
     const uint before = IMG_LAMP + (~FrameIndex & 1);
     int seen[kWitnesses];  // lamp, or -1
@@ -25,7 +25,7 @@ float3 reusedLamps(uint2 p, float3 pos, float3 n, float3 geoN, float viewDepth, 
         reached[k] = false;
     }
     const float4 clip = mul(PrevProjFromWorld, float4(pos + motion, 1));
-    if (HistoryValid && clip.w > 0) {
+    if (Reuse && HistoryValid && clip.w > 0) {
         const float expected = clip.w * DEPTH_SCALE;
         const float2 at = ((float2(clip.x, -clip.y) / clip.w * 0.5 + 0.5) * Size - 0.5) / LightScale + 0.5;
         const float turn = rnd();
@@ -50,6 +50,7 @@ float3 reusedLamps(uint2 p, float3 pos, float3 n, float3 geoN, float viewDepth, 
     float3 sum = 0;
     for (uint i = 0; i < Samples; ++i) {
         Lamp chosen = (Lamp)0;
+        float3 chosenLight = 0;
         float chosenWeight = 0;
         float weights = 0;
         float total = 0;
@@ -67,11 +68,19 @@ float3 reusedLamps(uint2 p, float3 pos, float3 n, float3 geoN, float viewDepth, 
                     hits += reached[k] ? 1 : 0;
                 }
             }
-            const float w = level * hits / tries;
+            // Lamps without a visible source only leave a broad sheen.
+            const bool visible = Lights[l].shadowRange >= 1e5;
+            Material seenAs = m;
+            seenAs.roughness = visible ? m.roughness : max(m.roughness, 0.7);
+            const float3 light =
+                lamp.light *
+                response(seenAs, albedo, share, n, view, lamp.dir, 8 / max(lamp.dist, 8), visible);
+            const float w = luma(light) * hits / tries;
             total += level;
             weights += w;
             if (rnd() * weights < w) {
                 chosen = lamp;
+                chosenLight = light;
                 chosenWeight = w;
             }
         }
@@ -81,7 +90,7 @@ float3 reusedLamps(uint2 p, float3 pos, float3 n, float3 geoN, float viewDepth, 
         const bool reaches = lampReaches(chosen, origin, geoN);
         Img[lampImage][p] = float4(chosen.index + 1, reaches ? 1 : 0, viewDepth, 0);
         if (reaches) {
-            sum += chosen.light *
+            sum += chosenLight *
                    (weights / chosenWeight * lampScale * (room ? lampShoulder(lampScale * total) : 1));
         }
     }
@@ -122,6 +131,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     }
     const float viewDepth = mul(ProjFromWorld, float4(pos, 1)).w * DEPTH_SCALE;
     Img[geo][id.xy] = float4(n, viewDepth);
+    Img[IMG_MATERIAL][id.xy] = float4(1, 0, 1, 0);
 
     if (DebugView == 5 || DebugView == 6 || DebugView == 8 || DebugView == 9) {
         // What the rays see, to compare against the raster image.
@@ -147,23 +157,20 @@ void main(uint3 id : SV_DispatchThreadID) {
     // The game lights characters with a brighter ambient than the room, so they stay readable in the
     // dark. A short ray through the pixel's surface tells which of the two this is.
     const float reach = 2 + 0.004 * dist;
-    uint flags;
     float3 motion;
-    const bool actor = objectAt(pos - view * reach, view, 2 * reach, flags, motion);
+    Surface under;
+    const bool actor = objectAt(pos - view * reach, view, 2 * reach, under, motion);
     Img[IMG_MOMENTS + (FrameIndex & 1)][id.xy] = float4(motion, 0);
-    const bool roomAmbient = !actor || (flags & GEOM_ROOM_AMBIENT) != 0;
     const float lampScale = actor ? 1 : RoomLight;
 
-    Surface under = (Surface)0;
     if (!actor) {
         float t;
         if (!closestHit(pos - view * reach, view, 2 * reach, true, MASK_ALL, under, t)) {
             under.geom = ~0u;
         }
     }
-    if (!actor) {
-        flags = under.geom != ~0u ? Geoms[under.geom].flags : 0;
-    }
+    const uint flags = under.geom != ~0u ? Geoms[under.geom].flags : 0;
+    const bool roomAmbient = !actor || (flags & GEOM_ROOM_AMBIENT) != 0;
     if ((flags & GEOM_SELF_LIT) != 0) {
         // Shown as the game drew it; w tells the last pass.
         Img[IMG_RAW_DIRECT][id.xy] = float4(1, 1, 1, PIXEL_SELF_LIT);
@@ -172,19 +179,45 @@ void main(uint3 id : SV_DispatchThreadID) {
         return;
     }
 
-    const uint shine = (flags >> GEOM_SHINE_SHIFT & 15) * 4 + ((flags & GEOM_POLISHED) != 0 ? 64 : 0);
+    const float wet = roomAmbient ? wetAt(pos, n, geoN) : 0;
+    const float3 albedo = toLinear(InColor[screenPixel(id.xy)].rgb);
+    Material m = {1, 0, 0};
+    if (under.geom != ~0u) {
+        const Geom g = Geoms[under.geom];
+        Corner c = cornerOf(g, under.primitive, under.corners.bary.yz);
+        const float pixelSize = distance(worldAt(uv + float2(0, 1.0 / Size.y), depth), pos) /
+                                sqrt(max(abs(dot(geoN, view)), 0.05));
+        m = materialAt(g, c, under.corners, pos, view, pixelSize, n);
+        // The dark parts of painted textures are deep or matte: black fur, soot, joints. An even sheen would turn them
+        // gray. Polished black stays as it is.
+        m.f0 *= lerp(1, saturate(0.1 + 8 * luma(albedo)), smoothstep(0.35, 0.6, m.roughness));
+    }
+    if (wet > 0) {
+        // Water fills the relief in, and reflects more here than the real thing, which would hardly show.
+        n = normalize(lerp(n, Img[geo][id.xy].xyz, wet));
+        m.roughness = lerp(m.roughness, 0.08, saturate(wet * 1.3));
+        m.f0 = lerp(m.f0, 0.2, wet * wet);
+        m.metal *= 1 - wet;
+    }
+    Img[geo][id.xy] = float4(n, viewDepth);
+    const float2 parts = shareOf(m, n, view);
+    Img[IMG_MATERIAL][id.xy] = float4(parts, m.roughness, m.metal);
+    const float3 share = reflectance(albedo, parts);
+
+    if (actor) {
+        // Lamps act on them without the limits that rooms need, see lampIrradiance.
+        under.corners.bary = 0;
+    }
     float3 direct = 0;
     for (uint sampleIndex = 0; sampleIndex < Samples; ++sampleIndex) {
-        direct += Reuse ? sunLight(pos, n, geoN)
-                        : directLight(pos, n, geoN, lampScale, !actor, under.corners);
+        direct += sunLight(pos, n, geoN);
     }
-    if (Reuse) {
-        direct += reusedLamps(
-            id.xy, pos, n, geoN, viewDepth, motion, lampScale, !actor, under.corners);
-    }
-    const uint kind = (roomAmbient ? PIXEL_ROOM : PIXEL_ACTOR) + shine;
+    direct *= response(m, albedo, share, n, view, SunShadeDir, 2 * SunAngle, true);
+    direct += reusedLamps(id.xy, pos, n, geoN, view, viewDepth, motion, lampScale, !actor, under.corners, m,
+        albedo, share);
+    const uint kind = (roomAmbient ? PIXEL_ROOM : PIXEL_ACTOR) + 4 * uint(round(m.f0 * 1000));
     // Wet ground is darker.
-    direct *= 1 - 0.45 * wetAt(pos, n, geoN, kind);
+    direct *= 1 - 0.45 * wet;
     Img[IMG_RAW_DIRECT][id.xy] = float4(clampSample(direct / Samples), kind);
     Img[IMG_RAW_INDIRECT][id.xy] = 0;
 }
