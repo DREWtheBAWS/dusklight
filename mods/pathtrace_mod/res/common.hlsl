@@ -53,7 +53,7 @@ struct Geom {
     uint flags;
     uint alphaRef;
     uint matColor;
-    uint pad;
+    uint alphaTexture;  // cuts the holes when that is not the color texture, ~0 = none
 };
 
 struct Light {
@@ -73,6 +73,9 @@ struct Light {
 #define GEOM_CULL_BACK 8
 #define GEOM_WRAP_SHIFT_S 4  // 0 clamp, 1 repeat, 2 mirror
 #define GEOM_WRAP_SHIFT_T 6
+#define GEOM_ROOM_AMBIENT 256
+#define GEOM_ALPHA_WRAP_SHIFT_S 9
+#define GEOM_ALPHA_WRAP_SHIFT_T 11
 
 RaytracingAccelerationStructure Scene : register(t0);
 StructuredBuffer<Geom> Geoms : register(t1);

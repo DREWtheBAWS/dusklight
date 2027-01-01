@@ -251,6 +251,16 @@ float luminance(const Color& c) {
     return 0.2126f * c.r + 0.7152f * c.g + 0.0722f * c.b;
 }
 
+// Flames are a mild orange on screen, mixed with the ambient before the display curve. As separate
+// linear light the same color turns deep orange. Keeps the brightness and eases the hue.
+Color flame_light(const GXColorS10& c) {
+    const Color light = game_light(c.r, c.g, c.b, 0.5f);
+    constexpr float kHue = 1.4f / 2.2f;
+    const Color eased{std::pow(light.r, kHue), std::pow(light.g, kHue), std::pow(light.b, kHue)};
+    const float scale = luminance(light) / std::max(luminance(eased), 1e-6f);
+    return {eased.r * scale, eased.g * scale, eased.b * scale};
+}
+
 // At sunset the game's sun is saturated orange, which is far brighter as linear light than its noon
 // white. Holds back the excess and keeps the hue.
 Color soften_sun(Color c) {
@@ -428,9 +438,8 @@ void fill_lighting(pt::FrameData& frame) {
     const auto add_influence = [&](const LIGHT_INFLUENCE* light) {
         // Zero power marks a light that is off; huge ones are placeholders.
         if (light != nullptr && light->mPow > 1.0f && light->mPow < 50000.0f) {
-            add_light(frame, light->mPosition,
-                game_light(light->mColor.r, light->mColor.g, light->mColor.b, 0.5f),
-                light->mPow * 0.5f, 1e6f);
+            add_light(
+                frame, light->mPosition, flame_light(light->mColor), light->mPow * 0.5f, 1e6f);
         }
     };
     for (const LIGHT_INFLUENCE* light : env->pointlight) {

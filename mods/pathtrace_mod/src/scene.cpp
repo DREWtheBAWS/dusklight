@@ -14,9 +14,12 @@
 #include "JSystem/J3DGraphBase/J3DShapeMtx.h"
 #include "JSystem/J3DGraphBase/J3DTexture.h"
 #include "d/actor/d_a_grass.h"
+#include "d/actor/d_a_obj_fchain.h"
+#include "d/actor/d_a_obj_wchain.h"
 #include "d/actor/d_flower.h"
 #include "d/actor/d_grass.h"
 #include "d/d_com_inf_game.h"
+#include "d/d_kankyo_tev_str.h"
 #include "mods/service.hpp"
 #include "mods/svc/interp.h"
 
@@ -73,6 +76,8 @@ std::unordered_map<J3DModelData*, CachedMesh> g_meshes;
 std::unordered_map<const void*, CachedTexture> g_textures;
 std::vector<DrawnShape> g_drawn;
 std::vector<DrawnShape> g_drawnWater;
+std::vector<daObjFchain_c*> g_floorChains;
+std::vector<daObjWchain_c*> g_hangingChains;
 uint32_t g_nextMeshId = 1;
 uint32_t g_nextTextureId = 1;
 uint32_t g_unreadableLists = 0;
@@ -464,6 +469,11 @@ void collect_buffer(J3DDrawBuffer* buffer, bool actor, std::vector<DrawnShape>& 
         {
             auto* mat = dynamic_cast<J3DMatPacket*>(packet);
             if (mat == nullptr) {
+                if (auto* floor = dynamic_cast<daObjFchain_shape_c*>(packet)) {
+                    g_floorChains.push_back(static_cast<daObjFchain_c*>(floor->getUserArea()));
+                } else if (auto* hanging = dynamic_cast<daObjWchain_shape_c*>(packet)) {
+                    g_hangingChains.push_back(static_cast<daObjWchain_c*>(hanging->getUserArea()));
+                }
                 continue;
             }
             for (J3DShapePacket* sp = mat->getShapePacket(); sp != nullptr;
@@ -615,12 +625,39 @@ Geometry make_geometry(const DrawnShape& drawn, const CachedShape& shape, FrameD
 
     J3DPEBlock* pe = material->getPEBlock();
     J3DAlphaComp* alpha = pe != nullptr ? pe->getAlphaComp() : nullptr;
-    if (alpha != nullptr && texture != nullptr && texture->hasAlpha &&
-        (alpha->getComp0() == GX_GREATER || alpha->getComp0() == GX_GEQUAL) &&
-        texture_cuts_holes(tev, texMap, alpha->getRef0()))
-    {
+    const bool tested = alpha != nullptr && texture != nullptr &&
+                        (alpha->getComp0() == GX_GREATER || alpha->getComp0() == GX_GEQUAL);
+    if (tested && texture->hasAlpha && texture_cuts_holes(tev, texMap, alpha->getRef0())) {
         geometry.flags |= GeomAlphaTest;
         geometry.alphaRef = alpha->getRef0();
+    } else if (tested) {
+        // A later texture on the same coordinates can hold the holes instead.
+        const J3DTevOrder* base = nullptr;
+        for (u32 stage = 0; stage < tev->getTevStageNum(); ++stage) {
+            const J3DTevOrder* order = tev->getTevOrder(stage);
+            if (order == nullptr || order->getTexMap() >= 8) {
+                continue;
+            }
+            if (base == nullptr) {
+                base = order;
+                continue;
+            }
+            const u16 texNo = tev->getTexNo(order->getTexMap());
+            if (order->getTexMap() == texMap || order->mTexCoord != base->mTexCoord ||
+                texNo == 0xFFFF || !texture_cuts_holes(tev, order->getTexMap(), alpha->getRef0()))
+            {
+                continue;
+            }
+            const CachedTexture* cut = get_texture(drawn.texture, texNo, frame);
+            if (cut != nullptr && cut->hasAlpha) {
+                const ResTIMG* timg = drawn.texture->getResTIMG(texNo);
+                geometry.flags |= GeomAlphaTest | (timg->wrapS & 3) << GeomAlphaWrapShiftS |
+                                  (timg->wrapT & 3) << GeomAlphaWrapShiftT;
+                geometry.alphaRef = alpha->getRef0();
+                geometry.alphaTexture = cut->id;
+                break;
+            }
+        }
     }
     return geometry;
 }
@@ -777,6 +814,115 @@ void capture_plants(FrameData& frame, SceneStats& stats) {
     }
 }
 
+// ---- chains ------------------------------------------------------------------------------------
+
+// The game draws these link by link from one model, outside the model lists. Uses the positions of
+// the last game tick, so with frame interpolation on they trail the picture slightly.
+void add_links(
+    J3DModelData* data, const std::vector<Matrix34>& links, FrameData& frame, SceneStats& stats) {
+    if (data == nullptr || links.empty()) {
+        return;
+    }
+    const CachedMesh& mesh = get_mesh(data, frame);
+    J3DMaterial* material = data->getMaterialNodePointer(0);
+    const uint16_t index = material->getShape()->getIndex();
+    if (index >= mesh.shapes.size() || mesh.shapes[index].indexCount == 0 ||
+        mesh.drawMatrices.size() != 1)
+    {
+        ++stats.skippedOther;
+        return;
+    }
+    const DrawnShape drawn{
+        nullptr, material->getShape(), material, data->getTexture(), false, true};
+    const auto geometry = static_cast<uint32_t>(frame.geometries.size());
+    frame.geometries.push_back(make_geometry(drawn, mesh.shapes[index], frame));
+    for (const Matrix34& link : links) {
+        frame.instances.push_back(
+            {mesh.id, geometry, 1, static_cast<uint32_t>(frame.matrices.size()), 1, true});
+        frame.matrices.push_back(link);
+        stats.triangles += mesh.shapes[index].indexCount / 3;
+    }
+    ++stats.models;
+}
+
+void capture_chains(FrameData& frame, SceneStats& stats) {
+    std::vector<Matrix34> links;
+    const auto push = [&] {
+        Matrix34 out;
+        std::memcpy(out.m, mDoMtx_stack_c::get(), sizeof(out.m));
+        links.push_back(out);
+    };
+
+    // Same placement as daObjFchain_shape_c::draw.
+    for (daObjFchain_c* chain : g_floorChains) {
+        links.clear();
+        const int count = dComIfGs_isEventBit(0x510) ? 17 : 22;
+        for (int i = 0; i < count; ++i) {
+            mDoMtx_stack_c::transS(chain->getPos()[i]);
+            mDoMtx_stack_c::ZXYrotM(chain->getAngle()[i]);
+            push();
+        }
+        add_links(chain->getModelData(), links, frame, stats);
+    }
+
+    // Same placement as daObjWchain_shape_c::draw.
+    for (daObjWchain_c* chain : g_hangingChains) {
+        links.clear();
+        const cXyz* positions = chain->getChainPos();
+        const csXyz* angles = chain->getChainAngle();
+        for (int i = 0; i < 16; ++i) {
+            mDoMtx_stack_c::transS(positions[i]);
+            mDoMtx_stack_c::ZrotM(chain->getChainAngleZ()[i]);
+            mDoMtx_stack_c::ZXYrotM(angles[i].x, chain->shape_angle.y, angles[i].z);
+            mDoMtx_stack_c::transM(0.0f, 0.0f, -8.75f);
+            push();
+        }
+        // The rest runs straight up to the ceiling.
+        constexpr float kLink = 17.5f;
+        cXyz pos = positions[0];
+        cXyz delta(chain->getRoofPos().x - pos.x, chain->getRealRoofY() - pos.y,
+            chain->getRoofPos().z - pos.z);
+        const float length = delta.abs();
+        if (length > kLink && length < 10000.0f) {
+            csXyz angle(delta.atan2sY_XZ(), angles[0].y, angles[0].z + 0x3000);
+            delta *= kLink / length;
+            for (float left = length; left > kLink; left -= kLink) {
+                mDoMtx_stack_c::transS(pos);
+                mDoMtx_stack_c::ZXYrotM(angle);
+                mDoMtx_stack_c::transM(0.0f, 0.0f, 8.75f);
+                push();
+                pos += delta;
+                angle.z += 0x3000;
+            }
+        }
+        add_links(chain->getChainModelData(), links, frame, stats);
+    }
+}
+
+// ---- models ------------------------------------------------------------------------------------
+
+// How the game lights an object.
+enum class Lighting { Character, RoomAmbient, Room };
+
+Lighting lighting_of(J3DMaterial* material) {
+    J3DColorBlock* block = material != nullptr ? material->getColorBlock() : nullptr;
+    const J3DLightObj* first = block != nullptr ? block->getLight(0) : nullptr;
+    const J3DGXColor* ambient = block != nullptr ? block->getAmbColor(0) : nullptr;
+    if (first == nullptr || ambient == nullptr) {
+        return Lighting::Character;
+    }
+    // The first light is a member of the object's light settings, at their very start.
+    const auto* settings = reinterpret_cast<const dKy_tevstr_c*>(first);
+    if (settings->AmbCol.r != ambient->r || settings->AmbCol.g != ambient->g ||
+        settings->AmbCol.b != ambient->b)
+    {
+        return Lighting::Character;  // a special case, or not the settings after all
+    }
+    return settings->Type >= 0x10 ? Lighting::Room :
+           settings->Type == 8    ? Lighting::RoomAmbient :
+                                    Lighting::Character;
+}
+
 void add_models(std::vector<DrawnShape>& drawn, bool water, FrameData& frame, SceneStats& stats) {
     std::stable_sort(drawn.begin(), drawn.end(), [](const DrawnShape& a, const DrawnShape& b) {
         return a.model != b.model ? a.model < b.model : a.shape->getIndex() < b.shape->getIndex();
@@ -820,7 +966,9 @@ void add_models(std::vector<DrawnShape>& drawn, bool water, FrameData& frame, Sc
 
         Instance instance{};
         instance.mesh = mesh.id;
-        instance.actor = drawn[begin].actor;
+        const Lighting lighting =
+            drawn[begin].actor ? lighting_of(drawn[begin].material) : Lighting::Room;
+        instance.actor = lighting != Lighting::Room;
         instance.water = water;
         instance.firstGeometry = static_cast<uint32_t>(frame.geometries.size());
         uint32_t lastShape = kNoShape;
@@ -845,6 +993,9 @@ void add_models(std::vector<DrawnShape>& drawn, bool water, FrameData& frame, Sc
             drawn[k].geometry = static_cast<int>(frame.geometries.size());
             frame.geometries.push_back(water ? Geometry{shape.firstIndex, shape.indexCount} :
                                                make_geometry(drawn[k], shape, frame));
+            if (lighting == Lighting::RoomAmbient) {
+                frame.geometries.back().flags |= GeomRoomAmbient;
+            }
             stats.triangles += shape.indexCount / 3;
             ++stats.shapes;
         }
@@ -905,12 +1056,16 @@ void reset_scene() {
     g_textures.clear();
     g_drawn.clear();
     g_drawnWater.clear();
+    g_floorChains.clear();
+    g_hangingChains.clear();
     g_plants = {};
 }
 
 void capture_scene(FrameData& frame, SceneStats& stats) {
     ++g_frame;
     g_drawn.clear();
+    g_floorChains.clear();
+    g_hangingChains.clear();
     auto& lists = g_dComIfG_gameInfo.drawlist;
     for (const int room : {dDlst_list_c::DB_OPA_LIST_BG, dDlst_list_c::DB_OPA_LIST_DARK_BG}) {
         collect_buffer(lists.mDrawBuffers[room], false, g_drawn);
@@ -921,6 +1076,7 @@ void capture_scene(FrameData& frame, SceneStats& stats) {
         collect_buffer(lists.mDrawBuffers[actor], true, g_drawn);
     }
     add_models(g_drawn, false, frame, stats);
+    capture_chains(frame, stats);
 
     g_drawnWater.clear();
     for (const int list : kTranslucentLists) {
@@ -956,6 +1112,8 @@ void dump_scene(const float eye[3], void (*print)(const std::string&)) {
             d.geometry, static_cast<int>(d.shape->getIndex()), fmt::ptr(d.model), world.x - eye[0],
             world.y - eye[1], world.z - eye[2], std::max({hi.x - lo.x, hi.y - lo.y, hi.z - lo.z}),
             d.packetHidden);
+        line +=
+            fmt::format(" lighting {}", d.actor ? static_cast<int>(lighting_of(d.material)) : 2);
         if (J3DMaterial* m = d.material) {
             line += fmt::format(" mat {}", static_cast<int>(m->getIndex()));
             if (JUTNameTab* names = d.model->getModelData()->getMaterialName()) {

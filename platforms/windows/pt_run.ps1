@@ -74,7 +74,10 @@ switch ($Action) {
         if (-not $game) { "game is not running"; Show-Log 10; exit 1 }
         # Swapped in whole, or the game may read half of it.
         Set-Content "$dev.new" $Set -Encoding ascii
-        Move-Item "$dev.new" $dev -Force
+        # The game may be reading the file at this very moment.
+        for ($try = 0; $try -lt 20; $try++) {
+            try { Move-Item "$dev.new" $dev -Force -ErrorAction Stop; break } catch { Start-Sleep -Milliseconds 20 }
+        }
         Start-Sleep -Milliseconds ([int]($Wait * 1000))
         Add-Type -AssemblyName System.Drawing
         Add-Type @"

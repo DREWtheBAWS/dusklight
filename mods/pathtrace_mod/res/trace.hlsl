@@ -170,8 +170,9 @@ void main(uint3 id : SV_DispatchThreadID) {
     // The game lights characters with a brighter ambient than the room, so they stay readable in the
     // dark. A short ray through the pixel's surface tells which of the two this is.
     const float reach = 2 + 0.004 * dist;
-    const bool actor = occluded(pos - view * reach, view, 2 * reach, MASK_ACTOR);
-    const float3 ambient = actor ? ActorAmbient : Ambient;
+    uint flags;
+    const bool actor = objectAt(pos - view * reach, view, 2 * reach, flags);
+    const float3 ambient = actor && (flags & GEOM_ROOM_AMBIENT) == 0 ? ActorAmbient : Ambient;
     const float lampScale = actor ? 1 : RoomLight;
 
     float3 direct = 0;

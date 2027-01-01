@@ -38,6 +38,10 @@ enum GeomFlags : uint32_t {
     // Two bits each, a GXTexWrapMode.
     GeomWrapShiftS = 4,
     GeomWrapShiftT = 6,
+    // An object the game gives the ambient of the room, not that of the characters.
+    GeomRoomAmbient = 256,
+    GeomAlphaWrapShiftS = 9,
+    GeomAlphaWrapShiftT = 11,
 };
 
 struct Geometry {
@@ -46,7 +50,8 @@ struct Geometry {
     uint32_t texture;  // texture id, 0 = none
     uint32_t flags;
     uint32_t alphaRef;
-    uint32_t matColor;  // RGBA8
+    uint32_t matColor;      // RGBA8
+    uint32_t alphaTexture;  // cuts the holes when that is not the color texture, 0 = none
 };
 
 struct Matrix34 {

@@ -51,7 +51,7 @@ struct GpuGeom {
     uint32_t flags;
     uint32_t alphaRef;
     uint32_t matColor;
-    uint32_t pad;
+    uint32_t alphaTexture;
 };
 static_assert(sizeof(GpuGeom) == 32);
 
@@ -837,6 +837,7 @@ struct Renderer::Impl {
                 triangles += source.indexCount / 3;
 
                 const auto tex = textures.find(source.texture);
+                const auto alphaTex = textures.find(source.alphaTexture);
                 geoms[instance.firstGeometry + g] = {
                     .buffer = mesh.descriptor,
                     .indexOffset = static_cast<uint32_t>(mesh.indexOffset) + source.firstIndex * 4,
@@ -845,6 +846,7 @@ struct Renderer::Impl {
                     .flags = source.flags,
                     .alphaRef = source.alphaRef,
                     .matColor = source.matColor,
+                    .alphaTexture = alphaTex != textures.end() ? alphaTex->second.descriptor : ~0u,
                 };
 
                 D3D12_RAYTRACING_GEOMETRY_DESC desc{};

@@ -43,6 +43,23 @@ float wrapCoord(float v, uint mode, float texel) {
     return mode == 1 ? v : clamp(v, 0.5 * texel, 1 - 0.5 * texel);
 }
 
+float2 uvOf(Geom g, Corner c) {
+    const ByteAddressBuffer b = Buffers[NonUniformResourceIndex(g.buffer)];
+    return asfloat(b.Load2(c.index.x * 32 + 16)) * c.bary.x +
+           asfloat(b.Load2(c.index.y * 32 + 16)) * c.bary.y +
+           asfloat(b.Load2(c.index.z * 32 + 16)) * c.bary.z;
+}
+
+float4 sampleTexture(uint slot, float2 uv, uint wrapS, uint wrapT, float lod) {
+    const Texture2D<float4> texture = Textures[NonUniformResourceIndex(slot)];
+    float2 size;
+    texture.GetDimensions(size.x, size.y);
+    const float2 texel = min(exp2(lod) / size, 1);
+    uv.x = wrapCoord(uv.x, wrapS & 3, texel.x);
+    uv.y = wrapCoord(uv.y, wrapT & 3, texel.y);
+    return texture.SampleLevel(LinearWrap, uv, lod);
+}
+
 float4 baseColor(Geom g, Corner c, float lod) {
     const ByteAddressBuffer b = Buffers[NonUniformResourceIndex(g.buffer)];
     float4 color = unpackColor(g.matColor);
@@ -52,16 +69,8 @@ float4 baseColor(Geom g, Corner c, float lod) {
                 unpackColor(b.Load(c.index.z * 32 + 24)) * c.bary.z;
     }
     if (g.texture != ~0u) {
-        float2 uv = asfloat(b.Load2(c.index.x * 32 + 16)) * c.bary.x +
-                          asfloat(b.Load2(c.index.y * 32 + 16)) * c.bary.y +
-                          asfloat(b.Load2(c.index.z * 32 + 16)) * c.bary.z;
-        const Texture2D<float4> texture = Textures[NonUniformResourceIndex(g.texture)];
-        float2 size;
-        texture.GetDimensions(size.x, size.y);
-        const float2 texel = min(exp2(lod) / size, 1);
-        uv.x = wrapCoord(uv.x, g.flags >> GEOM_WRAP_SHIFT_S & 3, texel.x);
-        uv.y = wrapCoord(uv.y, g.flags >> GEOM_WRAP_SHIFT_T & 3, texel.y);
-        color *= texture.SampleLevel(LinearWrap, uv, lod);
+        color *= sampleTexture(g.texture, uvOf(g, c), g.flags >> GEOM_WRAP_SHIFT_S,
+            g.flags >> GEOM_WRAP_SHIFT_T, lod);
     }
     return color;
 }
@@ -74,8 +83,16 @@ bool accepts(uint geom, uint primitive, float2 bary, bool frontFace, bool asRast
     if (asRaster && (g.flags & culled) != 0) {
         return false;
     }
-    return (g.flags & GEOM_ALPHA_TEST) == 0 ||
-           baseColor(g, cornerOf(g, primitive, bary), 0).a * 255.0 >= max(g.alphaRef, 1);
+    if ((g.flags & GEOM_ALPHA_TEST) == 0) {
+        return true;
+    }
+    const Corner c = cornerOf(g, primitive, bary);
+    const float alpha = g.alphaTexture != ~0u
+                            ? sampleTexture(g.alphaTexture, uvOf(g, c),
+                                  g.flags >> GEOM_ALPHA_WRAP_SHIFT_S,
+                                  g.flags >> GEOM_ALPHA_WRAP_SHIFT_T, 0).a
+                            : baseColor(g, c, 0).a;
+    return alpha * 255.0 >= max(g.alphaRef, 1);
 }
 
 template<uint Flags>
@@ -104,6 +121,20 @@ bool occluded(float3 origin, float3 dir, float maxT, uint mask = MASK_ALL) {
     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
     q.TraceRayInline(Scene, 0, mask, ray);
     return proceed(q, false);
+}
+
+// Whether an object lies on the ray, and the flags of the surface found.
+bool objectAt(float3 origin, float3 dir, float maxT, out uint flags) {
+    RayDesc ray;
+    ray.Origin = origin;
+    ray.Direction = dir;
+    ray.TMin = 0.05;
+    ray.TMax = maxT;
+    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
+    q.TraceRayInline(Scene, 0, MASK_ACTOR, ray);
+    const bool hit = proceed(q, false);
+    flags = hit ? Geoms[q.CommittedInstanceID() + q.CommittedGeometryIndex()].flags : 0;
+    return hit;
 }
 
 bool closestHit(float3 origin, float3 dir, float maxT, bool asRaster, uint mask, out Surface s,
