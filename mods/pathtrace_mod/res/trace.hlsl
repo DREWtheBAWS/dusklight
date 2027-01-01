@@ -39,7 +39,7 @@ float3 coneDirection(float3 d, float angle, float2 u) {
 }
 
 // Direct light arriving at a point, as irradiance / pi.
-float3 directLight(float3 pos, float3 n, float3 geoN) {
+float3 directLight(float3 pos, float3 n, float3 geoN, float lampScale) {
     const float3 origin = offsetOrigin(pos, geoN);
     float3 sum = 0;
     if (any(SunColor > 0)) {
@@ -78,8 +78,11 @@ float3 directLight(float3 pos, float3 n, float3 geoN) {
             // Stop short of the source: lamps sit inside their own model. A random range fades
             // the shadows of fill lights out instead of cutting them off.
             const float range = chosenRange * (0.3 + 0.7 * rnd());
-            if (!occluded(origin, d, clamp(chosenDist - 40, 0.1, range))) {
-                sum += chosen * (total / chosenWeight);
+            // Side faces often carry the normals of the front, to be lit along with it. Fill lights
+            // go by those: the true shape would shadow itself to black.
+            const bool lent = chosenRange < 1e5 && dot(geoN, d) <= 0;
+            if (lent || !occluded(origin, d, clamp(chosenDist - 40, 0.1, range))) {
+                sum += chosen * (lampScale * total / chosenWeight);
             }
         }
     }
@@ -167,13 +170,14 @@ void main(uint3 id : SV_DispatchThreadID) {
     // The game lights characters with a brighter ambient than the room, so they stay readable in the
     // dark. A short ray through the pixel's surface tells which of the two this is.
     const float reach = 2 + 0.004 * dist;
-    const float3 ambient =
-        occluded(pos - view * reach, view, 2 * reach, MASK_ACTOR) ? ActorAmbient : Ambient;
+    const bool actor = occluded(pos - view * reach, view, 2 * reach, MASK_ACTOR);
+    const float3 ambient = actor ? ActorAmbient : Ambient;
+    const float lampScale = actor ? 1 : RoomLight;
 
     float3 direct = 0;
     float3 indirect = 0;
     for (uint sampleIndex = 0; sampleIndex < Samples; ++sampleIndex) {
-        direct += directLight(pos, n, geoN);
+        direct += directLight(pos, n, geoN, lampScale);
 
         float3 throughput = 1;
         float3 sum = 0;
@@ -197,7 +201,7 @@ void main(uint3 id : SV_DispatchThreadID) {
                 break;
             }
             throughput *= s.albedo;
-            sum += throughput * directLight(s.pos, s.normal, s.geoNormal);
+            sum += throughput * directLight(s.pos, s.normal, s.geoNormal, RoomLight);
             if (bounce + 1 == Bounces) {
                 // Whatever light deeper bounces would have carried.
                 sum += throughput * Ambient;

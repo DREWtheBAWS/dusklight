@@ -167,9 +167,8 @@ float3 lightIrradiance(Light l, float3 pos, float3 n, out float3 dir, out float 
     dist = sqrt(d2);
     dir = d / max(dist, 1e-3);
     const float r = dist / l.halfDistance;
-    float e = saturate(dot(n, dir)) / (1 + r * r);
-    if (l.cosCutoff > -1) {
-        e *= saturate((dot(-dir, l.dir) - l.cosCutoff) / (1 - l.cosCutoff));
-    }
-    return l.color * e;
+    const float c = max(dot(-dir, l.dir), 0);
+    const float fade = saturate(l.cone.x + (l.cone.y + l.cone.z * c) * c) / (1 + r * r);
+    // The game fades display brightness, which takes the same power as its colors to become light.
+    return l.color * (saturate(dot(n, dir)) * pow(fade, 2.2));
 }

@@ -29,7 +29,7 @@ cbuffer Frame : register(b0) {
     uint AutoExposure;
     float SunRange;
     float3 ActorAmbient;
-    uint FramePad;
+    float RoomLight;  // how strongly lamps act on the room, next to characters
     float3 SunShadeDir;
     uint FramePad2;
     float3 SkyShown;  // as on screen, not as light
@@ -58,11 +58,13 @@ struct Geom {
 
 struct Light {
     float3 pos;
-    float halfDistance;  // where the light has dropped to half
+    float halfDistance;  // where the light looks half as bright
     float3 color;
     float shadowRange;  // occluders farther than this are ignored
     float3 dir;
-    float cosCutoff;  // below -1: not a spot light
+    float pad;
+    float3 cone;  // brightness by cosine off the axis: x + y * cos + z * cos^2
+    float pad2;
 };
 
 #define GEOM_ALPHA_TEST 1

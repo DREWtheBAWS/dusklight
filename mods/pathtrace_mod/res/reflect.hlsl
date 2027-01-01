@@ -74,7 +74,7 @@ float3 lightAt(Surface s) {
     for (uint i = 0; i < LightCount; ++i) {
         float3 d;
         float dist;
-        sum += lightIrradiance(Lights[i], s.pos, s.normal, d, dist);
+        sum += RoomLight * lightIrradiance(Lights[i], s.pos, s.normal, d, dist);
     }
     // On screen the finished lighting is already there.
     const float3 at = screenAt(s.pos);

@@ -500,6 +500,69 @@ bool is_water(const DrawnShape& drawn) {
     return name != nullptr && std::string_view{name}.substr(0, 7).ends_with("MA02");
 }
 
+// Works out the material's alpha where the given texture is fully transparent and everything else
+// is opaque. Textures can have alpha that only steers an effect and never cuts holes.
+bool texture_cuts_holes(J3DTevBlock* tev, uint32_t texMap, uint8_t alphaRef) {
+    const auto konst = [&](uint32_t stage) {
+        const u8 sel = tev->getTevKAlphaSel(stage);
+        if (sel < 8) {
+            return static_cast<float>(8 - sel) / 8.0f;
+        }
+        const J3DGXColor* k = sel >= 0x10 && sel < 0x20 ? tev->getTevKColor(sel & 3) : nullptr;
+        if (k == nullptr) {
+            return 1.0f;
+        }
+        const u8 channels[4] = {k->r, k->g, k->b, k->a};
+        return static_cast<float>(channels[(sel - 0x10) >> 2]) / 255.0f;
+    };
+
+    float regs[4] = {0.0f, 1.0f, 1.0f, 1.0f};  // previous stage, then the three registers
+    for (uint32_t i = 0; i < 3; ++i) {
+        if (const J3DGXColorS10* color = tev->getTevColor(i)) {
+            regs[i + 1] = static_cast<float>(color->a) / 255.0f;
+        }
+    }
+    for (uint32_t i = 0; i < tev->getTevStageNum(); ++i) {
+        const J3DTevStage* stage = tev->getTevStage(i);
+        const J3DTevOrder* order = tev->getTevOrder(i);
+        if (stage == nullptr || order == nullptr) {
+            return true;
+        }
+        const uint32_t ab = stage->mTevAlphaAB;
+        const uint32_t swap = stage->mTevSwapModeInfo;
+        const uint32_t op = stage->mTevAlphaOp;
+        const uint32_t bias = op & 3;
+        if (bias == 3) {
+            return true;  // a comparison
+        }
+        const auto input = [&](uint32_t arg) {
+            switch (arg) {
+            case GX_CA_TEXA:
+                return order->getTexMap() == texMap ? 0.0f : 1.0f;
+            case GX_CA_RASA:
+                return 1.0f;
+            case GX_CA_KONST:
+                return konst(i);
+            case GX_CA_ZERO:
+                return 0.0f;
+            default:
+                return regs[arg];
+            }
+        };
+        const float a = input(ab >> 5);
+        const float b = input(ab >> 2 & 7);
+        const float c = input((ab & 3) << 1 | swap >> 7);
+        const float d = input(swap >> 4 & 7);
+        const float mixed = a + (b - a) * c;
+        constexpr float kScales[4] = {1.0f, 2.0f, 4.0f, 0.5f};
+        float out = (op & 4) != 0 ? d - mixed : d + mixed;
+        out += bias == 1 ? 0.5f : bias == 2 ? -0.5f : 0.0f;
+        out *= kScales[op >> 4 & 3];
+        regs[op >> 6 & 3] = (op & 8) != 0 ? std::clamp(out, 0.0f, 1.0f) : out;
+    }
+    return regs[0] * 255.0f <= static_cast<float>(alphaRef);
+}
+
 Geometry make_geometry(const DrawnShape& drawn, const CachedShape& shape, FrameData& frame) {
     Geometry geometry{};
     geometry.firstIndex = shape.firstIndex;
@@ -526,7 +589,9 @@ Geometry make_geometry(const DrawnShape& drawn, const CachedShape& shape, FrameD
 
     // The first stage that samples a texture is the base color in nearly every material.
     const CachedTexture* texture = nullptr;
-    if (J3DTevBlock* tev = material->getTevBlock()) {
+    J3DTevBlock* tev = material->getTevBlock();
+    uint32_t texMap = 0;
+    if (tev != nullptr) {
         for (u32 stage = 0; stage < tev->getTevStageNum() && texture == nullptr; ++stage) {
             const J3DTevOrder* order = tev->getTevOrder(stage);
             if (order == nullptr || order->getTexMap() >= 8) {
@@ -536,6 +601,7 @@ Geometry make_geometry(const DrawnShape& drawn, const CachedShape& shape, FrameD
             if (texNo != 0xFFFF) {
                 texture = get_texture(drawn.texture, texNo, frame);
                 if (texture != nullptr) {
+                    texMap = order->getTexMap();
                     const ResTIMG* timg = drawn.texture->getResTIMG(texNo);
                     geometry.flags |= (timg->wrapS & 3) << GeomWrapShiftS | (timg->wrapT & 3)
                                                                                 << GeomWrapShiftT;
@@ -550,7 +616,8 @@ Geometry make_geometry(const DrawnShape& drawn, const CachedShape& shape, FrameD
     J3DPEBlock* pe = material->getPEBlock();
     J3DAlphaComp* alpha = pe != nullptr ? pe->getAlphaComp() : nullptr;
     if (alpha != nullptr && texture != nullptr && texture->hasAlpha &&
-        (alpha->getComp0() == GX_GREATER || alpha->getComp0() == GX_GEQUAL))
+        (alpha->getComp0() == GX_GREATER || alpha->getComp0() == GX_GEQUAL) &&
+        texture_cuts_holes(tev, texMap, alpha->getRef0()))
     {
         geometry.flags |= GeomAlphaTest;
         geometry.alphaRef = alpha->getRef0();
@@ -895,7 +962,8 @@ void dump_scene(const float eye[3], void (*print)(const std::string&)) {
                 line += fmt::format(" '{}'", names->getName(static_cast<int>(m->getIndex())));
             }
             if (J3DColorChan* c = m->getColorChan(0))
-                line += fmt::format(" colorSrc {}", c->getMatSrc());
+                line += fmt::format(" colorSrc {} enable {} lights {:x} ambSrc {}", c->getMatSrc(),
+                    c->getEnable(), c->getLightMask(), c->getAmbSrc());
             if (J3DColorChan* c = m->getColorChan(1))
                 line += fmt::format(" alphaSrc {}", c->getMatSrc());
             if (J3DGXColor* c = m->getMatColor(0))

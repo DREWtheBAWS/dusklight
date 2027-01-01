@@ -39,6 +39,9 @@
 #include <mutex>
 #include <webgpu/webgpu.h>
 
+// Missing from d_kankyo.h.
+void dKy_GXInitLightSpot(J3DLightInfo* light_p, f32 cutoff, u8 spot_type);
+
 DEFINE_MOD();
 IMPORT_SERVICE(LogService, svc_log);
 IMPORT_SERVICE(ConfigService, svc_config);
@@ -195,7 +198,6 @@ float wrap_daytime(float daytime) {
     return wrapped < 0.0f ? wrapped + 360.0f : wrapped;
 }
 
-// Same path as dScnKy_env_light_c::setSunpos, as a direction towards the light.
 // The game never aims shadows lower than this (see dDlst_shadowReal_c): near the horizon every hill
 // would shadow the whole world.
 constexpr float kShadowHeight = 0.8f;
@@ -211,6 +213,7 @@ void raise(const cXyz& d, float height, float out[3]) {
     out[2] = d.z * scale;
 }
 
+// Same path as dScnKy_env_light_c::setSunpos, as a direction towards the light.
 void sun_direction(float daytime, float shade[3], float shadow[3]) {
     daytime = wrap_daytime(daytime);
     float angle;
@@ -261,10 +264,10 @@ Color soften_sun(Color c) {
     return {c.r * scale, c.g * scale, c.b * scale};
 }
 
-constexpr float kNoSpot = -2.0f;
 // See add_placed_light.
 constexpr float kIndoorFillShadow = 350.0f;
 constexpr float kOutdoorFillShadow = 5000.0f;
+constexpr float kCameraLightShadow = 150.0f;
 
 void add_light(pt::FrameData& frame, const cXyz& pos, const Color& color, float halfDistance,
     float shadowRange) {
@@ -278,7 +281,7 @@ void add_light(pt::FrameData& frame, const cXyz& pos, const Color& color, float 
     light.halfDistance = halfDistance;
     store(light.color, color);
     light.shadowRange = shadowRange;
-    light.cosCutoff = kNoSpot;
+    light.cone[0] = 1.0f;
     frame.lights.push_back(light);
 }
 
@@ -306,9 +309,7 @@ void add_placed_light(pt::FrameData& frame, const T& light, const cXyz& pos, flo
         halfDistance,
         dKy_Outdoor_check() && pos.y > frame.constants.eye[1] ? kOutdoorFillShadow :
                                                                 kIndoorFillShadow);
-    if (frame.lights.size() > before && light.mAngleAttenuation != GX_SP_OFF &&
-        light.mCutoffAngle < 89.0f)
-    {
+    if (frame.lights.size() > before) {
         // Same convention as dKy_lightdir_set.
         const float x = light.mAngleX * 3.14159265f / 180.0f;
         const float y = light.mAngleY * 3.14159265f / 180.0f;
@@ -316,7 +317,11 @@ void add_placed_light(pt::FrameData& frame, const T& light, const cXyz& pos, flo
         spot.dir[0] = std::cos(x) * std::cos(y);
         spot.dir[1] = std::sin(x);
         spot.dir[2] = std::cos(x) * std::sin(y);
-        spot.cosCutoff = std::cos(light.mCutoffAngle * 3.14159265f / 180.0f);
+        J3DLightInfo info{};
+        dKy_GXInitLightSpot(&info, light.mCutoffAngle, light.mAngleAttenuation);
+        spot.cone[0] = info.mCosAtten.x;
+        spot.cone[1] = info.mCosAtten.y;
+        spot.cone[2] = info.mCosAtten.z;
     }
 }
 
@@ -380,6 +385,7 @@ void fill_lighting(pt::FrameData& frame) {
     const Color actorAmbient = game_light(actorAmb.r, actorAmb.g, actorAmb.b, skyScale);
     store(c.ambient, ambient);
     store(c.actorAmbient, actorAmbient);
+    c.roomLight = std::pow(std::max(env->bg_light_influence, 0.0f), 2.2f);
     c.sunAngle = 0.012f;
     c.sunRange = 3e6f;
     c.sunDir[1] = 1.0f;
@@ -409,9 +415,13 @@ void fill_lighting(pt::FrameData& frame) {
     for (int i = 0; i < 6; ++i) {
         const BOSS_LIGHT& light = env->field_0x0c18[i];
         if (light.field_0x26 == 1) {
-            // These alpha values mark the camera's own light, a faint fill in the original.
-            const bool follows = light.mColor.a == 253 || light.mColor.a == 254;
-            add_placed_light(frame, light, light.mPos, follows ? sunScale * 0.12f : sunScale);
+            const size_t before = frame.lights.size();
+            add_placed_light(frame, light, light.mPos, sunScale);
+            // These alpha values mark the light that hangs above the camera in twilight. Roofs
+            // would always block it.
+            if (frame.lights.size() > before && (light.mColor.a == 253 || light.mColor.a == 254)) {
+                frame.lights.back().shadowRange = kCameraLightShadow;
+            }
         }
     }
 
@@ -603,9 +613,10 @@ void log_stats() {
         for (const pt::Light& light : g_building->lights) {
             svc_log->info(mod_ctx,
                 fmt::format("  light {:.0f},{:.0f},{:.0f} color {:.2f},{:.2f},{:.2f} half {:.0f} "
-                            "shadow {:.0f} spot {:.2f}",
+                            "shadow {:.0f} cone {:.2f},{:.2f},{:.2f}",
                     light.pos[0], light.pos[1], light.pos[2], light.color[0], light.color[1],
-                    light.color[2], light.halfDistance, light.shadowRange, light.cosCutoff)
+                    light.color[2], light.halfDistance, light.shadowRange, light.cone[0],
+                    light.cone[1], light.cone[2])
                     .c_str());
         }
     }

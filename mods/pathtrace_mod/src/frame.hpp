@@ -65,11 +65,13 @@ struct Instance {
 
 struct Light {
     float pos[3];
-    float halfDistance;  // where the light has dropped to half
+    float halfDistance;  // where the light looks half as bright
     float color[3];
     float shadowRange;  // occluders farther than this are ignored
     float dir[3];
-    float cosCutoff;  // below -1: not a spot light
+    float pad;
+    float cone[3];  // brightness by cosine off the axis: x + y * cos + z * cos^2
+    float pad2;
 };
 
 // Mirrors cbuffer Frame in res/common.hlsl.
@@ -102,7 +104,7 @@ struct FrameConstants {
     uint32_t autoExposure;
     float sunRange;  // occluders farther than this don't block the sun
     float actorAmbient[3];
-    uint32_t pad;
+    float roomLight;       // how strongly lamps act on the room, next to characters
     float sunShadeDir[3];  // decides how much a surface catches
     uint32_t pad2;
     float skyShown[3];  // as on screen, not as light

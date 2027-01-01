@@ -20,6 +20,10 @@ elsewhere.
 Two things follow the game rather than physics. The sun lights surfaces from its true height but casts shadows from at
 least 53 degrees up, or valleys would be dark all morning and evening. Characters get a brighter ambient than the room.
 
+Lamps use the game's own numbers: the cone curves of `dKy_GXInitLightSpot`, the room's light strength, and a falloff
+raised to 2.2, because the game fades display brightness and not light. Most lamps are invisible fill lights. They
+cast short shadows only, and they trust the artists' normals where those disagree with the shape.
+
 Time per frame on the RTX 3080, vsync off, standing still, Ordon unless noted:
 
 | Traced size | Original | Path traced |
@@ -37,7 +41,9 @@ Known gaps:
   surface are the game's. The fishing pond also has painted tree reflections, which show when looking down.
 - Link's shadow in the twilight castle (`F_SP116`) is softer than in the original: several strong lamps fill it in.
 - Bounced light uses only the first texture of a material.
-- Checked with captures but not played: one boss intro (`D_MN05A`), two cutscenes, wolf form in three places. No boss fight.
+- The chain on the wolf's leg is missing from the ray tracing scene, so it casts no shadow.
+- Orange torchlight is stronger in color than in the original, and the pots in Dangoro's room look orange instead of green.
+- Checked with captures but not played: eleven boss rooms, wolf form in three places, two cutscenes.
 
 `F_SP121` point 0 room 0 layer 0, once thought to be black, is a twilight area that is almost as dark without the mod.
 
