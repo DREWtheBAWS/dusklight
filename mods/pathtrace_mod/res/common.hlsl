@@ -189,9 +189,23 @@ float luma(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
 float3 toLinear(float3 c) { return pow(max(c, 0), 2.2); }
 float3 toGamma(float3 c) { return pow(max(c, 0), 1.0 / 2.2); }
 
-float3 tonemap(float3 c) {
-    // Narkowicz ACES fit.
+// Narkowicz ACES fit.
+float3 acesCurve(float3 c) {
     return saturate(c * (2.51 * c + 0.03) / (c * (2.43 * c + 0.59) + 0.14));
+}
+
+// With a curve per channel, torch light loses its blue and turns from orange to yellow. So most of the result
+// has the curve on the brightness only and keeps the color, pulled towards white where that is out of range.
+float3 tonemap(float3 c) {
+    static const float kKeepColor = 0.7;
+    const float level = max(luma(c), 1e-5);
+    const float shown = acesCurve(level).x;
+    float3 kept = c * (shown / level);
+    const float peak = max(kept.r, max(kept.g, kept.b));
+    if (peak > 1) {
+        kept = lerp(shown, kept, (1 - shown) / (peak - shown));
+    }
+    return lerp(acesCurve(c), kept, kKeepColor);
 }
 
 float3 worldAt(float2 uv, float depth) {

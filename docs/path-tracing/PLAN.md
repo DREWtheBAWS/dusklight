@@ -77,6 +77,14 @@ nearest four of eight points on it, and that becomes the ambient light of its dr
 its material, so one more blending step is added that multiplies the finished color. Its color already follows the time
 of day, so it only takes the shadows from the traced light. Painted shadows and the glow of windows stay as they are.
 
+Moss, snow, sand, dirt and leaves are blended over the ground in the same list as glass. One light level for a whole floor is wrong
+there: next to a torch all the moss in Diababa's room turned bright yellow. So `draw_ground_layers` draws them at the end of the opaque
+passes, where they get light per pixel, and the game's own draw of them is skipped. Rays see them as painted layers. `is_ground_layer`
+goes by the material names, among them the game's codes `MA00`, `MA01`, `MA04`, `MA12` and `MA16`. It costs nothing measurable.
+
+The tone curve (`tonemap`) works mostly on brightness and keeps the color. With a curve per channel, torch light lost its blue and
+turned yellow.
+
 Below water (`water.hlsli`), direct light ripples and fades a little with depth. This happens in the last pass, because the
 denoiser would smear the moving pattern. Refraction is the game's own: it bends the finished, traced picture behind the water.
 
@@ -149,7 +157,8 @@ smallest size and 0.8 ms at the largest (Lake Hylia). The mod logs the time of e
 These times are with the mod's own denoiser. Nothing is missing from the milestones below except NRD, which DLSS makes unnecessary here.
 
 Known gaps:
-- Telma's bar (`R_SP116` room 5) has small black squares in the air. They are there without the mod too.
+- Small black squares in the air, like in Telma's bar (`R_SP116` room 5), are not a fault: they are the game's own specks of twilight, also
+  in twilight Kakariko and the castle, with and without the mod.
 - The water's own color keeps the game's lighting, which follows the time of day and the room. Large sheets of glass or foam have
   one light level each, so a shadow across part of them doesn't show. The fishing pond also has painted tree reflections, which show when looking down.
 - Link's shadow in the twilight castle (`F_SP116`) is a little softer than in the original, because bounced light reaches it.
@@ -157,14 +166,14 @@ Known gaps:
   about a quarter darker.
 - The wolf's cell in the castle sewers (`R_SP107`) is about a third brighter than the original, and the shaded path to Ordon Spring
   (`F_SP104`) is about half as bright at sunset.
-- Torches light the floor around them far more than in the original (Arbiter's Grounds, `D_MN10` room 2). The game lights rooms
+- Torches light the floor around them far more than in the original (Arbiter's Grounds, `D_MN10` room 2), in the same hue. The game lights rooms
   with one marked torch at most, see `dKy_light_influence_id`. Limiting them by the triangle corners, like other lamps, changes nothing.
 - The wall of the passage into the Aeralfos arena (`D_MN07B`) is white, where the original tints it blue-green.
 - Weather is not traced. Neither are the packets of `dBgp_c`, which only debug builds fill, nor `dMirror_packet_c`, which
   redraws models that are traced already.
 - Nobody has played it. Checked with captures, original against traced against debug view 6: rooms of all dungeons, the towns,
   houses, fields and caves, the boss and mini-boss rooms (mostly their opening scenes; of the fights, Darkhammer and the start of Fyrus), wolf form with and without
-  senses, and a few cutscenes.
+  senses, and a few cutscenes. With DLSS: the openings of all the dungeon bosses, Zant, both Ganondorf arenas, the wolf, twilight and some towns.
 
 `F_SP121` point 0 room 0 layer 0, once thought to be black, is a twilight area that is almost as dark without the mod.
 

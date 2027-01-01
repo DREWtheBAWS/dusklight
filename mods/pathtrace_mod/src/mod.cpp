@@ -802,6 +802,7 @@ void log_pace() {
 void on_scene_begin(ModContext*, const GfxStageContext* stage, void*) {
     g_building.reset();
     g_drawReflection = false;
+    pt::forget_ground_layers();
     if (pt::dev::enabled()) {
         log_pace();
     }
@@ -881,6 +882,7 @@ void on_scene_begin(ModContext*, const GfxStageContext* stage, void*) {
 
 void on_scene_after_opaque(ModContext*, const GfxStageContext*, void*) {
     if (g_unlit) {
+        pt::draw_ground_layers();
         svc_gfx->set_unlit(mod_ctx, false);
         g_unlit = false;
     }
@@ -953,8 +955,12 @@ void on_particle_draw_post(ModContext*, void*, void*, void*) {
 }
 
 HookAction on_material_draw_pre(ModContext*, void* args, void*, void*) {
+    auto* packet = mods::arg<J3DMatPacket*>(args, 0);
+    if (pt::is_layer_drawn(packet)) {
+        return HOOK_SKIP_ORIGINAL;
+    }
     if (!g_unlit && active()) {
-        pt::begin_translucent(mods::arg<J3DMatPacket*>(args, 0));
+        pt::begin_translucent(packet);
     }
     return HOOK_CONTINUE;
 }

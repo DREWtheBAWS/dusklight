@@ -7,6 +7,7 @@
 #include <functional>
 #include <string>
 
+class J3DMatPacket;
 class J3DMaterial;
 class J3DModel;
 class J3DPacket;
@@ -57,6 +58,13 @@ struct TranslucentShape {
 // them.
 void for_each_translucent(
     FrameData& frame, const std::function<void(const TranslucentShape&)>& visit);
+
+// Draws the see-through layers that lie on the ground, like moss and snow. Called at the end of the
+// opaque passes, so they get traced light like what is below them.
+void draw_ground_layers();
+// Whether that has drawn a packet in this frame, so the game must not do it again.
+bool is_layer_drawn(const J3DMatPacket* packet);
+void forget_ground_layers();
 
 // One line per shape of the last capture with the state that decides how it is drawn.
 void dump_scene(const float eye[3], void (*print)(const std::string&));

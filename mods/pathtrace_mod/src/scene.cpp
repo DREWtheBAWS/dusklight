@@ -40,6 +40,7 @@
 #include <span>
 #include <typeinfo>
 #include <unordered_map>
+#include <unordered_set>
 
 extern const InterpService* svc_interp;
 
@@ -672,6 +673,41 @@ bool uses_light(J3DTevBlock* tev) {
         }
     }
     return false;
+}
+
+constexpr int kGroundLayerLists[] = {
+    dDlst_list_c::DB_XLU_LIST_BG, dDlst_list_c::DB_XLU_LIST_DARK_BG};
+std::unordered_set<const J3DMatPacket*> g_layersDrawn;  // in this frame
+
+// Moss, snow, sand, dirt and leaves that the game blends over the ground and walls of a room, in the
+// same list as glass and water. They need the light of every pixel below them, so they are drawn
+// before the tracing. The names tell them from glass: MA and a number is the game's own code for how a
+// surface behaves.
+bool is_ground_layer(const DrawnShape& drawn) {
+    if (!is_decal(drawn.material)) {
+        return false;
+    }
+    const J3DBlend* blend = drawn.material->getPEBlock()->getBlend();
+    const J3DColorChan* chan = drawn.material->getColorChan(0);
+    if (blend->getSrcFactor() != GX_BL_SRCALPHA || blend->getDstFactor() != GX_BL_INVSRCALPHA ||
+        chan == nullptr || chan->getEnable() == 0 || !uses_light(drawn.material->getTevBlock()))
+    {
+        return false;
+    }
+    std::string name = material_name(drawn);
+    for (char& c : name) {
+        c = c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c;
+    }
+    const auto has = [&](const auto&... words) {
+        return ((name.find(words) != std::string::npos) || ...);
+    };
+    // Painted shadows and light, ice and glass.
+    if (has("kage", "shadow", "hikari", "beam", "ice", "glass", "garasu", "window")) {
+        return false;
+    }
+    // Yuka is floor, yogore and yogoshi are dirt, koke is moss.
+    return has("ma00", "ma01", "ma04", "ma12", "ma16", "sand", "moss", "koke", "snow", "leaf",
+        "yuka", "yogore", "yogoshi");
 }
 
 // The color a material comes out with when every texture is replaced by its average and the light
@@ -1981,6 +2017,43 @@ void reset_scene() {
     g_plants = {};
 }
 
+void draw_ground_layers() {
+    const auto draw = [](J3DPacket* first) {
+        for (J3DPacket* packet = first; packet != nullptr; packet = packet->getNextPacket()) {
+            auto* mat = dynamic_cast<J3DMatPacket*>(packet);
+            J3DShapePacket* sp = mat != nullptr ? mat->getShapePacket() : nullptr;
+            if (sp == nullptr || sp->getModel() == nullptr || sp->getShape() == nullptr ||
+                !is_ground_layer({sp->getModel(), sp->getShape(), mat->getMaterial()}))
+            {
+                continue;
+            }
+            mat->draw();
+            g_layersDrawn.insert(mat);
+        }
+    };
+    // Same order and state as dDlst_list_c::drawXluDrawList.
+    for (const int list : kGroundLayerLists) {
+        const J3DDrawBuffer* buffer = g_dComIfG_gameInfo.drawlist.mDrawBuffers[list];
+        if (buffer == nullptr || buffer->mpBuffer == nullptr) {
+            continue;
+        }
+        J3DShape::resetVcdVatCache();
+        j3dSys.setDrawModeXlu();
+        const u32 size = buffer->mEntryTableSize;
+        for (u32 i = 0; i < size; ++i) {
+            draw(buffer->mpBuffer[buffer->mDrawMode == J3DDrawBufDrawMode_Tail ? size - 1 - i : i]);
+        }
+    }
+}
+
+bool is_layer_drawn(const J3DMatPacket* packet) {
+    return g_layersDrawn.contains(packet);
+}
+
+void forget_ground_layers() {
+    g_layersDrawn.clear();
+}
+
 void capture_scene(FrameData& frame, SceneStats& stats) {
     ++g_frame;
     g_drawn.clear();
@@ -1996,6 +2069,13 @@ void capture_scene(FrameData& frame, SceneStats& stats) {
     }
     add_models(g_drawn, Layer::Solid, frame, stats);
     add_models(g_drawn, Layer::Paint, frame, stats);
+
+    std::vector<DrawnShape> layers;
+    for (const int list : kGroundLayerLists) {
+        collect_buffer(lists.mDrawBuffers[list], false, layers);
+    }
+    std::erase_if(layers, [](const DrawnShape& d) { return !is_ground_layer(d); });
+    add_models(layers, Layer::Paint, frame, stats);
 
     g_drawnWater.clear();
     for (const int list : kTranslucentLists) {
@@ -2027,7 +2107,7 @@ void for_each_translucent(
         J3DModelData* data = d.model->getModelData();
         if (d.packetHidden || d.material == nullptr || d.material->getTevBlock() == nullptr ||
             data == nullptr || d.model->getMtxBuffer() == nullptr || d.model->isCpuSkinningOn() ||
-            is_water(d))
+            is_water(d) || (!d.actor && is_ground_layer(d)))
         {
             continue;
         }
