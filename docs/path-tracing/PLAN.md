@@ -71,6 +71,15 @@ traced light replaces that.
 Below water (`water.hlsli`), direct light ripples and fades a little with depth. This happens in the last pass, because the
 denoiser would smear the moving pattern. Refraction is the game's own: it bends the finished, traced picture behind the water.
 
+The Realism setting (`apply_realism`) goes from 0, the look of the game and the default, to 100, where light behaves as it would:
+shadows as long as the sun is low, less light from nowhere, stronger flames, weaker lamps without a source, and no extra light on
+characters. Some ambient always stays, or rooms without lamps would be black.
+
+ReSTIR was measured and not built. At one sample per pixel, the finished picture is about 1 to 3.5 of 255 brightness levels (RMS)
+away from one with 16 samples, in places where nothing moves, and barely worse with no history at all. Four samples, which halve the
+raw noise much like ReSTIR would, change that by half a level or less. Lamps are already picked by what they contribute to a pixel. To
+measure again, the dev file takes `history 0`, `samples` and `quality 4`.
+
 Light shafts (`shafts.hlsl`) show sun and moonlight in the air outdoors, except in twilight areas, whose key light is not
 a real sun. They add about 0.6 ms at that size. Low, Medium and High above were measured without them. Lamps make none.
 
@@ -100,8 +109,8 @@ At the largest size the denoiser takes 6.0 ms (it was 16.5) and tracing 3.7 ms, 
 so fewer or smaller reads are what make it faster. Water reflections add 0.15 ms at the
 smallest size and 0.8 ms at the largest (Lake Hylia). The mod logs the time of every pass.
 
-Still missing from the milestones below: a material's further texture layers in bounced light, which are averaged (M4), ReSTIR
-(M5), NRD or DLSS (M6), glass and foam lit by traced light (M7) and the slider of M8.
+Still missing from the milestones below: a material's further texture layers in bounced light, which are averaged (M4), NRD or DLSS
+(M6), and glass and foam lit by traced light (M7).
 
 Known gaps:
 - Glass, foam, waterfalls and the water's own color keep the game's lighting. It follows the time of day and the room, so they fit in, but

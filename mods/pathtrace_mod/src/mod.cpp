@@ -86,6 +86,7 @@ struct Options {
     Option denoise{"denoise"};
     Option sun{"sun"};
     Option sky{"sky"};
+    Option realism{"realism"};
     Option exposure{"exposure"};
     Option autoExposure{"autoExposure"};
     Option reflections{"reflections"};
@@ -419,6 +420,41 @@ void add_twilight_key(pt::FrameData& frame, const Color& ambient, const Color& a
     for (pt::Light& light : frame.lights) {
         light.sunShadow = 1.0f;
         light.shadowRange = kCameraLightShadow;
+    }
+}
+
+// Takes back what makes the traced light follow the game rather than physics, by the Realism
+// setting.
+void apply_realism(pt::FrameData& frame) {
+    pt::FrameConstants& c = frame.constants;
+    const float amount = static_cast<float>(get_int(g_options.realism, 0, 0, 100)) / 100.0f;
+    c.realism = amount;
+    if (amount <= 0.0f) {
+        return;
+    }
+    const auto mix = [&](float from, float to) { return from + (to - from) * amount; };
+    // Shadows as long as the sun is low.
+    float length = 0.0f;
+    for (int i = 0; i < 3; ++i) {
+        c.sunDir[i] = mix(c.sunDir[i], c.sunShadeDir[i]);
+        length += c.sunDir[i] * c.sunDir[i];
+    }
+    for (float& v : c.sunDir) {
+        v /= std::sqrt(std::max(length, 1e-6f));
+    }
+    // Light from nowhere. Some has to stay, or rooms without lamps are black.
+    constexpr float kAmbient = 0.3f;
+    for (int i = 0; i < 3; ++i) {
+        c.actorAmbient[i] = mix(c.actorAmbient[i], c.ambient[i] * kAmbient);
+        c.ambient[i] *= mix(1.0f, kAmbient);
+    }
+    c.roomLight = mix(c.roomLight, 1.0f);
+    for (pt::Light& light : frame.lights) {
+        // Lamps without a visible source cast short shadows.
+        const float scale = light.shadowRange >= 1e5f ? 1.5f : 0.5f;
+        for (float& v : light.color) {
+            v *= mix(1.0f, scale);
+        }
     }
 }
 
@@ -798,7 +834,12 @@ void on_scene_begin(ModContext*, const GfxStageContext* stage, void*) {
     fill_camera(*frame, camera);
     fill_lighting(*frame);
     c.gloss = get_bool(g_options.reflections, true) ? 1 : 0;
+    apply_realism(*frame);
     override_wetness(c);
+    // For measuring: how good is the light when nothing is remembered?
+    long long history = 1;
+    pt::dev::override_option("history", history);
+    c.historyValid = history != 0 ? c.historyValid : 0;
     g_stats = {};
     pt::capture_scene(*frame, g_stats);
     frame->hasWater = frame->hasWater && get_bool(g_options.reflections, true);
@@ -960,6 +1001,11 @@ ModResult build_controls_tab(
     add_toggle(left, "Denoise", g_options.denoise, "Filters the noise out of the traced light.");
     add_number(left, "Sun", g_options.sun, 0, 400, 10, "%", "Sun and moon brightness.");
     add_number(left, "Sky", g_options.sky, 0, 400, 10, "%", "Sky and room ambient brightness.");
+    add_number(left, "Realism", g_options.realism, 0, 100, 10, "%",
+        "0 keeps the mood of the original: readable characters, soft light without a source, "
+        "shadows "
+        "that never get too long. 100 lets light behave as it would: long shadows at dusk, dark "
+        "corners, strong flames.");
     add_number(left, "Exposure", g_options.exposure, 10, 1000, 10, "%", "Overall brightness.");
     add_toggle(left, "Eye Adaptation", g_options.autoExposure,
         "Brightens dark places and dims bright ones a little.");
@@ -1046,8 +1092,8 @@ MOD_EXPORT ModResult mod_initialize(ModError* error) {
     if (!register_bool(g_options.enabled, true) || !register_int(g_options.quality, kQualityHigh) ||
         !register_int(g_options.bounces, 2) || !register_int(g_options.samples, 1) ||
         !register_bool(g_options.denoise, true) || !register_int(g_options.sun, 100) ||
-        !register_int(g_options.sky, 100) || !register_int(g_options.exposure, 100) ||
-        !register_bool(g_options.autoExposure, true) ||
+        !register_int(g_options.sky, 100) || !register_int(g_options.realism, 0) ||
+        !register_int(g_options.exposure, 100) || !register_bool(g_options.autoExposure, true) ||
         !register_bool(g_options.reflections, true) || !register_int(g_options.shafts, 100) ||
         !register_bool(g_options.particles, true) || !register_int(g_options.debugView, 0))
     {

@@ -45,6 +45,8 @@ cbuffer Frame : register(b0) {
     float Wetness;    // of ground under the open sky, 0 to 1
     uint Gloss;       // whether metal, polished and wet surfaces reflect
     uint HasWater;    // whether there are instances in MASK_WATER
+    float Realism;    // 0 = like the game's artists lit it, 1 = like light behaves
+    uint3 FramePad;
 };
 
 cbuffer Pass : register(b1) {

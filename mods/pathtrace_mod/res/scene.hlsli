@@ -298,7 +298,8 @@ float3 lampIrradiance(Light l, float3 pos, float3 n, Triangle corners, out float
     known = pow(known, 2.2) + 0.02;
     const float headroom = 0.5 * known;
     const float over = level - known;
-    return over <= 0 ? light : light * ((known + headroom * (1 - exp(-over / headroom))) / level);
+    const float kept = over <= 0 ? 1 : (known + headroom * (1 - exp(-over / headroom))) / level;
+    return light * lerp(kept, 1, Realism);
 }
 
 // Levels off what is left of the glare right next to lamps. Returns a factor.
@@ -306,5 +307,5 @@ float lampShoulder(float level) {
     const float knee = 0.5;
     const float excess = 0.8;
     const float over = level - knee;
-    return over <= 0 ? 1 : (knee + excess * (1 - exp(-over / excess))) / level;
+    return over <= 0 ? 1 : lerp((knee + excess * (1 - exp(-over / excess))) / level, 1, Realism);
 }

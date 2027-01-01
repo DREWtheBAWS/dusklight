@@ -137,6 +137,8 @@ struct FrameConstants {
     float wetness;          // of ground under the open sky, 0 to 1
     uint32_t gloss;         // whether metal, polished and wet surfaces reflect
     uint32_t hasWater;      // whether there are instances of Layer::Water
+    float realism;          // 0 = like the game's artists lit it, 1 = like light behaves
+    uint32_t pad[3];
 };
 static_assert(sizeof(FrameConstants) % 16 == 0);
 
