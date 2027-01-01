@@ -54,10 +54,12 @@ The Quality setting picks a row of `kQualities`. Low and Medium calculate light 
 
 | Quality | Bounces | Light size | Trace + denoise at 3040x2240, Faron Woods |
 |---|---|---|---|
-| Low | 1 | half | 3.2 ms |
-| Medium | 2, two samples | half | 6.7 ms |
-| High (default) | 2 | full | 13.0 ms |
-| Ultra | 3 | full | 19.8 ms, light shafts included |
+| Low | 1 | half | about 5 ms |
+| Medium | 2, two samples | half | 6.8 ms |
+| High (default) | 2 | full | 13.7 ms |
+| Ultra | 3 | full | 21.4 ms |
+
+A whole frame of the Darkhammer fight (`D_MN11B`) takes 17.5 ms on High at that size.
 
 Metal, polished stone, glass and wet ground mirror the scene (`addGloss` in `bounce.hlsl`). The game has no data that says what
 is metal: it paints the shine into textures. So `shine_flags` goes by the names of materials (`armor`, `gold`, `tetu` for iron,
@@ -98,9 +100,11 @@ Haze in the air is the game's own and shows the area's light color. The function
 version of the mod skipped it because of the name, which left boss rooms and dusty places too clear and too dark.
 
 Light shafts (`shafts.hlsl`) show sun and moonlight in the air outdoors, except in twilight areas, whose key light is not
-a real sun. They add about 0.6 ms at that size. Low, Medium and High above were measured without them. Torches and other lamps with a source in
+a real sun. They add about 0.6 ms at that size. Torches and other lamps with a source in
 the room make a soft glow in the air around them, indoors too, with shadows in it. One lamp per pixel and frame is picked, and
-points on the view ray near it are tested. That costs up to 0.4 ms at the largest size.
+points on the view ray near it are tested. That costs about 1 ms at the largest size.
+
+The log reaches the disk in chunks. To time a setting, write `dump 1` before and after: the long output pushes the rest out.
 
 Eye adaptation stops brightening where lit areas would wash out, judged by the average brightness of the picture. The
 limit is lower in twilight, where the game adds a strong glow afterwards.
@@ -144,7 +148,7 @@ Known gaps:
 - Weather is not traced. Neither are the packets of `dBgp_c`, which only debug builds fill, nor `dMirror_packet_c`, which
   redraws models that are traced already.
 - Nobody has played it. Checked with captures, original against traced against debug view 6: rooms of all dungeons, the towns,
-  houses, fields and caves, the boss and mini-boss rooms (mostly their opening scenes, not the fights), wolf form with and without
+  houses, fields and caves, the boss and mini-boss rooms (mostly their opening scenes; of the fights, Darkhammer and the start of Fyrus), wolf form with and without
   senses, and a few cutscenes.
 
 `F_SP121` point 0 room 0 layer 0, once thought to be black, is a twilight area that is almost as dark without the mod.
