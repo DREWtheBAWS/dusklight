@@ -52,11 +52,18 @@ float wrapCoord(float v, uint mode, float texel) {
     return mode == 1 ? v : clamp(v, 0.5 * texel, 1 - 0.5 * texel);
 }
 
-float2 uvOf(Geom g, Corner c) {
+float2 uvOf(Geom g, Corner c, uint offset = VERTEX_UV) {
     const ByteAddressBuffer b = Buffers[NonUniformResourceIndex(g.buffer)];
-    return asfloat(b.Load2(c.index.x * 32 + 16)) * c.bary.x +
-           asfloat(b.Load2(c.index.y * 32 + 16)) * c.bary.y +
-           asfloat(b.Load2(c.index.z * 32 + 16)) * c.bary.z;
+    return asfloat(b.Load2(c.index.x * VERTEX_STRIDE + offset)) * c.bary.x +
+           asfloat(b.Load2(c.index.y * VERTEX_STRIDE + offset)) * c.bary.y +
+           asfloat(b.Load2(c.index.z * VERTEX_STRIDE + offset)) * c.bary.z;
+}
+
+float4 vertexColorOf(Geom g, Corner c) {
+    const ByteAddressBuffer b = Buffers[NonUniformResourceIndex(g.buffer)];
+    return unpackColor(b.Load(c.index.x * VERTEX_STRIDE + VERTEX_COLOR)) * c.bary.x +
+           unpackColor(b.Load(c.index.y * VERTEX_STRIDE + VERTEX_COLOR)) * c.bary.y +
+           unpackColor(b.Load(c.index.z * VERTEX_STRIDE + VERTEX_COLOR)) * c.bary.z;
 }
 
 float4 sampleTexture(uint slot, float2 uv, uint wrapS, uint wrapT, float lod) {
@@ -70,16 +77,32 @@ float4 sampleTexture(uint slot, float2 uv, uint wrapS, uint wrapT, float lod) {
 }
 
 float4 baseColor(Geom g, Corner c, float lod) {
-    const ByteAddressBuffer b = Buffers[NonUniformResourceIndex(g.buffer)];
     float4 color = unpackColor(g.matColor);
     if (g.flags & GEOM_VERTEX_COLOR) {
-        color = unpackColor(b.Load(c.index.x * 32 + 24)) * c.bary.x +
-                unpackColor(b.Load(c.index.y * 32 + 24)) * c.bary.y +
-                unpackColor(b.Load(c.index.z * 32 + 24)) * c.bary.z;
+        color = vertexColorOf(g, c);
     }
     if (g.texture != ~0u) {
         color *= sampleTexture(g.texture, uvOf(g, c), g.flags >> GEOM_WRAP_SHIFT_S,
             g.flags >> GEOM_WRAP_SHIFT_T, lod);
+    }
+    return color;
+}
+
+// The color of the whole material.
+float4 materialColor(Geom g, Corner c, float lod) {
+    float4 color = baseColor(g, c, lod);
+    color.rgb *= g.tint.rgb;
+    if ((g.flags & GEOM_FADE) != 0 && g.fadeTexture != ~0u) {
+        const float4 vertex = vertexColorOf(g, c);
+        const float2 uv = uvOf(g, c, (g.flags & GEOM_FADE_UV2) != 0 ? VERTEX_UV2 : VERTEX_UV);
+        float3 second =
+            sampleTexture(g.fadeTexture,
+                float2(dot(g.fadeMatrix.xy, uv), dot(g.fadeMatrix.zw, uv)) + g.fadeOffset,
+                g.flags >> GEOM_FADE_WRAP_SHIFT_S, g.flags >> GEOM_FADE_WRAP_SHIFT_T, lod).rgb;
+        second *= g.fadeTint *
+                  ((g.flags & GEOM_VERTEX_COLOR) != 0 ? vertex.rgb : unpackColor(g.matColor).rgb);
+        const float part = (g.flags & GEOM_FADE_INVERSE) != 0 ? vertex.a : 1 - vertex.a;
+        color.rgb = lerp(color.rgb, second, part);
     }
     return color;
 }
@@ -151,7 +174,7 @@ float3 motionOf(Geom g, uint instance, uint primitive, float2 bary) {
                      asfloat(Skinned.Load3(g.skinOffset + offset));
         } else {
             const float4 p = float4(
-                asfloat(Buffers[NonUniformResourceIndex(g.buffer)].Load3(c.index[i] * 32)), 1);
+                asfloat(Buffers[NonUniformResourceIndex(g.buffer)].Load3(c.index[i] * VERTEX_STRIDE)), 1);
             change = float3(dot(m.change[0], p), dot(m.change[1], p), dot(m.change[2], p));
         }
         sum += change * c.bary[i];
@@ -194,7 +217,7 @@ void applyPaint(float3 pos, float3 n, float lod, inout float3 albedo) {
     }
     const Geom g = Geoms[q.CommittedInstanceID() + q.CommittedGeometryIndex()];
     const Corner c = cornerOf(g, q.CommittedPrimitiveIndex(), q.CommittedTriangleBarycentrics());
-    const float4 color = saturate(baseColor(g, c, lod) * g.tint);
+    const float4 color = saturate(materialColor(g, c, lod) * float4(1, 1, 1, g.tint.a));
     albedo = toLinear(lerp(toGamma(albedo), color.rgb, color.a));
 }
 
@@ -225,7 +248,7 @@ bool closestHit(float3 origin, float3 dir, float maxT, bool asRaster, uint mask,
             p[i] = asfloat(v.xyz);
             n[i] = unpackNormal(v.w);
         } else {
-            const uint4 v = Buffers[NonUniformResourceIndex(g.buffer)].Load4(c.index[i] * 32);
+            const uint4 v = Buffers[NonUniformResourceIndex(g.buffer)].Load4(c.index[i] * VERTEX_STRIDE);
             p[i] = mul(q.CommittedObjectToWorld3x4(), float4(asfloat(v.xyz), 1));
             n[i] = mul((float3x3)q.CommittedObjectToWorld3x4(), unpackNormal(v.w));
         }
@@ -245,8 +268,8 @@ bool closestHit(float3 origin, float3 dir, float maxT, bool asRaster, uint mask,
     s.pos = origin + dir * t;
     // Rough texel footprint: bounced light only needs the broad color.
     const float lod = clamp(log2(max(t, 1) * 0.01) + 2, 0, 8);
-    const float4 color = baseColor(g, c, lod);
-    s.albedo = toLinear(color.rgb * g.tint.rgb);
+    const float4 color = materialColor(g, c, lod);
+    s.albedo = toLinear(color.rgb);
     if (HasPaint && mask == MASK_ALL && (!asRaster || DebugView == 5)) {
         applyPaint(s.pos, s.geoNormal, lod, s.albedo);
     }

@@ -13,8 +13,9 @@ struct Vertex {
     float uv[2];
     uint32_t color;  // RGBA8, R in the low byte
     uint32_t mtx;    // index into the model's draw matrices
+    float uv2[2];    // second set of texture coordinates
 };
-static_assert(sizeof(Vertex) == 32);
+static_assert(sizeof(Vertex) == 40);
 
 struct MeshUpload {
     uint32_t id = 0;
@@ -47,6 +48,12 @@ enum GeomFlags : uint32_t {
     // Four bits: how much like bare metal it is, or how polished with GeomPolished.
     GeomShineShift = 14,
     GeomPolished = 1 << 18,  // stone or glass: reflects white, mostly at flat angles
+    // The vertex alpha fades between two textures, like a path into grass.
+    GeomFade = 1 << 19,
+    GeomFadeInverse = 1 << 20,  // alpha shows the second texture rather than the first
+    GeomFadeWrapShiftS = 21,
+    GeomFadeWrapShiftT = 23,
+    GeomFadeUv2 = 1 << 25,  // the second texture uses Vertex::uv2
 };
 
 struct Geometry {
@@ -58,6 +65,10 @@ struct Geometry {
     uint32_t matColor;      // RGBA8
     uint32_t alphaTexture;  // cuts the holes when that is not the color texture, 0 = none
     float tint[4] = {1.0f, 1.0f, 1.0f, 1.0f};  // what the rest of the material does to the color
+    // With GeomFade: the second texture, its tint, and where it sits.
+    uint32_t fadeTexture = 0;
+    float fadeTint[3] = {1.0f, 1.0f, 1.0f};
+    float fadeMatrix[2][3] = {{1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}};
 };
 
 struct Matrix34 {
@@ -90,7 +101,9 @@ struct Light {
     float dir[3];
     float sunShadow;  // not 0: shadows of objects fall the way those of the sun do
     float cone[3];    // brightness by cosine off the axis: x + y * cos + z * cos^2
-    float pad2;
+    // Filled in by the renderer, and not about this light: where the light with this index in the
+    // last frame is now, or -1.
+    float successor;
 };
 
 // Mirrors cbuffer Frame in res/common.hlsl.
@@ -138,7 +151,8 @@ struct FrameConstants {
     uint32_t gloss;         // whether metal, polished and wet surfaces reflect
     uint32_t hasWater;      // whether there are instances of Layer::Water
     float realism;          // 0 = like the game's artists lit it, 1 = like light behaves
-    uint32_t pad[3];
+    uint32_t reuse;         // whether pixels share and remember which lamps reach them
+    uint32_t pad[2];
 };
 static_assert(sizeof(FrameConstants) % 16 == 0);
 

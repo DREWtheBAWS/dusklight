@@ -259,6 +259,7 @@ void build_mesh(J3DModelData* modelData, CachedMesh& cached, MeshUpload& upload)
     const AttrFormat nrm = attr_format(vtx, GX_VA_NRM, vtx.getVtxNrmArray());
     const AttrFormat col = attr_format(vtx, GX_VA_CLR0, vtx.getVtxColorArray(0));
     const AttrFormat tex = attr_format(vtx, GX_VA_TEX0, vtx.getVtxTexCoordArray(0));
+    const AttrFormat tex2 = attr_format(vtx, GX_VA_TEX1, vtx.getVtxTexCoordArray(1));
 
     std::unordered_map<uint16_t, uint32_t> matrixSlots;
     const auto matrix_slot = [&](uint16_t drawMtx) {
@@ -283,6 +284,7 @@ void build_mesh(J3DModelData* modelData, CachedMesh& cached, MeshUpload& upload)
         const bool hasNrm = has_attr(desc, GX_VA_NRM) && nrm.data != nullptr;
         const bool hasCol = has_attr(desc, GX_VA_CLR0);
         const bool hasTex = has_attr(desc, GX_VA_TEX0);
+        const bool hasTex2 = has_attr(desc, GX_VA_TEX1);
 
         // Matrix slots persist from one group to the next unless overwritten (0xFFFF).
         uint16_t slots[10]{};
@@ -322,6 +324,9 @@ void build_mesh(J3DModelData* modelData, CachedMesh& cached, MeshUpload& upload)
                     }
                     if (hasTex) {
                         read_floats(tex, reader.attr_index(d, v, GX_VA_TEX0), vertex.uv, 2);
+                    }
+                    if (hasTex2) {
+                        read_floats(tex2, reader.attr_index(d, v, GX_VA_TEX1), vertex.uv2, 2);
                     }
                     const uint32_t slot =
                         perVertexMtx ?
@@ -618,10 +623,11 @@ using Color = std::array<float, 4>;
 
 // The color a material comes out with when every texture is replaced by its average and the light
 // is neutral, as in the unlit picture. Empty when it can't be told.
-// Texture coordinates in the mask are taken to read a texture of one even value instead. The
+// Texture coordinates and textures in the masks are taken to give one even value instead. The
 // replacement is also the strength of highlights.
 std::optional<Color> average_color(const DrawnShape& drawn, J3DTevBlock* tev, const Color& vertex,
-    FrameData& frame, uint32_t replacedCoords = 0, float replacement = 0.0f) {
+    FrameData& frame, uint32_t replacedCoords = 0, float replacement = 0.0f,
+    uint32_t replacedMaps = 0) {
     // The second color channel holds the game's highlights, which the unlit picture leaves out.
     const auto is_highlight = [&](u32 stage) {
         return (tev->getTevOrder(stage)->mColorChan & 1) != 0;
@@ -687,7 +693,8 @@ std::optional<Color> average_color(const DrawnShape& drawn, J3DTevBlock* tev, co
             }
         }
         if (const u8 coord = tev->getTevOrder(i)->mTexCoord;
-            coord < 8 && (replacedCoords >> coord & 1) != 0)
+            (coord < 8 && (replacedCoords >> coord & 1) != 0) ||
+            (map < 8 && (replacedMaps >> map & 1) != 0))
         {
             texture = {replacement, replacement, replacement, texture[3]};
         }
@@ -793,6 +800,113 @@ float shine_of(const DrawnShape& drawn, J3DTevBlock* tev, const Color& vertex, F
         most = std::max(most, (*bright)[c] - (*dark)[c]);
     }
     return std::clamp(most, 0.0f, 1.0f);
+}
+
+// Looks for a second texture that takes the place of the first one where the vertex alpha says so.
+void find_fade(const DrawnShape& drawn, J3DTevBlock* tev, Color vertex, FrameData& frame,
+    uint32_t firstMap, const Color& first, Geometry& geometry) {
+    J3DMaterial* material = drawn.material;
+    J3DColorChan* chan = material->getColorChan(1);
+    J3DTexGenBlock* gen = material->getTexGenBlock();
+    if (chan == nullptr || chan->getMatSrc() == 0 || gen == nullptr) {
+        return;
+    }
+    bool usesAlpha = false;
+    uint32_t others = 0;
+    std::array<u8, 8> coords{};
+    for (u32 i = 0; i < tev->getTevStageNum(); ++i) {
+        const J3DTevStage* stage = tev->getTevStage(i);
+        const J3DTevOrder* order = tev->getTevOrder(i);
+        if (stage == nullptr || order == nullptr) {
+            return;
+        }
+        for (const int arg : {stage->mTevColorAB >> 4, stage->mTevColorAB & 15,
+                 stage->mTevColorCD >> 4, stage->mTevColorCD & 15})
+        {
+            usesAlpha = usesAlpha || arg == GX_CC_RASA;
+        }
+        if (const u8 map = order->getTexMap();
+            map < 8 && map != firstMap && tev->getTexNo(map) != 0xFFFF)
+        {
+            others |= 1u << map;
+            coords[map] = order->mTexCoord;
+        }
+    }
+    if (!usesAlpha || others == 0) {
+        return;
+    }
+    // How much a texture matters with the alpha at zero and at one.
+    const auto parts = [&](uint32_t map) {
+        std::array<float, 2> out{};
+        for (u32 i = 0; i < 2; ++i) {
+            vertex[3] = static_cast<float>(i);
+            const auto black = average_color(drawn, tev, vertex, frame, 0, 0.0f, 1u << map);
+            const auto white = average_color(drawn, tev, vertex, frame, 0, 1.0f, 1u << map);
+            if (black && white) {
+                out[i] = std::abs((*white)[1] - (*black)[1]);
+            }
+        }
+        return out;
+    };
+    const auto base = parts(firstMap);
+    const u32 shown = base[1] > base[0] ? 1 : 0;  // the alpha that shows the first texture
+    if (base[shown] < 0.1f || base[1 - shown] > 0.1f * base[shown]) {
+        return;
+    }
+    for (uint32_t map = 0; map < 8; ++map) {
+        if ((others >> map & 1) == 0 || coords[map] >= 8) {
+            continue;
+        }
+        const auto part = parts(map);
+        if (part[1 - shown] < 0.1f || part[shown] > 0.1f * part[1 - shown]) {
+            continue;
+        }
+        const J3DTexCoord* coord = gen->getTexCoord(coords[map]);
+        if (coord == nullptr ||
+            (coord->mTexGenSrc != GX_TG_TEX0 && coord->mTexGenSrc != GX_TG_TEX1))
+        {
+            continue;
+        }
+        const u16 texNo = tev->getTexNo(map);
+        const CachedTexture* texture = get_texture(drawn.texture, texNo, frame);
+        if (texture == nullptr) {
+            continue;
+        }
+        vertex[3] = static_cast<float>(shown);
+        const auto one = average_color(drawn, tev, vertex, frame);
+        vertex[3] = static_cast<float>(1 - shown);
+        const auto two = average_color(drawn, tev, vertex, frame);
+        if (!one || !two) {
+            return;
+        }
+        for (u32 c = 0; c < 3; ++c) {
+            geometry.tint[c] =
+                std::clamp((*one)[c] / std::max(first[c] * vertex[c], 0.02f), 0.0f, 8.0f);
+            geometry.fadeTint[c] = std::clamp(
+                (*two)[c] / std::max(texture->average[c] * vertex[c], 0.02f), 0.0f, 8.0f);
+        }
+        if (coord->mTexGenMtx < GX_IDENTITY) {
+            J3DTexMtx* matrix = gen->getTexMtx((coord->mTexGenMtx - GX_TEXMTX0) / 3);
+            if (matrix != nullptr) {
+                const Mtx& m = matrix->getMtx();
+                // Not calculated yet when it is all zero.
+                if (m[0][0] != 0.0f || m[0][1] != 0.0f) {
+                    for (u32 row = 0; row < 2; ++row) {
+                        geometry.fadeMatrix[row][0] = m[row][0];
+                        geometry.fadeMatrix[row][1] = m[row][1];
+                        geometry.fadeMatrix[row][2] = m[row][2] + m[row][3];
+                    }
+                }
+            }
+        }
+        const ResTIMG* timg = drawn.texture->getResTIMG(texNo);
+        geometry.fadeTexture = texture->id;
+        geometry.flags |= GeomFade | (shown == 0 ? GeomFadeInverse : 0) |
+                          (coord->mTexGenSrc == GX_TG_TEX1 ? GeomFadeUv2 : 0) |
+                          (timg->wrapS & 3) << GeomFadeWrapShiftS |
+                          (timg->wrapT & 3) << GeomFadeWrapShiftT;
+        return;
+    }
 }
 
 // The game paints metal into textures and nothing else sets it apart, but the names tell. Tetu and
@@ -944,6 +1058,9 @@ Geometry make_geometry(const DrawnShape& drawn, const CachedShape& shape, FrameD
                                     static_cast<float>(geometry.matColor >> 24) / 255.0f;
             geometry.tint[3] =
                 std::clamp((*whole)[3] / std::max(first[3] * alpha, 0.02f), 0.0f, 8.0f);
+        }
+        if (texture != nullptr) {
+            find_fade(drawn, tev, vertex, frame, texMap, first, geometry);
         }
     }
 

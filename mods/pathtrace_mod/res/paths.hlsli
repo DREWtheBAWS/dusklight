@@ -41,8 +41,58 @@ float3 coneDirection(float3 d, float angle, float2 u) {
 // lamps with Light.sunShadow).
 #define OBJECT_SHADOW 1000
 
-// Direct light arriving at a point, as irradiance / pi.
-float3 directLight(float3 pos, float3 n, float3 geoN, float lampScale, bool room, Triangle corners) {
+// One lamp out of all, and its light without shadows.
+struct Lamp {
+    uint index;
+    float3 light;
+    float3 dir;
+    float dist;
+};
+
+Lamp lampAt(uint index, float3 pos, float3 n, Triangle corners) {
+    Lamp lamp;
+    lamp.index = index;
+    lamp.light = lampIrradiance(Lights[index], pos, n, corners, lamp.dir, lamp.dist);
+    return lamp;
+}
+
+// Picks a lamp in proportion to what it would contribute without shadows. Total is that of all lamps; zero
+// when there is none to pick.
+Lamp pickLamp(float3 pos, float3 n, Triangle corners, out float total) {
+    Lamp chosen = (Lamp)0;
+    total = 0;
+    for (uint i = 0; i < LightCount; ++i) {
+        const Lamp lamp = lampAt(i, pos, n, corners);
+        const float w = luma(lamp.light);
+        total += w;
+        if (w > 0 && rnd() * total < w) {
+            chosen = lamp;
+        }
+    }
+    return chosen;
+}
+
+bool lampReaches(Lamp lamp, float3 origin, float3 geoN) {
+    const float reach = Lights[lamp.index].shadowRange;
+    const bool sunShadow = Lights[lamp.index].sunShadow != 0;
+    const float3 d = coneDirection(lamp.dir, min(0.3, 8 / max(lamp.dist, 1)), rnd2());
+    // Stop short of the source: lamps sit inside their own model. A random range fades
+    // the shadows of fill lights out instead of cutting them off.
+    const float range = reach * (0.3 + 0.7 * rnd());
+    // Side faces often carry the normals of the front, to be lit along with it. Fill lights
+    // go by those: the true shape would shadow itself to black.
+    const bool lent = reach < 1e5 && dot(geoN, d) <= 0;
+    bool blocked = !lent &&
+                   occluded(origin, d, clamp(lamp.dist - 40, 0.1, range), sunShadow ? MASK_ROOM : MASK_ALL);
+    if (sunShadow && !blocked) {
+        const float3 s = coneDirection(SunDir, SunAngle, rnd2());
+        blocked = dot(geoN, s) > 0 &&
+                  occluded(origin, s, OBJECT_SHADOW * (0.3 + 0.7 * rnd()), MASK_ACTOR);
+    }
+    return !blocked;
+}
+
+float3 sunLight(float3 pos, float3 n, float3 geoN) {
     const float3 origin = offsetOrigin(pos, geoN);
     float3 sum = 0;
     if (any(SunColor > 0)) {
@@ -57,50 +107,17 @@ float3 directLight(float3 pos, float3 n, float3 geoN, float lampScale, bool room
             sum += SunColor * nl;
         }
     }
-    if (LightCount > 0) {
-        // Pick one light in proportion to what it would contribute unshadowed.
-        float total = 0;
-        float3 chosen = 0;
-        float chosenWeight = 0;
-        float3 chosenDir = 0;
-        float chosenDist = 0;
-        float chosenRange = 0;
-        bool sunShadow = false;
-        for (uint i = 0; i < LightCount; ++i) {
-            float3 d;
-            float dist;
-            const float3 e = lampIrradiance(Lights[i], pos, n, corners, d, dist);
-            const float w = luma(e);
-            total += w;
-            if (w > 0 && rnd() * total < w) {
-                chosen = e;
-                chosenWeight = w;
-                chosenDir = d;
-                chosenDist = dist;
-                chosenRange = Lights[i].shadowRange;
-                sunShadow = Lights[i].sunShadow != 0;
-            }
-        }
-        if (chosenWeight > 0) {
-            const float3 d = coneDirection(chosenDir, min(0.3, 8 / max(chosenDist, 1)), rnd2());
-            // Stop short of the source: lamps sit inside their own model. A random range fades
-            // the shadows of fill lights out instead of cutting them off.
-            const float range = chosenRange * (0.3 + 0.7 * rnd());
-            // Side faces often carry the normals of the front, to be lit along with it. Fill lights
-            // go by those: the true shape would shadow itself to black.
-            const bool lent = chosenRange < 1e5 && dot(geoN, d) <= 0;
-            bool blocked = !lent && occluded(origin, d, clamp(chosenDist - 40, 0.1, range),
-                                        sunShadow ? MASK_ROOM : MASK_ALL);
-            if (sunShadow && !blocked) {
-                const float3 s = coneDirection(SunDir, SunAngle, rnd2());
-                blocked = dot(geoN, s) > 0 &&
-                          occluded(origin, s, OBJECT_SHADOW * (0.3 + 0.7 * rnd()), MASK_ACTOR);
-            }
-            if (!blocked) {
-                const float level = lampScale * total;
-                sum += chosen * (level * (room ? lampShoulder(level) : 1) / chosenWeight);
-            }
-        }
+    return sum;
+}
+
+// Direct light arriving at a point, as irradiance / pi.
+float3 directLight(float3 pos, float3 n, float3 geoN, float lampScale, bool room, Triangle corners) {
+    float3 sum = sunLight(pos, n, geoN);
+    float total;
+    const Lamp lamp = pickLamp(pos, n, corners, total);
+    if (total > 0 && lampReaches(lamp, offsetOrigin(pos, geoN), geoN)) {
+        const float level = lampScale * total;
+        sum += lamp.light * (level * (room ? lampShoulder(level) : 1) / luma(lamp.light));
     }
     return sum;
 }

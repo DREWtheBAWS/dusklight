@@ -36,7 +36,9 @@ Materials whose color does not depend on light (`is_self_lit`: lava, ice, glowin
 color, and bounced rays pick up their glow.
 
 Rays see a material as its first texture times a color per material (`tint`). That color comes from running the material's
-TEV stages on the CPU with the average colors of its textures (`average_color`). Layers the game paints over other shapes
+TEV stages on the CPU with the average colors of its textures (`average_color`). Where the vertex alpha fades between two textures, like
+rock into earth, rays read both (`find_fade`); in three views of Kakariko that brought those surfaces from 8 to 14 levels off the
+game's own color to 7 to 9. Most other second textures are the projected cloud shadow, which stays averaged on purpose. Layers the game paints over other shapes
 (decals, like the sandy road in Kakariko) are instances of their own with `MASK_PAINT`. Only shapes that touch one look
 for it (`applyPaint`). Debug view 5 shows the colors rays see, to hold against view 1.
 
@@ -75,11 +77,14 @@ The Realism setting (`apply_realism`) goes from 0, the look of the game and the 
 shadows as long as the sun is low, less light from nowhere, stronger flames, weaker lamps without a source, and no extra light on
 characters. Some ambient always stays, or rooms without lamps would be black.
 
-ReSTIR was not built, because the noise it would remove hardly reaches the screen. In four places where little moves, the finished picture
-at one sample per pixel is 1 to 3.6 of 255 brightness levels (RMS) away from one with 16 samples, which itself varies by 1.3 to 4 from
-one moment to the next. With no history at all it gets worse by half a level or so, and four samples, which halve the raw noise, change
-it by about one level at most. That stands in for ReSTIR, which was never tried. Lamps are already picked by what they contribute to a
-pixel, before shadows. To measure again, the dev file takes `history 0`, `samples` and `quality 4`.
+Each pixel picks one lamp per sample, by what it would give without shadows and by what the pixels around it found in the last
+frame: a lamp whose light did not get through is picked less often and counts for more when it is (`reusedLamps` in `trace.hlsl`).
+In `D_MN04` room 9, where walls block many lamps, this halves the error of the finished picture at one sample per pixel. In three
+other rooms it changes nothing, because the picture there is already as good as one with 48 samples. It costs up to 1.3 ms at
+3040x2240 in that room. ReSTIR itself, which hands the chosen lamps from frame to frame, was built first and dropped: it cut the
+raw noise to a third in one room, but the finished picture got no better and sometimes worse, because samples that repeat can't
+be averaged over time. Bounced light does not reuse paths. To measure again, the dev file takes `reuse 0`, `history 0`, `samples`
+and `quality 4`.
 
 The denoiser is the mod's own (`temporal.hlsl`, `atrous.hlsl`). NRD and DLSS were not tried: both need NVIDIA's source or libraries,
 which are not in the repository.
@@ -116,8 +121,7 @@ At the largest size the denoiser takes 6.0 ms (it was 16.5) and tracing 3.7 ms, 
 so fewer or smaller reads are what make it faster. Water reflections add 0.15 ms at the
 smallest size and 0.8 ms at the largest (Lake Hylia). The mod logs the time of every pass.
 
-Still missing from the milestones below: a material's further texture layers in bounced light, which are averaged (M4), NRD or DLSS
-(M6), and glass and foam lit by traced light (M7).
+Still missing from the milestones below: NRD or DLSS (M6), and glass and foam lit by traced light (M7).
 
 Known gaps:
 - Glass, foam, waterfalls and the water's own color keep the game's lighting. It follows the time of day and the room, so they fit in, but

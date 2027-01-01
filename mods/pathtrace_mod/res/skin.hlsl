@@ -6,6 +6,7 @@ struct Vertex {
     float2 uv;
     uint color;
     uint mtx;
+    float2 uv2;
 };
 
 struct Matrix34 {
@@ -37,7 +38,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     if (id.x >= Count) {
         return;
     }
-    const uint src = id.x * 32;
+    const uint src = id.x * 40;
     const float4 p = float4(asfloat(Source.Load3(src)), 1);
     const float3 n = unpackNormal(Source.Load(src + 12));
     const Matrix34 m = Matrices[FirstMatrix + Source.Load(src + 28)];

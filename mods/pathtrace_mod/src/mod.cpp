@@ -90,6 +90,7 @@ struct Options {
     Option reflections{"reflections"};
     Option shafts{"shafts"};
     Option particles{"particles"};
+    Option reuse{"reuse"};
     Option debugView{"debugView"};
 };
 
@@ -832,6 +833,7 @@ void on_scene_begin(ModContext*, const GfxStageContext* stage, void*) {
     fill_camera(*frame, camera);
     fill_lighting(*frame);
     c.gloss = get_bool(g_options.reflections, true) ? 1 : 0;
+    c.reuse = get_bool(g_options.reuse, true) ? 1 : 0;
     apply_realism(*frame);
     override_wetness(c);
     // For measuring: how good is the light when nothing is remembered?
@@ -1010,6 +1012,9 @@ ModResult build_controls_tab(
 
     add_number(left, "Light Shafts", g_options.shafts, 0, 400, 10, "%",
         "Sun and moon beams in the air, outdoors.");
+    add_toggle(left, "Reuse Light Samples", g_options.reuse,
+        "Pixels remember which lamps reached them and pick those more often. Less noise where "
+        "walls block some of the lamps.");
     add_toggle(left, "Lit Particles", g_options.particles,
         "Smoke, dust and splashes take on the light around them.");
     add_toggle(left, "Reflections and Water", g_options.reflections,
@@ -1093,7 +1098,8 @@ MOD_EXPORT ModResult mod_initialize(ModError* error) {
         !register_int(g_options.sky, 100) || !register_int(g_options.realism, 0) ||
         !register_int(g_options.exposure, 100) || !register_bool(g_options.autoExposure, true) ||
         !register_bool(g_options.reflections, true) || !register_int(g_options.shafts, 100) ||
-        !register_bool(g_options.particles, true) || !register_int(g_options.debugView, 0))
+        !register_bool(g_options.particles, true) || !register_bool(g_options.reuse, true) ||
+        !register_int(g_options.debugView, 0))
     {
         return mods::set_error(error, MOD_ERROR, "failed to register options");
     }

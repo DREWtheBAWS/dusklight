@@ -29,7 +29,7 @@ constexpr uint32_t kHeapSize = 32768;
 constexpr uint32_t kFixedDescriptors = 32;  // screen textures; bindless resources come after
 constexpr uint32_t kInputBase = 0;          // color, depth, normal SRVs
 constexpr uint32_t kOutputBase = 3;         // output UAV followed by the internal images
-constexpr uint32_t kImageCount = 18;
+constexpr uint32_t kImageCount = 20;
 constexpr uint32_t kReflectionImage = 15;  // shared with the game's renderer
 constexpr uint64_t kUploadSize = 48ull << 20;
 // Instance masks, same as in trace.hlsl.
@@ -58,8 +58,13 @@ struct GpuGeom {
     uint32_t matColor;
     uint32_t alphaTexture;
     float tint[4];
+    float fadeTint[3];
+    uint32_t fadeTexture;
+    float fadeMatrix[4];
+    float fadeOffset[2];
+    float pad[2];
 };
-static_assert(sizeof(GpuGeom) == 48);
+static_assert(sizeof(GpuGeom) == 96);
 
 // Mirrors struct Motion in res/common.hlsl.
 enum MotionKind : uint32_t { MotionNone, MotionRigid, MotionSkinned };
@@ -182,6 +187,7 @@ struct Renderer::Impl {
     uint32_t width = 0;
     uint32_t height = 0;
     std::array<ComPtr<ID3D12Resource>, kImageCount> images;
+    std::vector<Light> lastLights;
     bool historyValid = false;
     uint32_t lightScale = 1;  // of the last frame
 
@@ -637,6 +643,36 @@ struct Renderer::Impl {
 
     // ---- frame -----------------------------------------------------------------------------
 
+    // Notes where the lights of the last frame are now. May add empty ones to hold the notes.
+    void follow_lights(std::vector<Light>& lights) {
+        constexpr float kFarthest = 150.0f;  // flames dance, and some lights follow the camera
+        const std::vector<Light> now = lights;
+        std::vector<bool> taken(now.size());
+        lights.resize(std::max(now.size(), lastLights.size()));
+        for (size_t i = 0; i < lastLights.size(); ++i) {
+            const Light& old = lastLights[i];
+            float nearest = kFarthest * kFarthest;
+            size_t match = now.size();
+            for (size_t k = 0; k < now.size(); ++k) {
+                float distance = 0.0f;
+                for (int axis = 0; axis < 3; ++axis) {
+                    const float d = now[k].pos[axis] - old.pos[axis];
+                    distance += d * d;
+                }
+                // Lights can share a place. Their order hardly ever changes.
+                if (!taken[k] && (distance < nearest || (distance == nearest && k == i))) {
+                    nearest = distance;
+                    match = k;
+                }
+            }
+            if (match < now.size()) {
+                taken[match] = true;
+            }
+            lights[i].successor = match < now.size() ? static_cast<float>(match) : -1.0f;
+        }
+        lastLights = now;
+    }
+
     void upload_mesh(MeshUpload& upload) {
         Mesh mesh;
         mesh.vertexCount = static_cast<uint32_t>(upload.vertices.size());
@@ -908,6 +944,8 @@ struct Renderer::Impl {
 
                 const auto tex = textures.find(source.texture);
                 const auto alphaTex = textures.find(source.alphaTexture);
+                const auto fadeTex = textures.find(source.fadeTexture);
+                const auto& fade = source.fadeMatrix;
                 geoms[instance.firstGeometry + g] = {
                     .buffer = mesh.descriptor,
                     .indexOffset = static_cast<uint32_t>(mesh.indexOffset) + source.firstIndex * 4,
@@ -918,6 +956,10 @@ struct Renderer::Impl {
                     .matColor = source.matColor,
                     .alphaTexture = alphaTex != textures.end() ? alphaTex->second.descriptor : ~0u,
                     .tint = {source.tint[0], source.tint[1], source.tint[2], source.tint[3]},
+                    .fadeTint = {source.fadeTint[0], source.fadeTint[1], source.fadeTint[2]},
+                    .fadeTexture = fadeTex != textures.end() ? fadeTex->second.descriptor : ~0u,
+                    .fadeMatrix = {fade[0][0], fade[0][1], fade[1][0], fade[1][1]},
+                    .fadeOffset = {fade[0][2], fade[1][2]},
                 };
 
                 D3D12_RAYTRACING_GEOMETRY_DESC desc{};
@@ -1071,6 +1113,7 @@ struct Renderer::Impl {
                                                                                      1;
         frame.constants.bounceStride = stride;
         frame.constants.lightCount = static_cast<uint32_t>(frame.lights.size());
+        follow_lights(frame.lights);
         ID3D12DescriptorHeap* heaps[] = {heap.Get()};
         list->SetDescriptorHeaps(1, heaps);
         list->SetComputeRootSignature(mainRoot.Get());

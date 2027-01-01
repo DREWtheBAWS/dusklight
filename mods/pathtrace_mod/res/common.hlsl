@@ -46,7 +46,8 @@ cbuffer Frame : register(b0) {
     uint Gloss;       // whether metal, polished and wet surfaces reflect
     uint HasWater;    // whether there are instances in MASK_WATER
     float Realism;    // 0 = like the game's artists lit it, 1 = like light behaves
-    uint3 FramePad;
+    uint Reuse;       // whether pixels share and remember which lamps reach them
+    uint2 FramePad;
 };
 
 cbuffer Pass : register(b1) {
@@ -66,6 +67,11 @@ struct Geom {
     uint matColor;
     uint alphaTexture;  // cuts the holes when that is not the color texture, ~0 = none
     float4 tint;        // what the rest of the material does to the color
+    float3 fadeTint;
+    uint fadeTexture;
+    float4 fadeMatrix;  // turns and scales the texture coordinates,
+    float2 fadeOffset;  // then moves them
+    float2 pad;
 };
 
 // How an instance moved since the last frame, in the order of the acceleration structure.
@@ -88,7 +94,7 @@ struct Light {
     float3 dir;
     float sunShadow;  // not 0: shadows of objects fall the way those of the sun do
     float3 cone;  // brightness by cosine off the axis: x + y * cos + z * cos^2
-    float pad2;
+    float successor;  // not about this light: where the one with this index in the last frame is now, or -1
 };
 
 #define GEOM_ALPHA_TEST 1
@@ -103,6 +109,16 @@ struct Light {
 #define GEOM_SELF_LIT 8192
 #define GEOM_SHINE_SHIFT 14  // four bits: how much like bare metal, or how polished
 #define GEOM_POLISHED 262144
+#define GEOM_FADE (1 << 19)          // the vertex alpha fades between two textures
+#define GEOM_FADE_INVERSE (1 << 20)  // alpha shows the second one
+#define GEOM_FADE_WRAP_SHIFT_S 21
+#define GEOM_FADE_WRAP_SHIFT_T 23
+#define GEOM_FADE_UV2 (1 << 25)
+
+#define VERTEX_STRIDE 40
+#define VERTEX_UV 16
+#define VERTEX_COLOR 24
+#define VERTEX_UV2 32
 
 #define EXPOSURE_TWILIGHT 2
 
@@ -131,7 +147,7 @@ Texture2D<float4> InNormal : register(t2, space3);
 
 RWTexture2D<float4> Out : register(u0);
 // Internal images. Indices match enum Image in renderer.cpp.
-RWTexture2D<float4> Img[18] : register(u1);
+RWTexture2D<float4> Img[20] : register(u1);
 
 SamplerState LinearWrap : register(s0);
 
@@ -147,6 +163,7 @@ SamplerState LinearWrap : register(s0);
 #define IMG_EXPOSURE 14       // one pixel
 #define IMG_REFLECTION 15     // water only: display color, how much of it to show
 #define IMG_SHAFTS 16         // +parity: part of the sun's light, length of the view ray, history length
+#define IMG_LAMP 18           // +parity: the lamp a pixel tried last plus one, whether its light got through, view depth
 
 // Keeps far away depths inside the range of a 16-bit float.
 #define DEPTH_SCALE (1.0 / 16.0)
