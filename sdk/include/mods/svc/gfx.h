@@ -33,7 +33,7 @@
 
 #define GFX_SERVICE_ID DUSKLIGHT_SERVICE_ID_PREFIX "gfx"
 #define GFX_SERVICE_MAJOR 1u
-#define GFX_SERVICE_MINOR 4u
+#define GFX_SERVICE_MINOR 5u
 
 /* Maximum size for push_draw payload */
 #define GFX_INLINE_DRAW_PAYLOAD_SIZE 128u
@@ -240,14 +240,33 @@ typedef struct GfxComputeContext {
 typedef void (*GfxComputeFn)(ModContext* ctx, const GfxComputeContext* compute_ctx,
     const void* payload, size_t payload_size, void* user_data);
 
+/*
+ * Invoked on the render worker once everything encoded up to and including the compute callback
+ * has been submitted, and before anything encoded after it is. Native command lists executed on the
+ * device queue here run in frame order. See get_native_device.
+ */
+typedef void (*GfxNativeFn)(
+    ModContext* ctx, const void* payload, size_t payload_size, void* user_data);
+
 typedef struct GfxComputeTypeDesc {
     uint32_t struct_size;
     const char* label;     /* optional debug label */
     GfxComputeFn callback; /* required; called from the render worker thread */
     void* user_data;
+    /* Minor version 5 */
+    GfxNativeFn native; /* optional; splits the frame's command stream after callback */
 } GfxComputeTypeDesc;
 
-#define GFX_COMPUTE_TYPE_DESC_INIT {sizeof(GfxComputeTypeDesc), NULL, NULL, NULL}
+#define GFX_COMPUTE_TYPE_DESC_INIT {sizeof(GfxComputeTypeDesc), NULL, NULL, NULL, NULL}
+
+/* Borrowed native handles; NULL unless running on the D3D12 backend. */
+typedef struct GfxNativeDevice {
+    uint32_t struct_size;
+    void* d3d12_device; /* ID3D12Device* */
+    void* d3d12_queue;  /* ID3D12CommandQueue* */
+} GfxNativeDevice;
+
+#define GFX_NATIVE_DEVICE_INIT {sizeof(GfxNativeDevice), NULL, NULL}
 
 /*
  * Invoked on the render worker while the frame encoder is open. The target texture and view have
@@ -346,6 +365,17 @@ typedef struct GfxService {
     /* Minor version 2 */
 
     ModResult (*get_scene_target_layout)(ModContext* ctx, GfxRenderTargetLayout* out_layout);
+
+    /* Minor version 5 */
+
+    /* MOD_UNAVAILABLE when the active backend has no native access. */
+    ModResult (*get_native_device)(ModContext* ctx, GfxNativeDevice* out_device);
+
+    /*
+     * While set, game draws output unlit surface color: no hardware lights, no fog. Must be reset
+     * before the frame ends. Game thread only.
+     */
+    ModResult (*set_unlit)(ModContext* ctx, bool unlit);
 } GfxService;
 
 MOD_DECLARE_SERVICE(GfxService, svc_gfx, GFX_SERVICE_ID, GFX_SERVICE_MAJOR, GFX_SERVICE_MINOR);

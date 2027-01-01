@@ -88,6 +88,7 @@ struct GfxSlot {
     GfxStage stage = GFX_STAGE_SCENE_AFTER_TERRAIN;
 
     GfxComputeFn computeFn = nullptr;
+    GfxNativeFn nativeFn = nullptr;
     aurora::gfx::EncoderTaskId auroraTaskId = aurora::gfx::InvalidEncoderTask;
 
     GfxPresentFn presentFn = nullptr;
@@ -318,6 +319,43 @@ void compute_trampoline(const aurora::gfx::EncoderTaskContext& ctx, const wgpu::
         .message = std::move(failure),
     };
     s_workerFailures.push_back(std::move(record));
+}
+
+void native_trampoline(const aurora::gfx::EncoderTaskCompletionContext&, const void* payload,
+    size_t payloadSize, void* userdata) {
+    const auto handle = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(userdata));
+    GfxNativeFn fn = nullptr;
+    void* userData = nullptr;
+    ModContext* modContext = nullptr;
+    std::string ownerId;
+    {
+        std::lock_guard lock{s_mutex};
+        auto* entry = resolve_entry_locked(handle, GfxSlotKind::ComputeType);
+        if (entry == nullptr || entry->value.nativeFn == nullptr) {
+            return;
+        }
+        const auto& slot = entry->value;
+        fn = slot.nativeFn;
+        userData = slot.userData;
+        modContext = slot.ownerContext;
+        ownerId = slot.ownerId;
+    }
+
+    std::string failure;
+    try {
+        fn(modContext, payload, payloadSize, userData);
+        return;
+    } catch (const std::exception& e) {
+        failure = fmt::format("exception in gfx native callback: {}", e.what());
+    } catch (...) {
+        failure = "unknown exception in gfx native callback";
+    }
+
+    std::lock_guard lock{s_mutex};
+    s_workerFailures.push_back(WorkerFailure{
+        .modId = std::move(ownerId),
+        .message = std::move(failure),
+    });
 }
 
 template <typename T>
@@ -715,8 +753,8 @@ ModResult gfx_create_pass(LoadedMod& mod, uint32_t width, uint32_t height) {
     return MOD_OK;
 }
 
-ModResult gfx_register_compute_type(
-    LoadedMod& mod, const char* label, GfxComputeFn callback, void* userData, uint64_t& outHandle) {
+ModResult gfx_register_compute_type(LoadedMod& mod, const char* label, GfxComputeFn callback,
+    GfxNativeFn native, void* userData, uint64_t& outHandle) {
     outHandle = 0;
 
     uint64_t handle = 0;
@@ -728,6 +766,7 @@ ModResult gfx_register_compute_type(
                                           .ownerId = mod.metadata.id,
                                           .userData = userData,
                                           .computeFn = callback,
+                                          .nativeFn = native,
                                       });
     }
 
@@ -736,6 +775,7 @@ ModResult gfx_register_compute_type(
             .label = label,
             .callback = compute_trampoline,
             .userdata = reinterpret_cast<void*>(static_cast<uintptr_t>(handle)),
+            .native = native != nullptr ? native_trampoline : nullptr,
         });
     if (auroraId == aurora::gfx::InvalidEncoderTask) {
         std::lock_guard lock{s_mutex};
@@ -1395,14 +1435,15 @@ ModResult gfx_register_compute_type_impl(
         *outHandle = 0;
     }
     auto* mod = mod_from_context(context);
-    if (mod == nullptr || desc == nullptr || desc->struct_size < sizeof(GfxComputeTypeDesc) ||
+    if (mod == nullptr || desc == nullptr || desc->struct_size < offsetof(GfxComputeTypeDesc, native) ||
         desc->callback == nullptr || outHandle == nullptr)
     {
         return MOD_INVALID_ARGUMENT;
     }
     uint64_t handle = 0;
-    const auto result =
-        gfx_register_compute_type(*mod, desc->label, desc->callback, desc->user_data, handle);
+    const auto native = desc->struct_size >= sizeof(GfxComputeTypeDesc) ? desc->native : nullptr;
+    const auto result = gfx_register_compute_type(
+        *mod, desc->label, desc->callback, native, desc->user_data, handle);
     if (result != MOD_OK) {
         return result;
     }
@@ -1431,6 +1472,28 @@ ModResult gfx_push_compute_impl(
     return gfx_push_compute(*mod, handle, payload, payloadSize);
 }
 
+ModResult gfx_get_native_device(ModContext* context, GfxNativeDevice* outDevice) {
+    if (mod_from_context(context) == nullptr || outDevice == nullptr ||
+        outDevice->struct_size < sizeof(GfxNativeDevice))
+    {
+        return MOD_INVALID_ARGUMENT;
+    }
+    const auto native = aurora::gfx::native_device();
+    outDevice->d3d12_device = native.d3d12Device;
+    outDevice->d3d12_queue = native.d3d12Queue;
+    return native.d3d12Device != nullptr ? MOD_OK : MOD_UNAVAILABLE;
+}
+
+ModResult gfx_set_unlit(ModContext* context, bool unlit) {
+    OH_FUCK_SYNC
+
+    if (mod_from_context(context) == nullptr) {
+        return MOD_INVALID_ARGUMENT;
+    }
+    aurora::gfx::set_unlit(unlit);
+    return MOD_OK;
+}
+
 constexpr GfxService s_gfxService{
     .header = SERVICE_HEADER(GfxService, GFX_SERVICE_MAJOR, GFX_SERVICE_MINOR),
     .get_device_info = gfx_get_device_info,
@@ -1455,6 +1518,8 @@ constexpr GfxService s_gfxService{
     .unregister_present_target = gfx_unregister_present_target_impl,
     .push_present = gfx_push_present_impl,
     .get_scene_target_layout = gfx_get_scene_target_layout,
+    .get_native_device = gfx_get_native_device,
+    .set_unlit = gfx_set_unlit,
 };
 
 }  // namespace

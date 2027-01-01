@@ -1,0 +1,175 @@
+# Dusklight path tracing plan
+
+Written 2026-12-31 against upstream `main` at `0f558da7c1` (579 commits past the old fork point `5418b1831d`)
+and Aurora `f5a0dd4`. Target hardware: RTX 3080 10 GB, Windows 10, D3D12.
+
+## Status (2026-12-31)
+
+A first version of M0 to M6 works in the game on branch `pathtracing`: the mod `mods/pathtrace_mod` plus small
+patches to Aurora and the mod graphics service. Checked with captures only, not played through yet.
+
+All opaque models are lit by traced sun, moon, sky, room lights, torches and actor lights, with two bounces, a
+denoiser and eye adaptation. It takes 4 to 5 ms of GPU time at 1216x896 on the RTX 3080.
+
+Known gaps:
+- Tall grass and flowers receive traced light but cast no shadows and don't show up in bounces. They are drawn
+  outside the model lists.
+- Water, particles and other transparent things keep the original look.
+- Link casts no clear shadow in twilight areas, where the lights sit very far away.
+- Bounced light uses only the first texture of a material.
+- `F_SP121` point 0 room 0 stays black, possibly without the mod as well. Not explained.
+- Not measured: frame rate against the original, cost at 1440p and 4K. Not played: bosses, cutscenes, wolf form.
+
+Test loop, in `platforms/windows`: `pt_iterate.ps1` (check shaders, build, restart, capture), `pt_tour.ps1`
+(compare places), `pt_motion.ps1` (ghosting), `pt_run.ps1` (drive the running game), `pt_shaders.ps1`. Debug view 6
+shows whether the ray tracing scene matches the picture: green is right, red is wrong.
+
+## Goal
+
+Replace the game's lighting. Every opaque surface is lit by traced light: sun, moon, sky, torches, magic, and
+light bouncing between surfaces. The original GX lights, fake ambient and blob shadows are switched off.
+
+## The main decision: hardware ray tracing, not compute shaders
+
+The old branch traced rays in WGSL against a BVH built on the CPU. WebGPU still has no ray tracing API, so staying
+inside it means staying on software tracing.
+
+There is a way around that. On Windows, Aurora runs on Dawn's D3D12 backend, and Dawn's DLL exports the native
+`ID3D12Device` and command queue. We can run DXR on the same device and queue the game already uses and share
+textures both ways.
+
+This was tested with `dxr-probe/` using the scene dumped by the old tooling (105,878 triangles) and the Dawn build
+from the old branch (`v20260603`):
+
+| Measurement | Result |
+|---|---|
+| Ray tracing tier on Dawn's device | 1.1 (inline ray queries) |
+| Build BVH for the whole scene, on the GPU | 1.2-1.4 ms (0.7 ms fast build) |
+| 1080p, 1 sample/pixel, primary ray + sun shadow | 0.69 ms |
+| + 1 bounce | 1.54 ms |
+| + 2 bounces | 1.81 ms |
+| + 3 bounces | 2.26 ms |
+| Dawn, then DXR, then Dawn on one queue, no CPU wait | 0 wrong pixels in the final frame |
+
+Limits of this test: one scene, one camera, flat grey surfaces, a single merged BVH. Textures, alpha-tested foliage,
+many lights and many instances will all cost more. It has not been run with the newer Dawn (`v20260807`) that
+upstream uses, or inside the game. Milestone 1 covers both.
+
+Consequences:
+- Windows + D3D12 + a ray tracing GPU only. On other backends the feature switches itself off and the game renders normally.
+- The adapter reports shader model 6.5, so textures are bound through descriptor tables rather than SM 6.6 direct heap indexing.
+
+## What upstream now provides
+
+| New upstream | What it replaces in the old work |
+|---|---|
+| Mod SDK with native code mods, reloadable from the in-game Mods window | Code scattered through the engine and ImGui |
+| `GfxService`: compute/draw callbacks, scene stages, depth and normal snapshots | The custom pre-UI callback and its threading fixes |
+| `CameraService`: view, projection and inverse matrices | Guessing the camera from draw matrices |
+| `HookService`: intercept any game function | Capturing geometry from the GX command stream |
+| `InterpService`: interpolated matrices for high frame rates | Nothing; new requirement |
+| `ao_mod`, `shadow_mod`: working examples | Reference for composition and culling hooks |
+| Aurora FIFO processing thread and dual-source blending | Would conflict with the old capture code |
+
+What upstream does not provide: ray tracing, an albedo or motion vector buffer, an HDR scene target, or an API for
+reading back decoded textures.
+
+## Architecture
+
+```
+game thread                      render worker                       GPU queue
+-----------                      -------------                       ---------
+hook J3DModel  -> scene list     raster G-buffer (Dawn)           -> submit A
+kankyo lights  -> light list     DXR: BVH update, path trace,
+                                      denoise, tone map            -> native command list
+                                 water, particles, HUD (Dawn)     -> submit B
+```
+
+1. **Path tracer as a native mod** (`mods/pathtrace_mod`). It reloads without restarting the game and keeps upstream merges simple.
+2. **A small Aurora patch set**, kept as a few separate commits:
+   - Request Dawn's `SharedTextureMemoryD3D12Resource` and `SharedFenceDXGISharedHandle` features. The toggle they need (`allow_unsafe_apis`) is already on upstream.
+   - A "native task" frame op. Today a frame is one encoder, submitted once in `lib/aurora.cpp`. The op closes encoder A and opens encoder B. At end of frame, submit A, the native list, then B. Nothing is submitted mid-frame, because the staging buffer stays mapped until the frame ends.
+   - Extra G-buffer outputs (albedo, material flags, motion), built the way the normal attachment was added in Aurora `6634ca2`.
+3. **Raster primary visibility, everything after it traced.** The game's materials are TEV programs with texture animation, and the existing shaders already draw them exactly. Rays start from the G-buffer. This keeps full texture detail on screen while all lighting is traced.
+4. **Geometry from the game's models, not from draw calls.** Hook `J3DModel`, read `J3DModelData`, and use the world-space joint matrices (`getAnmMtx`, `getWeightAnmMtx`). This removes the causes of most old bugs:
+   - Room pieces are culled per shape with `shape->hide()`, but the whole room model is still submitted, so we always have the full room.
+   - Off-screen actors are skipped by `fopAcM_cullingCheck`. We bypass it for the scene list only.
+   - No view-space matrices to invert, so no drifting cache keys.
+
+## Milestones
+
+Each one ends with something you can check in-game. Nothing is committed until you have.
+
+### M0. Fresh start
+- Save the old work: commit the uncommitted changes in this repo and in `extern/aurora` to their existing branches, and push both.
+- New `pathtracing` branch from `upstream/main`, with a matching Aurora branch from `f5a0dd4`.
+- Build it, and build `shadow_mod` and `ao_mod`.
+- **Done when:** current upstream runs from your machine with your save.
+
+### M1. DXR inside the game
+- Aurora patches: shared features and native task op. Rerun the probe's checks on the new Dawn version.
+- Mod skeleton: detect DXR, trace one hardcoded triangle, and composite it into the frame.
+- **Done when:** the traced image is stable in-game for 10 minutes, including resize, stage changes and mod reload, with D3D12 validation clean.
+- **If this fails:** fall back to copying buffers across a second D3D12 device. Decide here, before building on it.
+
+### M2. The world in the BVH
+- Decode J3D shapes into triangle buffers. One BVH per rigid shape, reused across instances.
+- Skinned characters: compute skinning, then refit each frame.
+- Follow interpolated matrices so shadows match at high frame rates.
+- Debug views: traced depth against raster depth, instance colours, triangle count.
+- **Done when:** the depth difference view is clean in Ordon, Faron, Hyrule Field and one dungeon, and turning the camera never removes geometry.
+
+### M3. Traced sun and sky
+- Turn off the game's own shadows. Trace sun or moon shadows with a real angular size, plus sky light using the game's sky colours.
+- Temporal accumulation with a basic denoiser.
+- **Done when:** it looks better than the old branch at its best, in the same places.
+
+### M4. Clean materials (the hardest part)
+The game mixes light into its materials. Path tracing needs the surface colour alone.
+- Second TEV evaluation per pixel with lighting neutralised, written to the albedo target.
+- Neutralise the light the environment system writes into TEV registers (`setLightTevColorType_MAJI`).
+- Remove fog from the surface colour and apply it after lighting.
+- Measure how much shading is painted into room vertex colours, and decide per area whether to flatten it.
+- For bounced rays: a material table with base texture, UVs, tint, alpha test and emission.
+- Foliage: alpha-tested hits.
+- **Done when:** the albedo view looks like flat, evenly lit textures in all four test areas.
+
+### M5. Full path tracing
+- Lights from the game: up to 100 point lights, effect lights, dungeon and boss lights, plus emissive surfaces such as lava and flames.
+- Multi-bounce diffuse. ReSTIR for choosing lights and reusing good paths between frames.
+- HDR internally, with exposure and tone mapping before particles and HUD.
+- GX lighting fully off for opaque surfaces.
+- **Done when:** a torch-lit room and an outdoor sunset are both lit only by traced light.
+
+### M6. Clean and fast
+- Motion vectors from previous-frame transforms.
+- Production denoiser: NVIDIA NRD first. With native D3D12 access, DLSS Ray Reconstruction and upscaling become options.
+- Quality presets.
+- **Done when:** 60 fps at 1440p output on the 3080, with no obvious ghosting behind Link.
+
+### M7. The rest of the world
+- Water reflection and refraction, metal and wet surfaces.
+- Grass, flowers and cloth, which are drawn outside J3D and need their own geometry path.
+- Particles and translucents lit by the traced result.
+- Volumetric fog and light shafts.
+
+### M8. Art direction
+- Twilight realm, wolf senses, cutscenes and boss rooms, which rely on impossible lighting.
+- Dungeons with no visible light source, which will be black when lit physically. Add lights per room, or keep a small ambient floor taken from the original palette.
+- A "faithful to physical" slider.
+
+## Main risks
+
+| Risk | Handling |
+|---|---|
+| Texture access: Dawn textures cannot be opened from D3D12 directly | Keep our own decoded copies for ray hits. Watch the 10 GB limit with HD packs |
+| Albedo separation is imperfect on some materials | Per-material overrides by name; rooms already use `MAxx` codes |
+| New Dawn stalls in `QueueSubmit`, seen on an earlier build of the fork | Measure in M1. The old notes describe the symptom and the pin that fixed it |
+| Upstream keeps moving | Small Aurora patch set, everything else in a mod, merge at each milestone |
+| Upstream closes PRs that are primarily AI-generated | This stays in your fork. Check with the maintainers before proposing any part of it |
+
+## Carried over from the old branch
+
+Keep as knowledge, not code: sky dome and backdrop filtering, blend-mode classification of occluders, the
+large-scene test locations, and the temporal and denoise tuning values.
+Do not port: the GX capture hook, CPU BVH builder, WGSL traversal, and the ImGui panels.

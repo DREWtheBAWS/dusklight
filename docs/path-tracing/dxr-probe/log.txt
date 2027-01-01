@@ -1,0 +1,14 @@
+adapter: NVIDIA GeForce RTX 3080
+dawn feature 0x50039 supported: 1
+dawn feature 0x50029 supported: 1
+dawn feature 0x5002b supported: 1
+raytracing tier: 11 (11 = tier 1.1, inline ray queries)  shader model: 0x65
+triangles: 105878
+BLAS build, whole scene: fast-trace 1.15 ms, fast-build 0.72 ms; TLAS 0.036 ms
+shared texture 1920x1080 imported into Dawn
+1080p, 1 sample/pixel, primary + sun shadow, 0 indirect bounce(s): 0.69 ms
+1080p, 1 sample/pixel, primary + sun shadow, 1 indirect bounce(s): 1.54 ms
+1080p, 1 sample/pixel, primary + sun shadow, 2 indirect bounce(s): 1.81 ms
+1080p, 1 sample/pixel, primary + sun shadow, 3 indirect bounce(s): 2.26 ms
+ordering: pixels where DXR missed Dawn's clear = 0, pixels where Dawn missed DXR's write = 0
+device removed reason: 00000000

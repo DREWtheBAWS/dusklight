@@ -12,6 +12,7 @@
 #include "f_op/f_op_camera_mng.h"
 
 #if TARGET_PC
+#include <aurora/gfx.hpp>
 #include "dusk/dvd_asset.hpp"
 #include "dusk/interp/frame_interpolation.h"
 
@@ -634,6 +635,12 @@ static void split_batch(u32& emitted, u32 vtxCount) {
 }
 
 static GXColor blade_amb_color(const dGrass_data_c* blade, const dKy_tevstr_c* tevstr) {
+#if TARGET_PC
+    // Batched blades bake ambient into vertex color; a quarter is neutral for these materials.
+    if (aurora::gfx::unlit()) {
+        return {64, 64, 64, 0xFF};
+    }
+#endif
     GXColor amb;
     amb.a = 0;
 

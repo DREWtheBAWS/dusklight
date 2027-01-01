@@ -1,0 +1,7 @@
+{
+  "id": "dev.drewthebaws.pathtrace_mod",
+  "name": "Path Traced Lighting",
+  "version": "0.1.0",
+  "author": "DREWtheBAWS",
+  "description": "Replaces the game's lighting with hardware path tracing. Needs the D3D12 backend and a ray tracing GPU."
+}

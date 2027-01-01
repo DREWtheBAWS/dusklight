@@ -1,0 +1,53 @@
+#pragma once
+
+#include "frame.hpp"
+
+#include <functional>
+#include <memory>
+#include <string>
+#include <webgpu/webgpu.h>
+
+namespace pt {
+
+struct RendererStats {
+    float skinMs = 0;
+    float buildMs = 0;
+    float traceMs = 0;
+    float denoiseMs = 0;
+    uint32_t triangles = 0;
+    uint32_t blasBuilds = 0;
+};
+
+using ShaderLoader = std::function<bool(const std::string& name, std::string& out)>;
+using LogFn = std::function<void(bool error, const std::string& message)>;
+
+// Owns every D3D12 object. After init, all calls come from the render worker except shutdown,
+// which runs once the worker is idle.
+class Renderer {
+public:
+    Renderer();
+    ~Renderer();
+
+    bool init(void* d3d12Device, void* d3d12Queue, WGPUDevice device, ShaderLoader loader,
+        LogFn log, std::string& error);
+    void shutdown();
+
+    // Any thread. The next frame recompiles the shaders, keeping the old ones on failure.
+    void request_shader_reload();
+
+    // Copies the raster results into textures D3D12 can read.
+    bool encode_inputs(WGPUCommandEncoder encoder, WGPUTexture color, WGPUTexture depth,
+        WGPUTexture normal, WGPUTextureFormat colorFormat, uint32_t width, uint32_t height);
+    // Records and submits the ray tracing work for a frame.
+    void render(FrameData& frame);
+    // The lit image, valid once encode_inputs has succeeded.
+    [[nodiscard]] WGPUTextureView output() const;
+
+    [[nodiscard]] RendererStats stats() const;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> m;
+};
+
+}  // namespace pt

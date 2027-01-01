@@ -1,0 +1,113 @@
+// Shared by every pass. Frame mirrors pt::FrameConstants in src/frame.hpp.
+
+cbuffer Frame : register(b0) {
+    column_major float4x4 WorldFromProj;
+    column_major float4x4 ProjFromWorld;
+    column_major float4x4 PrevProjFromWorld;
+    column_major float4x4 WorldFromView;
+    float3 Eye;
+    uint FrameIndex;
+    float3 PrevEye;
+    uint LightCount;
+    float3 SunDir;
+    float SunAngle;
+    float3 SunColor;
+    uint Bounces;
+    float3 SkyColor;
+    uint DebugView;
+    float3 HorizonColor;
+    float Exposure;
+    float3 Ambient;
+    uint HistoryValid;
+    float3 FogColor;
+    float FogStart;
+    float FogEnd;
+    float NearPlane;
+    uint2 Size;
+    uint Denoise;
+    uint Samples;
+    uint AutoExposure;
+    uint FramePad;
+};
+
+cbuffer Pass : register(b1) {
+    uint PassA;
+    uint PassB;
+    uint PassC;
+    uint PassD;
+};
+
+struct Geom {
+    uint buffer;       // bindless slot of the mesh buffer
+    uint indexOffset;  // bytes
+    uint skinOffset;   // bytes into Skinned, ~0 when rigid
+    uint texture;      // bindless slot, ~0 when untextured
+    uint flags;
+    uint alphaRef;
+    uint matColor;
+    uint pad;
+};
+
+struct Light {
+    float3 pos;
+    float halfDistance;  // where the light has dropped to half
+    float3 color;
+    float shadowRange;  // occluders farther than this are ignored
+    float3 dir;
+    float cosCutoff;  // below -1: not a spot light
+};
+
+#define GEOM_ALPHA_TEST 1
+#define GEOM_VERTEX_COLOR 2
+#define GEOM_CULL_FRONT 4
+#define GEOM_CULL_BACK 8
+#define GEOM_WRAP_SHIFT_S 4  // 0 clamp, 1 repeat, 2 mirror
+#define GEOM_WRAP_SHIFT_T 6
+
+RaytracingAccelerationStructure Scene : register(t0);
+StructuredBuffer<Geom> Geoms : register(t1);
+StructuredBuffer<Light> Lights : register(t2);
+ByteAddressBuffer Skinned : register(t3);
+
+ByteAddressBuffer Buffers[] : register(t0, space1);
+Texture2D<float4> Textures[] : register(t0, space2);
+
+Texture2D<float4> InColor : register(t0, space3);
+Texture2D<float> InDepth : register(t1, space3);
+Texture2D<float4> InNormal : register(t2, space3);
+
+RWTexture2D<float4> Out : register(u0);
+// Internal images. Indices match enum Image in renderer.cpp.
+RWTexture2D<float4> Img[16] : register(u1);
+
+SamplerState LinearWrap : register(s0);
+
+#define IMG_GEO 0             // +frame parity: xyz normal, w view distance (0 = sky)
+#define IMG_RAW_DIRECT 2
+#define IMG_RAW_INDIRECT 3
+#define IMG_HIST_DIRECT 4     // +parity: rgb, w history length
+#define IMG_HIST_INDIRECT 6   // +parity
+#define IMG_MOMENTS 8         // +parity: direct m1 m2, indirect m1 m2
+#define IMG_FILTER_DIRECT 10  // +ping: rgb, variance
+#define IMG_FILTER_INDIRECT 12
+#define IMG_EXPOSURE 14       // one pixel
+
+static const float PI = 3.14159265;
+
+float luma(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
+float3 toLinear(float3 c) { return pow(max(c, 0), 2.2); }
+float3 toGamma(float3 c) { return pow(max(c, 0), 1.0 / 2.2); }
+
+float3 worldAt(float2 uv, float depth) {
+    float4 p = mul(WorldFromProj, float4(uv.x * 2 - 1, 1 - uv.y * 2, depth, 1));
+    return p.xyz / p.w;
+}
+
+float4 unpackColor(uint c) {
+    return float4(c & 255, c >> 8 & 255, c >> 16 & 255, c >> 24) / 255.0;
+}
+
+float3 unpackNormal(uint n) {
+    int3 v = int3(int(n << 22) >> 22, int(n << 12) >> 22, int(n << 2) >> 22);
+    return float3(v) / 511.0;
+}

@@ -733,6 +733,12 @@ static void batch_setup_tev(u32 lightMask) {
 }
 
 static GXColor hana00_amb_color(const dFlower_data_c* flower, const dKy_tevstr_c* tevstr) {
+#if TARGET_PC
+    // Batched blades bake ambient into vertex color; a quarter is neutral for these materials.
+    if (aurora::gfx::unlit()) {
+        return {64, 64, 64, 0xFF};
+    }
+#endif
     GXColor amb = {0, 0, 0, 0xFF};
     if (DEBUG && g_kankyoHIO.navy.grass_adjust_ON != 0) {
         amb.r = g_kankyoHIO.navy.grass_ambcol.r * 2;
@@ -774,6 +780,12 @@ static GXColor hana00_amb_color(const dFlower_data_c* flower, const dKy_tevstr_c
 }
 
 static GXColor hana01_amb_color(int idx, const dKy_tevstr_c* tevstr) {
+#if TARGET_PC
+    // Batched blades bake ambient into vertex color; a quarter is neutral for these materials.
+    if (aurora::gfx::unlit()) {
+        return {64, 64, 64, 0xFF};
+    }
+#endif
     f32 rRate = tevstr->AmbCol.r * 0.03125f;
     if (rRate > 1.0f) {
         rRate = 1.0f;

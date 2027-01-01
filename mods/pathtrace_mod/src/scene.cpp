@@ -1,0 +1,742 @@
+#include "global.h"
+
+#include "scene.hpp"
+
+#include "display_list.hpp"
+#include "gx_texture.hpp"
+
+#include "JSystem/J3DGraphAnimator/J3DModel.h"
+#include "JSystem/J3DGraphAnimator/J3DModelData.h"
+#include "JSystem/J3DGraphBase/J3DDrawBuffer.h"
+#include "JSystem/J3DGraphBase/J3DMaterial.h"
+#include "JSystem/J3DGraphBase/J3DPacket.h"
+#include "JSystem/J3DGraphBase/J3DShape.h"
+#include "JSystem/J3DGraphBase/J3DShapeMtx.h"
+#include "JSystem/J3DGraphBase/J3DTexture.h"
+#include "d/d_com_inf_game.h"
+#include "mods/service.hpp"
+#include "mods/svc/interp.h"
+
+#include <fmt/format.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <unordered_map>
+
+extern const InterpService* svc_interp;
+
+namespace pt {
+namespace {
+
+constexpr uint32_t kEvictAfterFrames = 600;
+constexpr uint32_t kNoShape = 0xFFFFFFFF;
+
+struct CachedShape {
+    uint32_t firstIndex = 0;
+    uint32_t indexCount = 0;
+    bool billboard = false;
+};
+
+struct CachedMesh {
+    uint32_t id = 0;
+    uint64_t signature = 0;
+    uint64_t lastUsed = 0;
+    // Draw matrices the mesh uses; vertices index into this list.
+    std::vector<uint16_t> drawMatrices;
+    std::vector<CachedShape> shapes;
+};
+
+struct CachedTexture {
+    uint32_t id = 0;
+    uint64_t signature = 0;
+    uint64_t lastUsed = 0;
+    bool hasAlpha = false;
+};
+
+struct DrawnShape {
+    J3DModel* model;
+    J3DShape* shape;
+    J3DMaterial* material;
+    J3DTexture* texture;
+    bool packetHidden;
+    int geometry = -1;  // index in the frame, -1 when left out
+};
+
+std::unordered_map<J3DModelData*, CachedMesh> g_meshes;
+std::unordered_map<const void*, CachedTexture> g_textures;
+std::vector<DrawnShape> g_drawn;
+uint32_t g_nextMeshId = 1;
+uint32_t g_nextTextureId = 1;
+uint32_t g_unreadableLists = 0;
+uint64_t g_frame = 0;
+
+uint64_t hash_bytes(uint64_t h, const void* data, size_t size) {
+    const auto* p = static_cast<const uint8_t*>(data);
+    for (size_t i = 0; i < size; ++i) {
+        h = (h ^ p[i]) * 1099511628211ull;
+    }
+    return h;
+}
+
+template <typename T>
+uint64_t hash_value(uint64_t h, const T& value) {
+    return hash_bytes(h, &value, sizeof(value));
+}
+
+// Hashes a few evenly spread chunks: heaps get reused between stages, so a pointer alone is not
+// enough to identify a resource.
+uint64_t hash_samples(uint64_t h, const void* data, size_t size) {
+    constexpr size_t kChunk = 32;
+    constexpr size_t kChunks = 8;
+    if (data == nullptr || size == 0) {
+        return h;
+    }
+    if (size <= kChunk * kChunks) {
+        return hash_bytes(h, data, size);
+    }
+    for (size_t i = 0; i < kChunks; ++i) {
+        h = hash_bytes(
+            h, static_cast<const uint8_t*>(data) + (size - kChunk) * i / (kChunks - 1), kChunk);
+    }
+    return h;
+}
+
+struct AttrFormat {
+    GXCompType type = GX_F32;
+    uint32_t count = 0;
+    uint32_t stride = 0;
+    uint32_t num = 0;
+    float scale = 1.0f;
+    const uint8_t* data = nullptr;
+};
+
+uint32_t comp_size(GXCompType type) {
+    return type == GX_F32 ? 4 : (type == GX_S16 || type == GX_U16) ? 2 : 1;
+}
+
+AttrFormat attr_format(J3DVertexData& data, GXAttr attr, const void* array) {
+    AttrFormat out;
+    out.data = static_cast<const uint8_t*>(array);
+    if (array == nullptr) {
+        return out;
+    }
+    for (const GXVtxAttrFmtList* fmt = data.getVtxAttrFmtList();
+        fmt != nullptr && fmt->attr != GX_VA_NULL; ++fmt)
+    {
+        if (fmt->attr != attr) {
+            continue;
+        }
+        out.type = fmt->type;
+        out.stride = data.getVtxArrStride(attr);
+        out.num = data.getVtxArrNum(attr);
+        out.count = out.stride / std::max(comp_size(fmt->type), 1u);
+        out.scale = fmt->type == GX_F32 ? 1.0f : 1.0f / static_cast<float>(1u << fmt->frac);
+        if (attr == GX_VA_NRM && fmt->type != GX_F32) {
+            // Normals ignore frac.
+            out.scale = fmt->type == GX_S8 ? 1.0f / 64.0f : 1.0f / 16384.0f;
+        }
+        return out;
+    }
+    out.data = nullptr;
+    return out;
+}
+
+void read_floats(const AttrFormat& fmt, uint32_t index, float* out, uint32_t count) {
+    if (fmt.data == nullptr || index >= fmt.num) {
+        return;
+    }
+    const uint8_t* p = fmt.data + static_cast<size_t>(index) * fmt.stride;
+    count = std::min(count, fmt.count);
+    for (uint32_t i = 0; i < count; ++i) {
+        switch (fmt.type) {
+        case GX_F32:
+            std::memcpy(&out[i], p + i * 4, 4);
+            break;
+        case GX_S16: {
+            int16_t v;
+            std::memcpy(&v, p + i * 2, 2);
+            out[i] = static_cast<float>(v) * fmt.scale;
+            break;
+        }
+        case GX_U16: {
+            uint16_t v;
+            std::memcpy(&v, p + i * 2, 2);
+            out[i] = static_cast<float>(v) * fmt.scale;
+            break;
+        }
+        case GX_S8:
+            out[i] = static_cast<float>(static_cast<int8_t>(p[i])) * fmt.scale;
+            break;
+        default:
+            out[i] = static_cast<float>(p[i]) * fmt.scale;
+            break;
+        }
+    }
+}
+
+uint32_t read_color(const AttrFormat& fmt, uint32_t index) {
+    if (fmt.data == nullptr || index >= fmt.num) {
+        return 0xFFFFFFFF;
+    }
+    const uint8_t* p = fmt.data + static_cast<size_t>(index) * fmt.stride;
+    switch (static_cast<int>(fmt.type)) {
+    case GX_RGB8:
+    case GX_RGBX8:
+        return p[0] | p[1] << 8 | p[2] << 16 | 0xFF000000u;
+    case GX_RGBA8:
+        return p[0] | p[1] << 8 | p[2] << 16 | static_cast<uint32_t>(p[3]) << 24;
+    case GX_RGB565: {
+        uint16_t v;
+        std::memcpy(&v, p, 2);
+        const uint32_t r = v >> 11 & 31;
+        const uint32_t g = v >> 5 & 63;
+        const uint32_t b = v & 31;
+        return (r << 3 | r >> 2) | (g << 2 | g >> 4) << 8 | (b << 3 | b >> 2) << 16 | 0xFF000000u;
+    }
+    default:
+        return 0xFFFFFFFF;
+    }
+}
+
+uint32_t pack_normal(const float n[3]) {
+    const float length = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+    if (!(length > 1e-6f)) {
+        return 0;
+    }
+    uint32_t out = 0;
+    for (int i = 0; i < 3; ++i) {
+        const auto v = static_cast<int32_t>(std::lround(n[i] / length * 511.0f));
+        out |= (static_cast<uint32_t>(v) & 0x3FF) << (i * 10);
+    }
+    return out;
+}
+
+bool has_attr(const GXVtxDescList* desc, GXAttr attr) {
+    for (; desc != nullptr && desc->attr != GX_VA_NULL; ++desc) {
+        if (desc->attr == attr) {
+            return desc->type != GX_NONE;
+        }
+    }
+    return false;
+}
+
+void build_mesh(J3DModelData* modelData, CachedMesh& cached, MeshUpload& upload) {
+    J3DVertexData& vtx = modelData->getVertexData();
+    const AttrFormat pos = attr_format(vtx, GX_VA_POS, vtx.getVtxPosArray());
+    const AttrFormat nrm = attr_format(vtx, GX_VA_NRM, vtx.getVtxNrmArray());
+    const AttrFormat col = attr_format(vtx, GX_VA_CLR0, vtx.getVtxColorArray(0));
+    const AttrFormat tex = attr_format(vtx, GX_VA_TEX0, vtx.getVtxTexCoordArray(0));
+
+    std::unordered_map<uint16_t, uint32_t> matrixSlots;
+    const auto matrix_slot = [&](uint16_t drawMtx) {
+        const auto [it, inserted] =
+            matrixSlots.emplace(drawMtx, static_cast<uint32_t>(cached.drawMatrices.size()));
+        if (inserted) {
+            cached.drawMatrices.push_back(drawMtx);
+        }
+        return it->second;
+    };
+
+    cached.shapes.resize(modelData->getShapeNum());
+    for (uint16_t s = 0; s < modelData->getShapeNum(); ++s) {
+        J3DShape* shape = modelData->getShapeNodePointer(s);
+        CachedShape& out = cached.shapes[s];
+        out.firstIndex = static_cast<uint32_t>(upload.indices.size());
+        if (shape == nullptr || pos.data == nullptr) {
+            continue;
+        }
+        const GXVtxDescList* desc = shape->getVtxDesc();
+        const bool perVertexMtx = has_attr(desc, GX_VA_PNMTXIDX);
+        const bool hasNrm = has_attr(desc, GX_VA_NRM) && nrm.data != nullptr;
+        const bool hasCol = has_attr(desc, GX_VA_CLR0);
+        const bool hasTex = has_attr(desc, GX_VA_TEX0);
+
+        // Matrix slots persist from one group to the next unless overwritten (0xFFFF).
+        uint16_t slots[10]{};
+        for (uint16_t g = 0; g < shape->getMtxGroupNum(); ++g) {
+            J3DShapeMtx* mtx = shape->getShapeMtx(g);
+            J3DShapeDraw* draw = shape->getShapeDraw(g);
+            if (mtx == nullptr || draw == nullptr) {
+                continue;
+            }
+            const u32 type = mtx->getType();
+            if (type == 'SMBB' || type == 'SMYB') {
+                out.billboard = true;
+                break;
+            }
+            for (uint16_t i = 0; i < std::min<uint16_t>(mtx->getUseMtxNum(), 10); ++i) {
+                const uint16_t index = mtx->getUseMtxIndex(i);
+                if (index != 0xFFFF) {
+                    slots[i] = index;
+                }
+            }
+
+            DlReader reader{draw->getDisplayList(), draw->getDisplayListSize(), desc};
+            while (const auto cmd = reader.next()) {
+                const DlDraw& d = *cmd;
+                const auto base = static_cast<uint32_t>(upload.vertices.size());
+                for (uint32_t v = 0; v < d.vtxCount; ++v) {
+                    Vertex vertex{};
+                    vertex.color = 0xFFFFFFFF;
+                    read_floats(pos, reader.attr_index(d, v, GX_VA_POS), vertex.pos, 3);
+                    if (hasNrm) {
+                        float n[3]{};
+                        read_floats(nrm, reader.attr_index(d, v, GX_VA_NRM), n, 3);
+                        vertex.nrm = pack_normal(n);
+                    }
+                    if (hasCol) {
+                        vertex.color = read_color(col, reader.attr_index(d, v, GX_VA_CLR0));
+                    }
+                    if (hasTex) {
+                        read_floats(tex, reader.attr_index(d, v, GX_VA_TEX0), vertex.uv, 2);
+                    }
+                    const uint32_t slot =
+                        perVertexMtx ?
+                            std::min<uint32_t>(reader.attr_index(d, v, GX_VA_PNMTXIDX) / 3, 9) :
+                            0;
+                    vertex.mtx = matrix_slot(slots[slot]);
+                    upload.vertices.push_back(vertex);
+                }
+                const auto triangle = [&](uint32_t a, uint32_t b, uint32_t c) {
+                    if (a != b && b != c && a != c && a < d.vtxCount && b < d.vtxCount &&
+                        c < d.vtxCount)
+                    {
+                        upload.indices.push_back(base + a);
+                        upload.indices.push_back(base + b);
+                        upload.indices.push_back(base + c);
+                    }
+                };
+                if (d.indexCount != 0) {
+                    for (uint32_t i = 0; i + 2 < d.indexCount; i += 3) {
+                        triangle(
+                            reader.index(d, i), reader.index(d, i + 1), reader.index(d, i + 2));
+                    }
+                } else {
+                    aurora::gx::dl::expand_triangles(
+                        d.prim, static_cast<u16>(d.vtxCount), triangle);
+                }
+            }
+            if (reader.failed()) {
+                ++g_unreadableLists;
+            }
+        }
+        out.indexCount = static_cast<uint32_t>(upload.indices.size()) - out.firstIndex;
+    }
+}
+
+CachedMesh& get_mesh(J3DModelData* modelData, FrameData& frame) {
+    J3DVertexData& vtx = modelData->getVertexData();
+    uint64_t signature = 14695981039346656037ull;
+    signature = hash_value(signature, modelData->getShapeNum());
+    signature = hash_value(signature, vtx.getVtxNum());
+    signature = hash_value(signature, vtx.getVtxPosArray());
+    if (vtx.getVtxPosArray() != nullptr) {
+        signature = hash_samples(signature, vtx.getVtxPosArray(), vtx.getVtxArrByteSize(GX_VA_POS));
+    }
+
+    CachedMesh& mesh = g_meshes[modelData];
+    if (mesh.id == 0 || mesh.signature != signature) {
+        if (mesh.id != 0) {
+            frame.removedMeshes.push_back(mesh.id);
+        }
+        mesh = {};
+        mesh.id = g_nextMeshId++;
+        mesh.signature = signature;
+        MeshUpload upload;
+        upload.id = mesh.id;
+        build_mesh(modelData, mesh, upload);
+        frame.meshes.push_back(std::move(upload));
+    }
+    mesh.lastUsed = g_frame;
+    return mesh;
+}
+
+const CachedTexture* get_texture(J3DTexture* texture, uint16_t index, FrameData& frame) {
+    if (texture == nullptr || index >= texture->getNum()) {
+        return nullptr;
+    }
+    const ResTIMG* timg = texture->getResTIMG(index);
+    const uint8_t* image = texture->getImgDataPtr(index);
+    if (timg == nullptr || image == nullptr) {
+        return nullptr;
+    }
+    const uint32_t width = timg->width;
+    const uint32_t height = timg->height;
+    const uint32_t size = gx_texture_size(timg->format, width, height);
+    if (size == 0 || width > 2048 || height > 2048) {
+        return nullptr;
+    }
+    uint64_t signature = 14695981039346656037ull;
+    signature = hash_value(signature, width);
+    signature = hash_value(signature, height);
+    signature = hash_value(signature, timg->format);
+    signature = hash_samples(signature, image, size);
+
+    CachedTexture& cached = g_textures[image];
+    if (cached.id == 0 || cached.signature != signature) {
+        if (cached.id != 0) {
+            frame.removedTextures.push_back(cached.id);
+        }
+        cached = {};
+        cached.signature = signature;
+        // The offsets are relative to the header the image pointer was derived from.
+        const uint8_t* header = image - static_cast<int32_t>(timg->imageOffset);
+        const uint8_t* palette =
+            timg->indexTexture != 0 ? header + static_cast<int32_t>(timg->paletteOffset) : nullptr;
+        TextureUpload upload;
+        upload.rgba =
+            decode_gx_texture(timg->format, width, height, image, timg->colorFormat, palette);
+        if (upload.rgba.empty()) {
+            return nullptr;
+        }
+        for (size_t i = 3; i < upload.rgba.size(); i += 4) {
+            if (upload.rgba[i] < 250) {
+                cached.hasAlpha = true;
+                break;
+            }
+        }
+        cached.id = upload.id = g_nextTextureId++;
+        upload.width = width;
+        upload.height = height;
+        frame.textures.push_back(std::move(upload));
+    }
+    cached.lastUsed = g_frame;
+    return &cached;
+}
+
+void resolve_interpolated(MtxP source, Mtx out) {
+    InterpMtx replacement;
+    if (svc_interp != nullptr && svc_interp->lookup_replacement_mtx(source, replacement)) {
+        std::memcpy(out, replacement, sizeof(Mtx));
+    } else {
+        std::memcpy(out, source, sizeof(Mtx));
+    }
+}
+
+bool model_matrix(J3DModel* model, uint16_t drawMtx, const Mtx* base, Matrix34& out) {
+    J3DModelData* data = model->getModelData();
+    if (drawMtx >= data->getDrawMtxNum()) {
+        return false;
+    }
+    Mtx world;
+    const uint16_t index = data->getDrawMtxIndex(drawMtx);
+    resolve_interpolated(data->getDrawMtxFlag(drawMtx) == 0 ? model->getAnmMtx(index) :
+                                                              model->getWeightAnmMtx(index),
+        world);
+    if (base != nullptr) {
+        MTXConcat(*base, world, world);
+    }
+    float sum = 0.0f;
+    for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 4; ++c) {
+            out.m[r][c] = world[r][c];
+            sum += std::abs(world[r][c]);
+        }
+    }
+    return std::isfinite(sum) && sum < 1e8f;
+}
+
+void collect_buffer(J3DDrawBuffer* buffer) {
+    if (buffer == nullptr || buffer->mpBuffer == nullptr) {
+        return;
+    }
+    for (u32 i = 0; i < buffer->getEntryTableSize(); ++i) {
+        for (J3DPacket* packet = buffer->mpBuffer[i]; packet != nullptr;
+            packet = packet->getNextPacket())
+        {
+            auto* mat = dynamic_cast<J3DMatPacket*>(packet);
+            if (mat == nullptr) {
+                continue;
+            }
+            for (J3DShapePacket* sp = mat->getShapePacket(); sp != nullptr;
+                sp = static_cast<J3DShapePacket*>(sp->getNextPacket()))
+            {
+                if (sp->getModel() != nullptr && sp->getShape() != nullptr) {
+                    g_drawn.push_back({sp->getModel(), sp->getShape(), mat->getMaterial(),
+                        mat->mpTexture, sp->checkFlag(J3DShpFlag_Hidden)});
+                }
+            }
+        }
+    }
+}
+
+// Blended layers that leave depth alone: painted onto the surface behind them, not solid.
+bool is_decal(J3DMaterial* material) {
+    J3DPEBlock* pe = material != nullptr ? material->getPEBlock() : nullptr;
+    if (pe == nullptr || pe->getZMode() == nullptr || pe->getBlend() == nullptr) {
+        return false;
+    }
+    return pe->getZMode()->getUpdateEnable() == 0 && pe->getBlend()->getBlendMode() == GX_BM_BLEND;
+}
+
+Geometry make_geometry(const DrawnShape& drawn, const CachedShape& shape, FrameData& frame) {
+    Geometry geometry{};
+    geometry.firstIndex = shape.firstIndex;
+    geometry.indexCount = shape.indexCount;
+    geometry.matColor = 0xFFFFFFFF;
+
+    J3DMaterial* material = drawn.material;
+    if (material == nullptr) {
+        return geometry;
+    }
+    if (J3DColorChan* chan = material->getColorChan(0); chan != nullptr && chan->getMatSrc() != 0) {
+        geometry.flags |= GeomVertexColor;
+    } else if (const J3DGXColor* color = material->getMatColor(0)) {
+        geometry.matColor =
+            color->r | color->g << 8 | color->b << 16 | static_cast<uint32_t>(color->a) << 24;
+    }
+
+    if (J3DColorBlock* color = material->getColorBlock()) {
+        const u8 cull = color->getCullMode();
+        geometry.flags |= cull == GX_CULL_FRONT ? GeomCullFront :
+                          cull == GX_CULL_BACK  ? GeomCullBack :
+                                                  0;
+    }
+
+    // The first stage that samples a texture is the base color in nearly every material.
+    const CachedTexture* texture = nullptr;
+    if (J3DTevBlock* tev = material->getTevBlock()) {
+        for (u32 stage = 0; stage < tev->getTevStageNum() && texture == nullptr; ++stage) {
+            const J3DTevOrder* order = tev->getTevOrder(stage);
+            if (order == nullptr || order->getTexMap() >= 8) {
+                continue;
+            }
+            const u16 texNo = tev->getTexNo(order->getTexMap());
+            if (texNo != 0xFFFF) {
+                texture = get_texture(drawn.texture, texNo, frame);
+                if (texture != nullptr) {
+                    const ResTIMG* timg = drawn.texture->getResTIMG(texNo);
+                    geometry.flags |= (timg->wrapS & 3) << GeomWrapShiftS | (timg->wrapT & 3)
+                                                                                << GeomWrapShiftT;
+                }
+            }
+        }
+    }
+    if (texture != nullptr) {
+        geometry.texture = texture->id;
+    }
+
+    J3DPEBlock* pe = material->getPEBlock();
+    J3DAlphaComp* alpha = pe != nullptr ? pe->getAlphaComp() : nullptr;
+    if (alpha != nullptr && texture != nullptr && texture->hasAlpha &&
+        (alpha->getComp0() == GX_GREATER || alpha->getComp0() == GX_GEQUAL))
+    {
+        geometry.flags |= GeomAlphaTest;
+        geometry.alphaRef = alpha->getRef0();
+    }
+    return geometry;
+}
+
+void evict_unused(FrameData& frame) {
+    for (auto it = g_meshes.begin(); it != g_meshes.end();) {
+        if (g_frame - it->second.lastUsed > kEvictAfterFrames) {
+            frame.removedMeshes.push_back(it->second.id);
+            it = g_meshes.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    for (auto it = g_textures.begin(); it != g_textures.end();) {
+        if (g_frame - it->second.lastUsed > kEvictAfterFrames) {
+            if (it->second.id != 0) {
+                frame.removedTextures.push_back(it->second.id);
+            }
+            it = g_textures.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+}  // namespace
+
+void reset_scene() {
+    g_meshes.clear();
+    g_textures.clear();
+    g_drawn.clear();
+}
+
+void capture_scene(FrameData& frame, SceneStats& stats) {
+    ++g_frame;
+    g_drawn.clear();
+    auto& lists = g_dComIfG_gameInfo.drawlist;
+    for (J3DDrawBuffer* buffer : {lists.mDrawBuffers[dDlst_list_c::DB_OPA_LIST_BG],
+             lists.mDrawBuffers[dDlst_list_c::DB_OPA_LIST_DARK_BG],
+             lists.mDrawBuffers[dDlst_list_c::DB_LIST_MIDDLE],
+             lists.mDrawBuffers[dDlst_list_c::DB_OPA_LIST],
+             lists.mDrawBuffers[dDlst_list_c::DB_OPA_LIST_DARK],
+             lists.mDrawBuffers[dDlst_list_c::DB_OPA_LIST_PACKET]})
+    {
+        collect_buffer(buffer);
+    }
+    std::stable_sort(g_drawn.begin(), g_drawn.end(), [](const DrawnShape& a, const DrawnShape& b) {
+        return a.model != b.model ? a.model < b.model : a.shape->getIndex() < b.shape->getIndex();
+    });
+
+    for (size_t i = 0; i < g_drawn.size();) {
+        J3DModel* model = g_drawn[i].model;
+        size_t end = i;
+        while (end < g_drawn.size() && g_drawn[end].model == model) {
+            ++end;
+        }
+        const size_t begin = std::exchange(i, end);
+        J3DModelData* data = model->getModelData();
+        if (data == nullptr || model->getMtxBuffer() == nullptr) {
+            ++stats.skippedOther;
+            continue;
+        }
+        if (model->isCpuSkinningOn()) {
+            ++stats.skippedCpuSkinned;
+            continue;
+        }
+
+        Mtx base;
+        const Mtx* basePtr = nullptr;
+        const u32 calcMode = model->getMtxCalcMode();
+        if (calcMode == 2) {
+            Mtx identity;
+            MTXIdentity(identity);
+            J3DCalcViewBaseMtx(identity, *model->getBaseScale(), model->getBaseTRMtx(), base);
+            basePtr = &base;
+        } else if (calcMode != 0) {
+            ++stats.skippedOther;
+            continue;
+        }
+
+        const CachedMesh& mesh = get_mesh(data, frame);
+        if (model->getVertexBuffer()->getCurrentVtxPos() != data->getVertexData().getVtxPosArray())
+        {
+            ++stats.morphed;
+        }
+
+        Instance instance{};
+        instance.mesh = mesh.id;
+        instance.firstGeometry = static_cast<uint32_t>(frame.geometries.size());
+        uint32_t lastShape = kNoShape;
+        for (size_t k = begin; k < end; ++k) {
+            const uint16_t index = g_drawn[k].shape->getIndex();
+            if (index >= mesh.shapes.size() || index == lastShape) {
+                continue;
+            }
+            lastShape = index;
+            const CachedShape& shape = mesh.shapes[index];
+            if (shape.billboard) {
+                ++stats.skippedBillboards;
+                continue;
+            }
+            if (shape.indexCount == 0) {
+                continue;
+            }
+            if (is_decal(g_drawn[k].material)) {
+                ++stats.skippedDecals;
+                continue;
+            }
+            g_drawn[k].geometry = static_cast<int>(frame.geometries.size());
+            frame.geometries.push_back(make_geometry(g_drawn[k], shape, frame));
+            stats.triangles += shape.indexCount / 3;
+            ++stats.shapes;
+        }
+        instance.geometryCount =
+            static_cast<uint32_t>(frame.geometries.size()) - instance.firstGeometry;
+        if (instance.geometryCount == 0) {
+            continue;
+        }
+
+        instance.firstMatrix = static_cast<uint32_t>(frame.matrices.size());
+        instance.matrixCount = static_cast<uint32_t>(mesh.drawMatrices.size());
+        bool valid = instance.matrixCount > 0;
+        for (const uint16_t drawMtx : mesh.drawMatrices) {
+            Matrix34 matrix{};
+            valid = model_matrix(model, drawMtx, basePtr, matrix) && valid;
+            frame.matrices.push_back(matrix);
+        }
+        if (!valid) {
+            frame.geometries.resize(instance.firstGeometry);
+            frame.matrices.resize(instance.firstMatrix);
+            ++stats.skippedOther;
+            continue;
+        }
+        frame.instances.push_back(instance);
+        ++stats.models;
+        if (instance.matrixCount > 1) {
+            ++stats.skinned;
+        }
+    }
+
+    evict_unused(frame);
+    stats.meshesCached = static_cast<uint32_t>(g_meshes.size());
+    stats.texturesCached = static_cast<uint32_t>(g_textures.size());
+    stats.unreadableLists = g_unreadableLists;
+}
+
+void dump_scene(const float eye[3], void (*print)(const std::string&)) {
+    for (const DrawnShape& d : g_drawn) {
+        const Vec& lo = *d.shape->getMin();
+        const Vec& hi = *d.shape->getMax();
+        Vec center{(lo.x + hi.x) / 2, (lo.y + hi.y) / 2, (lo.z + hi.z) / 2};
+        Vec world;
+        MTXMultVec(d.model->getBaseTRMtx(), &center, &world);
+        std::string line = fmt::format("geom {} shape {} of {} at {:.0f},{:.0f},{:.0f} size {:.0f} "
+                                       "packetHidden {}",
+            d.geometry, static_cast<int>(d.shape->getIndex()), fmt::ptr(d.model), world.x - eye[0],
+            world.y - eye[1], world.z - eye[2], std::max({hi.x - lo.x, hi.y - lo.y, hi.z - lo.z}),
+            d.packetHidden);
+        if (J3DMaterial* m = d.material) {
+            line += fmt::format(" mat {}", static_cast<int>(m->getIndex()));
+            if (JUTNameTab* names = d.model->getModelData()->getMaterialName()) {
+                line += fmt::format(" '{}'", names->getName(static_cast<int>(m->getIndex())));
+            }
+            if (J3DColorChan* c = m->getColorChan(0))
+                line += fmt::format(" colorSrc {}", c->getMatSrc());
+            if (J3DColorChan* c = m->getColorChan(1))
+                line += fmt::format(" alphaSrc {}", c->getMatSrc());
+            if (J3DGXColor* c = m->getMatColor(0))
+                line += fmt::format(" matAlpha {}", c->a);
+            if (J3DPEBlock* pe = m->getPEBlock()) {
+                if (J3DAlphaComp* a = pe->getAlphaComp()) {
+                    line += fmt::format(" alpha {}:{} op{} {}:{}", a->getComp0(), a->getRef0(),
+                        a->getOp(), a->getComp1(), a->getRef1());
+                }
+                if (pe->getZMode())
+                    line += fmt::format(" zwrite {}", pe->getZMode()->getUpdateEnable());
+                if (pe->getBlend())
+                    line +=
+                        fmt::format(" blend {}", static_cast<int>(pe->getBlend()->getBlendMode()));
+            }
+            if (J3DColorBlock* c = m->getColorBlock())
+                line += fmt::format(" cull {}", c->getCullMode());
+            if (J3DTevBlock* t = m->getTevBlock()) {
+                for (u32 s = 0; s < t->getTevStageNum(); ++s) {
+                    J3DTevOrder* o = t->getTevOrder(s);
+                    J3DTevStage* v = t->getTevStage(s);
+                    if (o == nullptr || v == nullptr)
+                        continue;
+                    const int ab = v->mTevAlphaAB, sw = v->mTevSwapModeInfo;
+                    line += fmt::format(" [map{} coord{} a{} b{} c{} d{} op{:x} cab{:x} ccd{:x}]",
+                        static_cast<int>(o->getTexMap()), static_cast<int>(o->mTexCoord), ab >> 5,
+                        ab >> 2 & 7, (ab & 3) << 1 | sw >> 7, sw >> 4 & 7,
+                        static_cast<int>(v->mTevAlphaOp), static_cast<int>(v->mTevColorAB),
+                        static_cast<int>(v->mTevColorCD));
+                }
+            }
+            if (J3DTevBlock* t = m->getTevBlock()) {
+                for (u32 s = 0; s < t->getTevStageNum(); ++s)
+                    line += fmt::format(" ksel{:x}", static_cast<int>(t->getTevKAlphaSel(s)));
+                for (u32 s = 0; s < 4; ++s)
+                    if (J3DGXColor* k = t->getTevKColor(s))
+                        line += fmt::format(" k{}a{}", s, static_cast<int>(k->a));
+            }
+            if (J3DTexGenBlock* g = m->getTexGenBlock()) {
+                for (u32 s = 0; s < g->getTexGenNum(); ++s) {
+                    if (J3DTexCoord* c = g->getTexCoord(s))
+                        line += fmt::format(" gen{}:src{}mtx{}", s, static_cast<int>(c->mTexGenSrc),
+                            static_cast<int>(c->mTexGenMtx));
+                }
+            }
+        }
+        print(line);
+    }
+}
+
+}  // namespace pt

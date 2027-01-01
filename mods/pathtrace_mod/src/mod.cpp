@@ -1,0 +1,836 @@
+// Path traced lighting.
+//
+// The game still draws its opaque scene, but unlit: the color buffer becomes surface color. The
+// same draw lists are turned into a ray tracing scene, and the lighting is path traced on the GPU
+// through native D3D12 on the renderer's own device, denoised, multiplied back over the surface
+// color and written into the frame before the translucent passes.
+//
+//   game thread    scene.cpp     draw lists -> FrameData
+//   render worker  renderer.cpp  FrameData  -> lit image
+
+#include "global.h"
+
+#include "JSystem/J3DU/J3DUClipper.h"
+#include "d/d_com_inf_game.h"
+#include "d/d_kankyo.h"
+#include "d/d_kankyo_rain.h"
+#include "mods/service.hpp"
+#include "mods/svc/camera.h"
+#include "mods/svc/config.h"
+#include "mods/svc/gfx.h"
+#include "mods/svc/hook.h"
+#include "mods/svc/hook.hpp"
+#include "mods/svc/interp.h"
+#include "mods/svc/log.h"
+#include "mods/svc/resource.h"
+#include "mods/svc/ui.h"
+
+#include "dev.hpp"
+#include "renderer.hpp"
+#include "scene.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <deque>
+#include <dolphin/pad.h>
+#include <fmt/format.h>
+#include <mutex>
+#include <webgpu/webgpu.h>
+
+DEFINE_MOD();
+IMPORT_SERVICE(LogService, svc_log);
+IMPORT_SERVICE(ConfigService, svc_config);
+IMPORT_SERVICE(ResourceService, svc_resource);
+IMPORT_SERVICE(UiService, svc_ui);
+IMPORT_SERVICE(GfxService, svc_gfx);
+IMPORT_SERVICE(CameraService, svc_camera);
+IMPORT_SERVICE(HookService, svc_hook);
+IMPORT_SERVICE(InterpService, svc_interp);
+
+namespace {
+
+// Turning off the game's own shadows and its frustum culling: things behind the camera still block
+// and bounce light.
+DEFINE_HOOK(&dDlst_shadowControl_c::imageDraw, GameShadowImageDraw);
+DEFINE_HOOK(&dDlst_shadowControl_c::draw, GameShadowDraw);
+DEFINE_HOOK(&drawCloudShadow, CloudShadowDraw);
+DEFINE_HOOK(&PADRead, PadRead);
+DEFINE_HOOK(static_cast<int (J3DUClipper::*)(f32 const (*)[4], Vec, f32) const>(&J3DUClipper::clip),
+    ClipperSphereClip);
+DEFINE_HOOK(
+    static_cast<int (J3DUClipper::*)(f32 const (*)[4], Vec*, Vec*) const>(&J3DUClipper::clip),
+    ClipperBoxClip);
+
+struct Option {
+    const char* name;
+    ConfigVarHandle var = 0;
+};
+
+struct Options {
+    Option enabled{"effectEnabled"};
+    Option bounces{"bounces"};
+    Option samples{"samples"};
+    Option denoise{"denoise"};
+    Option sun{"sun"};
+    Option sky{"sky"};
+    Option exposure{"exposure"};
+    Option autoExposure{"autoExposure"};
+    Option debugView{"debugView"};
+};
+
+struct TracePayload {
+    uint64_t frame;
+    WGPUTexture color;
+    WGPUTexture depth;
+    WGPUTexture normal;
+    WGPUTextureFormat colorFormat;
+    uint32_t width;
+    uint32_t height;
+};
+static_assert(sizeof(TracePayload) <= GFX_INLINE_DRAW_PAYLOAD_SIZE);
+
+Options g_options;
+pt::Renderer g_renderer;
+bool g_ready = false;
+bool g_unlit = false;
+bool g_normalsAvailable = false;
+
+GfxDeviceInfo g_deviceInfo = GFX_DEVICE_INFO_INIT;
+GfxComputeTypeHandle g_traceType = 0;
+GfxDrawTypeHandle g_compositeType = 0;
+GfxStageHookHandle g_sceneBeginHook = 0;
+GfxStageHookHandle g_afterOpaqueHook = 0;
+UiWindowHandle g_controlsWindow = 0;
+
+std::string g_compositeSource;
+WGPURenderPipeline g_compositePipeline = nullptr;
+WGPUBindGroupLayout g_compositeLayout = nullptr;
+uint64_t g_compositeKey = 0;
+
+std::mutex g_pendingMutex;
+std::deque<std::unique_ptr<pt::FrameData>> g_pending;
+std::unique_ptr<pt::FrameData> g_building;
+uint64_t g_frameId = 0;
+CameraInfo g_previousCamera = CAMERA_INFO_INIT;
+bool g_havePreviousCamera = false;
+pt::SceneStats g_stats;
+
+bool get_bool(const Option& option, bool fallback) {
+    bool value = fallback;
+    if (option.var == 0 || svc_config->get_bool(mod_ctx, option.var, &value) != MOD_OK) {
+        value = fallback;
+    }
+    long long number = value ? 1 : 0;
+    pt::dev::override_option(option.name, number);
+    return number != 0;
+}
+
+int64_t get_int(const Option& option, int64_t fallback, int64_t low, int64_t high) {
+    int64_t value = fallback;
+    if (option.var == 0 || svc_config->get_int(mod_ctx, option.var, &value) != MOD_OK) {
+        value = fallback;
+    }
+    long long number = value;
+    pt::dev::override_option(option.name, number);
+    return std::clamp<int64_t>(number, low, high);
+}
+
+bool active() {
+    return g_ready && g_normalsAvailable && get_bool(g_options.enabled, true);
+}
+
+// ---- lighting inputs ---------------------------------------------------------------------------
+
+struct Color {
+    float r, g, b;
+};
+
+Color to_linear(const GXColorS10& c, float scale) {
+    const auto channel = [&](int v) {
+        return std::pow(std::clamp(static_cast<float>(v) / 255.0f, 0.0f, 4.0f), 2.2f) * scale;
+    };
+    return {channel(c.r), channel(c.g), channel(c.b)};
+}
+
+void store(float out[3], const Color& c) {
+    out[0] = c.r;
+    out[1] = c.g;
+    out[2] = c.b;
+}
+
+float wrap_daytime(float daytime) {
+    if (!std::isfinite(daytime)) {
+        return 180.0f;
+    }
+    const float wrapped = std::fmod(daytime, 360.0f);
+    return wrapped < 0.0f ? wrapped + 360.0f : wrapped;
+}
+
+// Same path as dScnKy_env_light_c::setSunpos, as a direction towards the light.
+void sun_direction(float daytime, float out[3]) {
+    daytime = wrap_daytime(daytime);
+    float angle;
+    if (daytime >= 90.0f && daytime <= 270.0f) {
+        angle = (daytime - 90.0f) / 180.0f * 150.0f + 105.0f;
+    } else {
+        const float late = daytime < 90.0f ? daytime + 360.0f : daytime;
+        angle = (late - 270.0f) / 180.0f * 210.0f + 255.0f;
+        if (angle > 360.0f) {
+            angle -= 360.0f;
+        }
+    }
+    const float radians = angle * 3.14159265f / 180.0f;
+    const float x = std::sin(radians) * 80000.0f;
+    const float y = -std::cos(radians) * 80000.0f;
+    const float z = std::cos(radians) * -48000.0f;
+    const float length = std::sqrt(x * x + y * y + z * z);
+    // Never near the horizon, where every hill would shadow the whole world.
+    const float up = std::max(y / length, 0.3f);
+    const float again = std::sqrt((x * x + z * z) / (length * length) + up * up);
+    out[0] = x / length / again;
+    out[1] = up / again;
+    out[2] = z / length / again;
+}
+
+// The game computes texture * 4 * (ambient + lights) on gamma-encoded values. This gives the linear
+// light level that has the same effect.
+Color game_light(int r, int g, int b, float scale) {
+    const auto channel = [&](int v) {
+        return std::pow(std::clamp(static_cast<float>(v), 0.0f, 255.0f) * 4.0f / 255.0f, 2.2f) *
+               scale;
+    };
+    return {channel(r), channel(g), channel(b)};
+}
+
+float luminance(const Color& c) {
+    return 0.2126f * c.r + 0.7152f * c.g + 0.0722f * c.b;
+}
+
+constexpr float kNoSpot = -2.0f;
+// See add_placed_light.
+constexpr float kIndoorFillShadow = 350.0f;
+constexpr float kOutdoorFillShadow = 5000.0f;
+
+void add_light(pt::FrameData& frame, const cXyz& pos, const Color& color, float halfDistance,
+    float shadowRange) {
+    if (luminance(color) < 1e-3f || !(halfDistance > 1.0f)) {
+        return;
+    }
+    pt::Light light{};
+    light.pos[0] = pos.x;
+    light.pos[1] = pos.y;
+    light.pos[2] = pos.z;
+    light.halfDistance = halfDistance;
+    store(light.color, color);
+    light.shadowRange = shadowRange;
+    light.cosCutoff = kNoSpot;
+    frame.lights.push_back(light);
+}
+
+// Lights described the way the game hands them to GX. Many are invisible fill lights outside the
+// walls or under the floor, so unless they are up in the open they only cast short shadows. Works
+// on DUNGEON_LIGHT and BOSS_LIGHT, which share these members.
+template <typename T>
+void add_placed_light(pt::FrameData& frame, const T& light, const cXyz& pos, float scale) {
+    // Distance at which GX halves the light, from GXInitLightDistAttn with brightness 0.99999.
+    // Switched off lights have a reference distance of almost zero.
+    float halfDistance = light.mRefDistance;
+    switch (light.mDistAttenuation) {
+    case GX_DA_STEEP:
+        halfDistance *= 316.0f;
+        break;
+    case GX_DA_MEDIUM:
+        halfDistance *= 447.0f;
+        break;
+    default:
+        halfDistance *= 100000.0f;
+        break;
+    }
+    const size_t before = frame.lights.size();
+    add_light(frame, pos, game_light(light.mColor.r, light.mColor.g, light.mColor.b, scale),
+        halfDistance,
+        dKy_Outdoor_check() && pos.y > frame.constants.eye[1] ? kOutdoorFillShadow :
+                                                                kIndoorFillShadow);
+    if (frame.lights.size() > before && light.mAngleAttenuation != GX_SP_OFF &&
+        light.mCutoffAngle < 89.0f)
+    {
+        // Same convention as dKy_lightdir_set.
+        const float x = light.mAngleX * 3.14159265f / 180.0f;
+        const float y = light.mAngleY * 3.14159265f / 180.0f;
+        pt::Light& spot = frame.lights.back();
+        spot.dir[0] = std::cos(x) * std::cos(y);
+        spot.dir[1] = std::sin(x);
+        spot.dir[2] = std::cos(x) * std::sin(y);
+        spot.cosCutoff = std::cos(light.mCutoffAngle * 3.14159265f / 180.0f);
+    }
+}
+
+void add_room_lights(pt::FrameData& frame, const dScnKy_env_light_c& env, float scale) {
+    const int room = dComIfGp_roomControl_getStayNo();
+    auto* data = room >= 0 ? dComIfGp_roomControl_getStatusRoomDt(room) : nullptr;
+    if (data == nullptr || data->getLightVecInfo() == nullptr) {
+        return;
+    }
+    const int count = std::min<int>(data->getLightVecInfoNum(), 6);
+    for (int i = 0; i < count; ++i) {
+        add_placed_light(frame, env.dungeonlight[i], env.dungeonlight[i].mPosition, scale);
+    }
+}
+
+void fill_lighting(pt::FrameData& frame) {
+    pt::FrameConstants& c = frame.constants;
+    dScnKy_env_light_c* env = dKy_getEnvlight();
+    if (env == nullptr) {
+        return;
+    }
+    const float sunScale = static_cast<float>(get_int(g_options.sun, 100, 0, 400)) / 100.0f;
+    const float skyScale = static_cast<float>(get_int(g_options.sky, 100, 0, 400)) / 100.0f;
+
+    // The game lights characters with a brighter ambient than the room, so they stay readable in
+    // the dark. Tracing has one ambient for everything; lean towards the room.
+    const auto mix = [](int room, int actor) { return (room * 6 + actor * 4) / 10; };
+    const GXColorS10& roomAmb = env->bg_amb_col[0];
+    const GXColorS10& actorAmb = env->actor_amb_col;
+    const Color ambient = game_light(mix(roomAmb.r, actorAmb.r), mix(roomAmb.g, actorAmb.g),
+        mix(roomAmb.b, actorAmb.b), skyScale);
+    store(c.ambient, ambient);
+    c.sunAngle = 0.012f;
+    c.sunDir[1] = 1.0f;
+
+    if (dKy_SunMoon_Light_Check() == TRUE) {
+        // Outdoors the first two room light colors follow the time of day as sun and moon.
+        const float daytime = dComIfGs_getTime();
+        const GXColor& sunColor = env->dungeonlight[0].mColor;
+        const GXColor& moonColor = env->dungeonlight[1].mColor;
+        const Color sun = game_light(sunColor.r, sunColor.g, sunColor.b, sunScale);
+        const Color moon = game_light(moonColor.r, moonColor.g, moonColor.b, sunScale);
+        const bool day = luminance(sun) >= luminance(moon);
+        sun_direction(day ? daytime : daytime + 180.0f, c.sunDir);
+        store(c.sunColor, day ? sun : moon);
+        store(c.skyColor, to_linear(env->vrbox_sky_col, skyScale));
+        store(c.horizonColor, to_linear(env->vrbox_kasumi_outer_col, skyScale));
+    } else {
+        // Rays that leave a room through a gap see its ambient color.
+        store(c.skyColor, ambient);
+        store(c.horizonColor, ambient);
+        add_room_lights(frame, *env, sunScale);
+    }
+    // Lights registered by actors for this frame: bosses, lanterns, and the ones that follow the
+    // camera in twilight.
+    for (int i = 0; i < 6; ++i) {
+        const BOSS_LIGHT& light = env->field_0x0c18[i];
+        if (light.field_0x26 == 1) {
+            // These alpha values mark the camera's own light, a faint fill in the original.
+            const bool follows = light.mColor.a == 253 || light.mColor.a == 254;
+            add_placed_light(frame, light, light.mPos, follows ? sunScale * 0.12f : sunScale);
+        }
+    }
+
+    const auto add_influence = [&](const LIGHT_INFLUENCE* light) {
+        // Zero power marks a light that is off; huge ones are placeholders.
+        if (light != nullptr && light->mPow > 1.0f && light->mPow < 50000.0f) {
+            add_light(frame, light->mPosition,
+                game_light(light->mColor.r, light->mColor.g, light->mColor.b, 0.5f),
+                light->mPow * 0.5f, 1e6f);
+        }
+    };
+    for (const LIGHT_INFLUENCE* light : env->pointlight) {
+        add_influence(light);
+    }
+    for (const LIGHT_INFLUENCE* light : env->efplight) {
+        add_influence(light);
+    }
+
+    c.fogColor[0] = std::clamp(env->fog_col.r / 255.0f, 0.0f, 1.0f);
+    c.fogColor[1] = std::clamp(env->fog_col.g / 255.0f, 0.0f, 1.0f);
+    c.fogColor[2] = std::clamp(env->fog_col.b / 255.0f, 0.0f, 1.0f);
+    c.fogStart = env->mFogNear;
+    c.fogEnd = env->mFogFar;
+}
+
+void fill_camera(pt::FrameData& frame, const CameraInfo& camera) {
+    pt::FrameConstants& c = frame.constants;
+    std::memcpy(c.worldFromProj, camera.world_from_proj, sizeof(c.worldFromProj));
+    std::memcpy(c.projFromWorld, camera.proj_from_world, sizeof(c.projFromWorld));
+    std::memcpy(c.worldFromView, camera.world_from_view, sizeof(c.worldFromView));
+    std::memcpy(c.eye, camera.eye, sizeof(c.eye));
+    c.nearPlane = camera.near_plane;
+    if (g_havePreviousCamera) {
+        std::memcpy(
+            c.prevProjFromWorld, g_previousCamera.proj_from_world, sizeof(c.prevProjFromWorld));
+        std::memcpy(c.prevEye, g_previousCamera.eye, sizeof(c.prevEye));
+        c.historyValid = 1;
+    }
+    g_previousCamera = camera;
+    g_havePreviousCamera = true;
+}
+
+// ---- render worker -----------------------------------------------------------------------------
+
+void on_trace_encode(
+    ModContext*, const GfxComputeContext* ctx, const void* payload, size_t, void*) {
+    TracePayload data;
+    std::memcpy(&data, payload, sizeof(data));
+    g_renderer.encode_inputs(ctx->encoder, data.color, data.depth, data.normal, data.colorFormat,
+        data.width, data.height);
+}
+
+void on_trace_native(ModContext*, const void* payload, size_t, void*) {
+    TracePayload data;
+    std::memcpy(&data, payload, sizeof(data));
+    std::unique_ptr<pt::FrameData> frame;
+    {
+        std::lock_guard lock{g_pendingMutex};
+        std::vector<std::unique_ptr<pt::FrameData>> skipped;
+        while (!g_pending.empty() && g_pending.front()->id <= data.frame) {
+            if (frame != nullptr) {
+                skipped.push_back(std::move(frame));
+            }
+            frame = std::move(g_pending.front());
+            g_pending.pop_front();
+        }
+        // Dropped frames may carry the only copy of a mesh or texture.
+        for (const auto& old : skipped) {
+            const auto take = [](auto& to, auto& from) {
+                to.insert(to.begin(), std::make_move_iterator(from.begin()),
+                    std::make_move_iterator(from.end()));
+            };
+            take(frame->meshes, old->meshes);
+            take(frame->textures, old->textures);
+            take(frame->removedMeshes, old->removedMeshes);
+            take(frame->removedTextures, old->removedTextures);
+        }
+    }
+    if (frame != nullptr) {
+        g_renderer.render(*frame);
+    }
+}
+
+bool ensure_composite_pipeline(const GfxRenderTargetLayout& layout) {
+    if (g_compositePipeline != nullptr && g_compositeKey == layout.key) {
+        return true;
+    }
+    if (g_compositePipeline != nullptr) {
+        wgpuRenderPipelineRelease(g_compositePipeline);
+        wgpuBindGroupLayoutRelease(g_compositeLayout);
+        g_compositePipeline = nullptr;
+    }
+    WGPUShaderSourceWGSL wgsl = WGPU_SHADER_SOURCE_WGSL_INIT;
+    wgsl.code = {g_compositeSource.data(), g_compositeSource.size()};
+    WGPUShaderModuleDescriptor moduleDesc = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
+    moduleDesc.nextInChain = &wgsl.chain;
+    WGPUShaderModule module = wgpuDeviceCreateShaderModule(g_deviceInfo.device, &moduleDesc);
+    if (module == nullptr) {
+        return false;
+    }
+    WGPUColorTargetState targets[GFX_MAX_COLOR_ATTACHMENTS];
+    WGPUFragmentState fragment = WGPU_FRAGMENT_STATE_INIT;
+    fragment.module = module;
+    fragment.entryPoint = {"fs_main", WGPU_STRLEN};
+    fragment.targetCount =
+        gfx_init_color_target_states(&layout, targets, nullptr, WGPUColorWriteMask_All);
+    fragment.targets = targets;
+    WGPUDepthStencilState depth = WGPU_DEPTH_STENCIL_STATE_INIT;
+    depth.format = layout.depth_stencil_format;
+    depth.depthWriteEnabled = WGPUOptionalBool_False;
+    depth.depthCompare = WGPUCompareFunction_Always;
+    WGPURenderPipelineDescriptor desc = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
+    desc.label = {"Path tracing composite", WGPU_STRLEN};
+    desc.vertex.module = module;
+    desc.vertex.entryPoint = {"vs_main", WGPU_STRLEN};
+    desc.primitive.topology = WGPUPrimitiveTopology_TriangleList;
+    desc.depthStencil = &depth;
+    desc.multisample.count = layout.sample_count;
+    desc.fragment = &fragment;
+    g_compositePipeline = wgpuDeviceCreateRenderPipeline(g_deviceInfo.device, &desc);
+    wgpuShaderModuleRelease(module);
+    if (g_compositePipeline == nullptr) {
+        return false;
+    }
+    g_compositeLayout = wgpuRenderPipelineGetBindGroupLayout(g_compositePipeline, 0);
+    g_compositeKey = layout.key;
+    return true;
+}
+
+void on_composite(ModContext*, const GfxDrawContext* ctx, const void*, size_t, void*) {
+    WGPUTextureView view = g_renderer.output();
+    if (view == nullptr || !ensure_composite_pipeline(ctx->layout)) {
+        return;
+    }
+    WGPUBindGroupEntry entry = WGPU_BIND_GROUP_ENTRY_INIT;
+    entry.binding = 0;
+    entry.textureView = view;
+    WGPUBindGroupDescriptor desc = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+    desc.layout = g_compositeLayout;
+    desc.entryCount = 1;
+    desc.entries = &entry;
+    WGPUBindGroup group = wgpuDeviceCreateBindGroup(ctx->device, &desc);
+    if (group == nullptr) {
+        return;
+    }
+    wgpuRenderPassEncoderSetPipeline(ctx->pass, g_compositePipeline);
+    wgpuRenderPassEncoderSetBindGroup(ctx->pass, 0, group, 0, nullptr);
+    wgpuRenderPassEncoderDraw(ctx->pass, 3, 1, 0, 0);
+    wgpuBindGroupRelease(group);
+}
+
+// ---- game thread -------------------------------------------------------------------------------
+
+void log_stats() {
+    const pt::RendererStats gpu = g_renderer.stats();
+    if (pt::dev::enabled() && g_building != nullptr) {
+        const pt::FrameConstants& c = g_building->constants;
+        long long dump = 0;
+        pt::dev::override_option("dump", dump);
+        if (dump != 0) {
+            pt::dump_scene(
+                c.eye, [](const std::string& line) { svc_log->info(mod_ctx, line.c_str()); });
+        }
+        svc_log->info(
+            mod_ctx, fmt::format("sun {:.2f},{:.2f},{:.2f} sky {:.2f},{:.2f},{:.2f} ambient "
+                                 "{:.2f},{:.2f},{:.2f} eye {:.0f},{:.0f},{:.0f}",
+                         c.sunColor[0], c.sunColor[1], c.sunColor[2], c.skyColor[0], c.skyColor[1],
+                         c.skyColor[2], c.ambient[0], c.ambient[1], c.ambient[2], c.eye[0],
+                         c.eye[1], c.eye[2])
+                         .c_str());
+        for (const pt::Light& light : g_building->lights) {
+            svc_log->info(mod_ctx,
+                fmt::format("  light {:.0f},{:.0f},{:.0f} color {:.2f},{:.2f},{:.2f} half {:.0f} "
+                            "shadow {:.0f} spot {:.2f}",
+                    light.pos[0], light.pos[1], light.pos[2], light.color[0], light.color[1],
+                    light.color[2], light.halfDistance, light.shadowRange, light.cosCutoff)
+                    .c_str());
+        }
+    }
+    svc_log->info(mod_ctx,
+        fmt::format(
+            "scene: {} models ({} skinned), {} shapes, {} tris, {} lights | skipped: {} decal, {} "
+            "billboard, {} cpu-skinned, {} other; {} morphed, {} unreadable lists | cache: {} "
+            "meshes, {} textures",
+            g_stats.models, g_stats.skinned, g_stats.shapes, g_stats.triangles,
+            g_building != nullptr ? g_building->lights.size() : 0, g_stats.skippedDecals,
+            g_stats.skippedBillboards, g_stats.skippedCpuSkinned, g_stats.skippedOther,
+            g_stats.morphed, g_stats.unreadableLists, g_stats.meshesCached, g_stats.texturesCached)
+            .c_str());
+    svc_log->info(mod_ctx,
+        fmt::format("gpu: skin {:.2f} ms, build {:.2f} ms ({} structures), trace {:.2f} ms, "
+                    "denoise {:.2f} ms",
+            gpu.skinMs, gpu.buildMs, gpu.blasBuilds, gpu.traceMs, gpu.denoiseMs)
+            .c_str());
+}
+
+void on_scene_begin(ModContext*, const GfxStageContext* stage, void*) {
+    g_building.reset();
+    if (pt::dev::poll()) {
+        g_renderer.request_shader_reload();
+    }
+    if (!active() || stage == nullptr || stage->game_view == nullptr) {
+        g_havePreviousCamera = false;
+        return;
+    }
+    CameraInfo camera = CAMERA_INFO_INIT;
+    if (svc_camera->get_camera(mod_ctx, stage->game_view, &camera) != MOD_OK) {
+        g_havePreviousCamera = false;
+        return;
+    }
+
+    auto frame = std::make_unique<pt::FrameData>();
+    frame->id = ++g_frameId;
+    pt::FrameConstants& c = frame->constants;
+    c.frame = static_cast<uint32_t>(g_frameId);
+    c.bounces = static_cast<uint32_t>(get_int(g_options.bounces, 2, 0, 8));
+    c.samples = static_cast<uint32_t>(get_int(g_options.samples, 1, 1, 64));
+    c.denoise = get_bool(g_options.denoise, true) ? 1 : 0;
+    c.exposure = static_cast<float>(get_int(g_options.exposure, 100, 10, 1000)) / 100.0f;
+    c.autoExposure = get_bool(g_options.autoExposure, true) ? 1 : 0;
+    c.debugView = static_cast<uint32_t>(get_int(g_options.debugView, 0, 0, 9));
+    fill_camera(*frame, camera);
+    fill_lighting(*frame);
+    g_stats = {};
+    pt::capture_scene(*frame, g_stats);
+    g_building = std::move(frame);
+
+    // From here to the end of the opaque passes the game draws surface color only.
+    g_unlit = svc_gfx->set_unlit(mod_ctx, true) == MOD_OK;
+}
+
+void on_scene_after_opaque(ModContext*, const GfxStageContext*, void*) {
+    if (g_unlit) {
+        svc_gfx->set_unlit(mod_ctx, false);
+        g_unlit = false;
+    }
+    if (!g_ready || !get_bool(g_options.enabled, true)) {
+        return;
+    }
+
+    GfxResolveDesc desc = GFX_RESOLVE_DESC_INIT;
+    desc.color = true;
+    desc.depth = true;
+    desc.normal = true;
+    GfxResolvedTargets resolved = GFX_RESOLVED_TARGETS_INIT;
+    const bool ok = svc_gfx->resolve_pass(mod_ctx, &desc, &resolved) == MOD_OK;
+    // The first request turns the normal buffer on for the next frame.
+    g_normalsAvailable = ok && resolved.colorTexture != nullptr &&
+                         resolved.depthTexture != nullptr && resolved.normalTexture != nullptr;
+    if (!g_normalsAvailable || g_building == nullptr) {
+        g_building.reset();
+        return;
+    }
+
+    if (g_frameId == 30 || g_frameId % (pt::dev::enabled() ? 120 : 1800) == 0) {
+        log_stats();
+    }
+    const TracePayload payload{g_building->id, resolved.colorTexture, resolved.depthTexture,
+        resolved.normalTexture, resolved.color_format, resolved.width, resolved.height};
+    {
+        std::lock_guard lock{g_pendingMutex};
+        g_pending.push_back(std::move(g_building));
+    }
+    if (svc_gfx->push_compute(mod_ctx, g_traceType, &payload, sizeof(payload)) == MOD_OK) {
+        svc_gfx->push_draw(mod_ctx, g_compositeType, nullptr, 0);
+    }
+}
+
+HookAction on_game_shadow_pre(ModContext*, void*, void*, void*) {
+    return active() ? HOOK_SKIP_ORIGINAL : HOOK_CONTINUE;
+}
+
+void on_pad_read_post(ModContext*, void* args, void*, void*) {
+    pt::dev::override_pad(mods::arg<PADStatus*>(args, 0));
+}
+
+HookAction on_frustum_clip_pre(ModContext*, void*, void* retval, void*) {
+    if (!active()) {
+        return HOOK_CONTINUE;
+    }
+    if (retval != nullptr) {
+        *static_cast<int*>(retval) = 0;
+    }
+    return HOOK_SKIP_ORIGINAL;
+}
+
+// ---- options -----------------------------------------------------------------------------------
+
+void add_toggle(UiElementHandle pane, const char* label, const Option& option, const char* help) {
+    UiControlDesc control = UI_CONTROL_DESC_INIT;
+    control.kind = UI_CONTROL_TOGGLE;
+    control.label = label;
+    control.help_rml = help;
+    control.binding = UI_BINDING_CONFIG_VAR;
+    control.config_var = option.var;
+    svc_ui->pane_add_control(mod_ctx, pane, &control, nullptr);
+}
+
+void add_number(UiElementHandle pane, const char* label, const Option& option, int64_t low,
+    int64_t high, int64_t step, const char* suffix, const char* help) {
+    UiControlDesc control = UI_CONTROL_DESC_INIT;
+    control.kind = UI_CONTROL_NUMBER;
+    control.label = label;
+    control.help_rml = help;
+    control.binding = UI_BINDING_CONFIG_VAR;
+    control.config_var = option.var;
+    control.min = low;
+    control.max = high;
+    control.step = step;
+    control.suffix = suffix;
+    svc_ui->pane_add_control(mod_ctx, pane, &control, nullptr);
+}
+
+ModResult build_controls_tab(
+    ModContext*, UiWindowHandle, UiElementHandle left, UiElementHandle, void*, ModError*) {
+    svc_ui->pane_add_section(mod_ctx, left, "Path Traced Lighting");
+    add_toggle(
+        left, "Enabled", g_options.enabled, "Switches between traced and original lighting.");
+    add_number(left, "Bounces", g_options.bounces, 0, 8, 1, nullptr,
+        "How many times light bounces between surfaces. 0 leaves direct light only.");
+    add_number(left, "Samples", g_options.samples, 1, 16, 1, nullptr, "Light paths per pixel.");
+    add_toggle(left, "Denoise", g_options.denoise, "Filters the noise out of the traced light.");
+    add_number(left, "Sun", g_options.sun, 0, 400, 10, "%", "Sun and moon brightness.");
+    add_number(left, "Sky", g_options.sky, 0, 400, 10, "%", "Sky and room ambient brightness.");
+    add_number(left, "Exposure", g_options.exposure, 10, 1000, 10, "%", "Overall brightness.");
+    add_toggle(left, "Eye Adaptation", g_options.autoExposure,
+        "Brightens dark places and dims bright ones a little.");
+
+    static const char* kViews[] = {"Off", "Surface color", "Normals", "Direct light",
+        "Indirect light", "Traced scene", "Traced scene error", "Noisy light"};
+    UiControlDesc control = UI_CONTROL_DESC_INIT;
+    control.kind = UI_CONTROL_SELECT;
+    control.label = "Debug View";
+    control.help_rml = "Traced scene error compares ray hits with the drawn image: green matches, "
+                       "red is off, blue is missing from the traced scene.";
+    control.binding = UI_BINDING_CONFIG_VAR;
+    control.config_var = g_options.debugView.var;
+    control.options = kViews;
+    control.option_count = std::size(kViews);
+    svc_ui->pane_add_control(mod_ctx, left, &control, nullptr);
+    return MOD_OK;
+}
+
+void on_controls_closed(ModContext*, UiWindowHandle, void*) {
+    g_controlsWindow = 0;
+}
+
+void on_open_controls(ModContext*, void*) {
+    if (g_controlsWindow != 0) {
+        return;
+    }
+    UiTabDesc tab = UI_TAB_DESC_INIT;
+    tab.title = "Controls";
+    tab.build = build_controls_tab;
+    UiWindowDesc desc = UI_WINDOW_DESC_INIT;
+    desc.tabs = &tab;
+    desc.tab_count = 1;
+    desc.on_closed = on_controls_closed;
+    svc_ui->window_push(mod_ctx, &desc, &g_controlsWindow);
+}
+
+ModResult build_panel(ModContext*, UiElementHandle panel, void*, ModError*) {
+    add_toggle(panel, "Enabled", g_options.enabled, nullptr);
+    UiControlDesc control = UI_CONTROL_DESC_INIT;
+    control.kind = UI_CONTROL_BUTTON;
+    control.label = "Open Controls";
+    control.on_pressed = on_open_controls;
+    svc_ui->pane_add_control(mod_ctx, panel, &control, nullptr);
+    return MOD_OK;
+}
+
+bool register_bool(Option& option, bool value) {
+    ConfigVarDesc desc = CONFIG_VAR_DESC_INIT;
+    desc.name = option.name;
+    desc.type = CONFIG_VAR_BOOL;
+    desc.default_bool = value;
+    return svc_config->register_var(mod_ctx, &desc, &option.var) == MOD_OK;
+}
+
+bool register_int(Option& option, int64_t value) {
+    ConfigVarDesc desc = CONFIG_VAR_DESC_INIT;
+    desc.name = option.name;
+    desc.type = CONFIG_VAR_INT;
+    desc.default_int = value;
+    return svc_config->register_var(mod_ctx, &desc, &option.var) == MOD_OK;
+}
+
+bool load_text(const std::string& name, std::string& out) {
+    if (pt::dev::load_shader(name, out)) {
+        return true;
+    }
+    ResourceBuffer buffer = RESOURCE_BUFFER_INIT;
+    if (svc_resource->load(mod_ctx, name.c_str(), &buffer) != MOD_OK) {
+        return false;
+    }
+    out.assign(static_cast<const char*>(buffer.data), buffer.size);
+    svc_resource->free(mod_ctx, &buffer);
+    return true;
+}
+
+}  // namespace
+
+extern "C" {
+
+MOD_EXPORT ModResult mod_initialize(ModError* error) {
+    if (!register_bool(g_options.enabled, true) || !register_int(g_options.bounces, 2) ||
+        !register_int(g_options.samples, 1) || !register_bool(g_options.denoise, true) ||
+        !register_int(g_options.sun, 100) || !register_int(g_options.sky, 100) ||
+        !register_int(g_options.exposure, 100) || !register_bool(g_options.autoExposure, true) ||
+        !register_int(g_options.debugView, 0))
+    {
+        return mods::set_error(error, MOD_ERROR, "failed to register options");
+    }
+    if (!load_text("composite.wgsl", g_compositeSource)) {
+        return mods::set_error(error, MOD_ERROR, "failed to load the composite shader");
+    }
+
+    GfxNativeDevice native = GFX_NATIVE_DEVICE_INIT;
+    if (svc_gfx->get_device_info(mod_ctx, &g_deviceInfo) != MOD_OK ||
+        svc_gfx->get_native_device(mod_ctx, &native) != MOD_OK)
+    {
+        return mods::set_error(
+            error, MOD_UNAVAILABLE, "path tracing needs the D3D12 graphics backend");
+    }
+    std::string message;
+    const auto log = [](bool isError, const std::string& text) {
+        isError ? svc_log->error(mod_ctx, text.c_str()) : svc_log->info(mod_ctx, text.c_str());
+    };
+    if (!g_renderer.init(
+            native.d3d12_device, native.d3d12_queue, g_deviceInfo.device, load_text, log, message))
+    {
+        svc_log->error(mod_ctx, message.c_str());
+        g_renderer.shutdown();
+        return mods::set_error(error, MOD_UNAVAILABLE, message.c_str());
+    }
+
+    GfxComputeTypeDesc traceDesc = GFX_COMPUTE_TYPE_DESC_INIT;
+    traceDesc.label = "Path tracing";
+    traceDesc.callback = on_trace_encode;
+    traceDesc.native = on_trace_native;
+    GfxDrawTypeDesc drawDesc = GFX_DRAW_TYPE_DESC_INIT;
+    drawDesc.label = "Path tracing composite";
+    drawDesc.draw = on_composite;
+    GfxStageHookDesc beginDesc = GFX_STAGE_HOOK_DESC_INIT;
+    beginDesc.callback = on_scene_begin;
+    GfxStageHookDesc opaqueDesc = GFX_STAGE_HOOK_DESC_INIT;
+    opaqueDesc.callback = on_scene_after_opaque;
+    if (svc_gfx->register_compute_type(mod_ctx, &traceDesc, &g_traceType) != MOD_OK ||
+        svc_gfx->register_draw_type(mod_ctx, &drawDesc, &g_compositeType) != MOD_OK ||
+        svc_gfx->register_stage_hook(
+            mod_ctx, GFX_STAGE_SCENE_BEGIN, &beginDesc, &g_sceneBeginHook) != MOD_OK ||
+        svc_gfx->register_stage_hook(
+            mod_ctx, GFX_STAGE_SCENE_AFTER_OPAQUE, &opaqueDesc, &g_afterOpaqueHook) != MOD_OK)
+    {
+        return mods::set_error(error, MOD_ERROR, "failed to register render hooks");
+    }
+    if (mods::hook::add_pre<GameShadowImageDraw>(on_game_shadow_pre) != MOD_OK ||
+        mods::hook::add_pre<GameShadowDraw>(on_game_shadow_pre) != MOD_OK ||
+        mods::hook::add_pre<CloudShadowDraw>(on_game_shadow_pre) != MOD_OK ||
+        mods::hook::add_pre<ClipperSphereClip>(on_frustum_clip_pre) != MOD_OK ||
+        mods::hook::add_pre<ClipperBoxClip>(on_frustum_clip_pre) != MOD_OK)
+    {
+        return mods::set_error(error, MOD_ERROR, "failed to hook the game renderer");
+    }
+    if (pt::dev::enabled()) {
+        mods::hook::add_post<PadRead>(on_pad_read_post);
+    }
+
+    UiModsPanelDesc panelDesc = UI_MODS_PANEL_DESC_INIT;
+    panelDesc.build = build_panel;
+    svc_ui->register_mods_panel(mod_ctx, &panelDesc);
+
+    g_ready = true;
+    svc_log->info(mod_ctx, "path tracing ready");
+    return MOD_OK;
+}
+
+MOD_EXPORT ModResult mod_update(ModError*) {
+    return MOD_OK;
+}
+
+MOD_EXPORT ModResult mod_shutdown(ModError*) {
+    g_ready = false;
+    g_normalsAvailable = false;
+    g_havePreviousCamera = false;
+    if (g_unlit) {
+        svc_gfx->set_unlit(mod_ctx, false);
+        g_unlit = false;
+    }
+    g_building.reset();
+    {
+        std::lock_guard lock{g_pendingMutex};
+        g_pending.clear();
+    }
+    pt::reset_scene();
+    g_renderer.shutdown();
+    if (g_compositePipeline != nullptr) {
+        wgpuRenderPipelineRelease(g_compositePipeline);
+        wgpuBindGroupLayoutRelease(g_compositeLayout);
+        g_compositePipeline = nullptr;
+        g_compositeLayout = nullptr;
+    }
+    g_options = {};
+    g_traceType = 0;
+    g_compositeType = 0;
+    g_sceneBeginHook = g_afterOpaqueHook = 0;
+    g_controlsWindow = 0;
+    return MOD_OK;
+}
+}

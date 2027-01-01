@@ -1,0 +1,118 @@
+#pragma once
+
+// Data handed from the game thread to the render worker. No game or D3D12 types in here.
+
+#include <cstdint>
+#include <vector>
+
+namespace pt {
+
+struct Vertex {
+    float pos[3];
+    uint32_t nrm;  // snorm 10:10:10
+    float uv[2];
+    uint32_t color;  // RGBA8, R in the low byte
+    uint32_t mtx;    // index into the model's draw matrices
+};
+static_assert(sizeof(Vertex) == 32);
+
+struct MeshUpload {
+    uint32_t id = 0;
+    std::vector<Vertex> vertices;
+    std::vector<uint32_t> indices;
+};
+
+struct TextureUpload {
+    uint32_t id = 0;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    std::vector<uint8_t> rgba;
+};
+
+enum GeomFlags : uint32_t {
+    GeomAlphaTest = 1,
+    GeomVertexColor = 2,
+    // Faces the game would not draw. Rays still hit them: a wall blocks light from both sides.
+    GeomCullFront = 4,
+    GeomCullBack = 8,
+    // Two bits each, a GXTexWrapMode.
+    GeomWrapShiftS = 4,
+    GeomWrapShiftT = 6,
+};
+
+struct Geometry {
+    uint32_t firstIndex;
+    uint32_t indexCount;
+    uint32_t texture;  // texture id, 0 = none
+    uint32_t flags;
+    uint32_t alphaRef;
+    uint32_t matColor;  // RGBA8
+};
+
+struct Matrix34 {
+    float m[3][4];  // row-major, object -> world
+};
+
+struct Instance {
+    uint32_t mesh;
+    uint32_t firstGeometry;
+    uint32_t geometryCount;
+    uint32_t firstMatrix;
+    uint32_t matrixCount;  // 1 = rigid, more = skinned on the GPU
+};
+
+struct Light {
+    float pos[3];
+    float halfDistance;  // where the light has dropped to half
+    float color[3];
+    float shadowRange;  // occluders farther than this are ignored
+    float dir[3];
+    float cosCutoff;  // below -1: not a spot light
+};
+
+// Mirrors cbuffer Frame in res/common.hlsl.
+struct FrameConstants {
+    float worldFromProj[16];  // column-major
+    float projFromWorld[16];
+    float prevProjFromWorld[16];
+    float worldFromView[16];
+    float eye[3];
+    uint32_t frame;
+    float prevEye[3];
+    uint32_t lightCount;
+    float sunDir[3];
+    float sunAngle;
+    float sunColor[3];
+    uint32_t bounces;
+    float skyColor[3];
+    uint32_t debugView;
+    float horizonColor[3];
+    float exposure;
+    float ambient[3];
+    uint32_t historyValid;
+    float fogColor[3];
+    float fogStart;
+    float fogEnd;
+    float nearPlane;
+    uint32_t size[2];
+    uint32_t denoise;
+    uint32_t samples;
+    uint32_t autoExposure;
+    uint32_t pad;
+};
+static_assert(sizeof(FrameConstants) % 16 == 0);
+
+struct FrameData {
+    uint64_t id = 0;
+    FrameConstants constants{};
+    std::vector<MeshUpload> meshes;
+    std::vector<TextureUpload> textures;
+    std::vector<uint32_t> removedMeshes;
+    std::vector<uint32_t> removedTextures;
+    std::vector<Instance> instances;
+    std::vector<Geometry> geometries;
+    std::vector<Matrix34> matrices;
+    std::vector<Light> lights;
+};
+
+}  // namespace pt
