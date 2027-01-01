@@ -75,6 +75,8 @@ struct Instance {
     uint32_t matrixCount;  // 1 = rigid, more = skinned on the GPU
     bool actor = false;    // characters and objects, as opposed to the room
     Layer layer = Layer::Solid;
+    // Tells from frame to frame which object this is, to follow its movement. 0 = doesn't matter.
+    uint64_t key = 0;
 };
 
 struct Light {
@@ -84,7 +86,7 @@ struct Light {
     float shadowRange;  // occluders farther than this are ignored
     float dir[3];
     float sunShadow;  // not 0: shadows of objects fall the way those of the sun do
-    float cone[3];  // brightness by cosine off the axis: x + y * cos + z * cos^2
+    float cone[3];    // brightness by cosine off the axis: x + y * cos + z * cos^2
     float pad2;
 };
 
@@ -116,7 +118,7 @@ struct FrameConstants {
     uint32_t denoise;
     uint32_t samples;
     uint32_t autoExposure;  // 0 off, 1 on, 2 on in twilight
-    float sunRange;  // occluders farther than this don't block the sun
+    float sunRange;         // occluders farther than this don't block the sun
     float actorAmbient[3];
     float roomLight;       // how strongly lamps act on the room, next to characters
     float sunShadeDir[3];  // decides how much a surface catches
@@ -125,6 +127,11 @@ struct FrameConstants {
     float time;            // seconds
     float horizonShown[3];
     uint32_t bounceStride;  // bounced light is traced for one in this many pixels per frame, 1 or 2
+    uint32_t lightSize[2];  // light is calculated at this size, see lightScale
+    uint32_t lightScale;    // screen pixels per light pixel, across and down
+    float shafts;           // how strongly sunbeams show in the air, 0 = not at all
+    uint32_t shaftScale;    // screen pixels per pixel of them, across and down
+    uint32_t pad[3];
 };
 static_assert(sizeof(FrameConstants) % 16 == 0);
 
@@ -140,6 +147,10 @@ struct FrameData {
     std::vector<Matrix34> matrices;
     std::vector<Light> lights;
     bool hasWater = false;
+    // Bounced light is traced for one in this many pixels per frame, 1 or 2. 0 = by resolution.
+    uint32_t bounceStride = 0;
+    uint32_t filterPasses = 5;  // up to 5
+    uint32_t lightScale = 1;    // screen pixels per light pixel, across and down
 };
 
 }  // namespace pt

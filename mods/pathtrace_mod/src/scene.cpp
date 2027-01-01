@@ -1078,8 +1078,9 @@ void add_links(J3DModelData* data, uint16_t materialId, const std::vector<Matrix
         frame.geometries.back().flags |= GeomRoomAmbient;
     }
     for (const Matrix34& link : links) {
-        frame.instances.push_back({mesh.id, geometry, 1,
-            static_cast<uint32_t>(frame.matrices.size()), 1, lighting != Lighting::Room});
+        frame.instances.push_back(
+            {mesh.id, geometry, 1, static_cast<uint32_t>(frame.matrices.size()), 1,
+                lighting != Lighting::Room, Layer::Solid, reinterpret_cast<uintptr_t>(data)});
         frame.matrices.push_back(link);
         stats.triangles += mesh.shapes[index].indexCount / 3;
     }
@@ -1333,7 +1334,7 @@ void add_soft_mesh(const SoftMesh& mesh, Geometry geometry, std::span<const Matr
     }
     frame.instances.push_back({mesh.id, static_cast<uint32_t>(frame.geometries.size()), 1,
         static_cast<uint32_t>(frame.matrices.size()), static_cast<uint32_t>(points.size()),
-        lighting != Lighting::Room});
+        lighting != Lighting::Room, Layer::Solid, mesh.id});
     frame.geometries.push_back(geometry);
     frame.matrices.insert(frame.matrices.end(), points.begin(), points.end());
     stats.triangles += mesh.indexCount / 3;
@@ -1625,6 +1626,9 @@ void add_models(std::vector<DrawnShape>& drawn, Layer layer, FrameData& frame, S
             drawn[begin].actor ? lighting_of(drawn[begin].material) : Lighting::Room;
         instance.actor = lighting != Lighting::Room;
         instance.layer = layer;
+        if (instance.actor && layer == Layer::Solid) {
+            instance.key = reinterpret_cast<uintptr_t>(model);
+        }
         instance.firstGeometry = static_cast<uint32_t>(frame.geometries.size());
         uint32_t lastShape = kNoShape;
         for (size_t k = begin; k < end; ++k) {

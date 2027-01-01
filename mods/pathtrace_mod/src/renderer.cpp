@@ -29,7 +29,8 @@ constexpr uint32_t kHeapSize = 32768;
 constexpr uint32_t kFixedDescriptors = 32;  // screen textures; bindless resources come after
 constexpr uint32_t kInputBase = 0;          // color, depth, normal SRVs
 constexpr uint32_t kOutputBase = 3;         // output UAV followed by the internal images
-constexpr uint32_t kImageCount = 15;
+constexpr uint32_t kImageCount = 18;
+constexpr uint32_t kReflectionImage = 15;  // shared with the game's renderer
 constexpr uint64_t kUploadSize = 48ull << 20;
 // Instance masks, same as in trace.hlsl.
 constexpr uint32_t kMaskAll = 1;
@@ -58,6 +59,23 @@ struct GpuGeom {
     float tint[4];
 };
 static_assert(sizeof(GpuGeom) == 48);
+
+// Mirrors struct Motion in res/common.hlsl.
+enum MotionKind : uint32_t { MotionNone, MotionRigid, MotionSkinned };
+struct GpuMotion {
+    uint32_t kind;
+    uint32_t skinOffset;  // in last frame's buffer
+    uint32_t pad[2];
+    float change[3][4];  // last frame's matrix minus this frame's
+};
+static_assert(sizeof(GpuMotion) == 64);
+
+// Where an object was in the last frame.
+struct Pose {
+    uint32_t mesh;
+    uint64_t skinOffset;
+    Matrix34 matrix;
+};
 
 struct Buffer {
     ComPtr<ID3D12Resource> resource;
@@ -116,6 +134,7 @@ enum PassId {
     PassExposure,
     PassResolve,
     PassReflect,
+    PassShafts,
     PassCount
 };
 
@@ -154,17 +173,20 @@ struct Renderer::Impl {
     SharedTexture normal;
     SharedTexture output;
     wgpu::TextureView outputView;
-    SharedTexture reflection;  // also the last internal image
+    SharedTexture reflection;  // also an internal image
     wgpu::TextureView reflectionView;
     WGPUTextureFormat colorFormat = WGPUTextureFormat_Undefined;
     uint32_t width = 0;
     uint32_t height = 0;
     std::array<ComPtr<ID3D12Resource>, kImageCount> images;
     bool historyValid = false;
+    uint32_t lightScale = 1;  // of the last frame
 
     std::unordered_map<uint32_t, Mesh> meshes;
     std::unordered_map<uint32_t, Texture> textures;
-    Buffer skinned;
+    std::array<Buffer, 2> skinnedBuffers;  // this frame's and the last one's
+    uint32_t skinnedIndex = 0;
+    std::unordered_map<uint64_t, Pose> poses;
     Buffer dynamicBlas;
     Buffer scratch;
     Buffer tlas;
@@ -384,6 +406,7 @@ struct Renderer::Impl {
             !compile("exposure.hlsl", mainRoot.Get(), next[PassExposure], error) ||
             !compile("resolve.hlsl", mainRoot.Get(), next[PassResolve], error) ||
             !compile("reflect.hlsl", mainRoot.Get(), next[PassReflect], error) ||
+            !compile("shafts.hlsl", mainRoot.Get(), next[PassShafts], error) ||
             !compile("skin.hlsl", skinRoot.Get(), nextSkin, error))
         {
             return false;
@@ -433,7 +456,7 @@ struct Renderer::Impl {
             D3D12_DESCRIPTOR_RANGE_TYPE_SRV, UINT_MAX, 0, 2, 0};
         const D3D12_DESCRIPTOR_RANGE screen[2] = {
             {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 3, 0, 3, kInputBase},
-            {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 17, 0, 0, kOutputBase},
+            {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1 + kImageCount, 0, 0, kOutputBase},
         };
         const D3D12_ROOT_PARAMETER params[] = {
             root_view(D3D12_ROOT_PARAMETER_TYPE_CBV, 0),
@@ -445,6 +468,8 @@ struct Renderer::Impl {
             table(&buffers),
             table(&texturesRange),
             table(screen, 2),
+            root_view(D3D12_ROOT_PARAMETER_TYPE_SRV, 4),
+            root_view(D3D12_ROOT_PARAMETER_TYPE_SRV, 5),
         };
         D3D12_STATIC_SAMPLER_DESC sampler{};
         sampler.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
@@ -573,8 +598,8 @@ struct Renderer::Impl {
             normal.resource.Get(), nullptr, cpu_descriptor(kInputBase + 2));
         device->CreateUnorderedAccessView(
             output.resource.Get(), nullptr, nullptr, cpu_descriptor(kOutputBase));
-        for (uint32_t i = 0; i < 16; ++i) {
-            if (i < kImageCount) {
+        for (uint32_t i = 0; i < kImageCount; ++i) {
+            if (i != kReflectionImage) {
                 D3D12_RESOURCE_DESC desc{};
                 desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
                 desc.Width = width;
@@ -595,8 +620,8 @@ struct Renderer::Impl {
                 }
             }
             device->CreateUnorderedAccessView(
-                i < kImageCount ? images[i].Get() : reflection.resource.Get(), nullptr, nullptr,
-                cpu_descriptor(kOutputBase + 1 + i));
+                i != kReflectionImage ? images[i].Get() : reflection.resource.Get(), nullptr,
+                nullptr, cpu_descriptor(kOutputBase + 1 + i));
         }
         log(false, fmt::format("render targets: {}x{}", width, height));
         return true;
@@ -741,6 +766,25 @@ struct Renderer::Impl {
         uint32_t instance = 0;
     };
 
+    static GpuMotion find_motion(const Pose& last, const Pose& now, bool isSkinned) {
+        GpuMotion motion{};
+        if (isSkinned) {
+            motion.kind = MotionSkinned;
+            motion.skinOffset = static_cast<uint32_t>(last.skinOffset);
+            return motion;
+        }
+        for (int row = 0; row < 3; ++row) {
+            for (int column = 0; column < 4; ++column) {
+                const float change = last.matrix.m[row][column] - now.matrix.m[row][column];
+                motion.change[row][column] = change;
+                if (change != 0.0f) {
+                    motion.kind = MotionRigid;
+                }
+            }
+        }
+        return motion;
+    }
+
     void timestamp(uint32_t index) {
         list->EndQuery(queries.Get(), D3D12_QUERY_TYPE_TIMESTAMP,
             static_cast<UINT>(slot - slots.data()) * kTimestamps + index);
@@ -782,6 +826,12 @@ struct Renderer::Impl {
         std::vector<uint64_t> skinOffsets(frame.instances.size(), ~0ull);
         uint64_t skinnedBytes = 0;
         uint32_t triangles = 0;
+        std::vector<GpuMotion> motions;
+        std::unordered_map<uint64_t, Pose> newPoses;
+        std::unordered_map<uint64_t, uint32_t> copies;
+        skinnedIndex ^= 1;
+        Buffer& skinned = skinnedBuffers[skinnedIndex];
+        const Buffer& lastSkinned = skinnedBuffers[skinnedIndex ^ 1];
 
         for (size_t i = 0; i < frame.instances.size(); ++i) {
             if (frame.instances[i].matrixCount > 1) {
@@ -875,6 +925,20 @@ struct Renderer::Impl {
                 build.geometry.push_back(desc);
             }
 
+            GpuMotion motion{};
+            if (instance.key != 0) {
+                // Links of a chain share a key and are told apart by their order.
+                const uint64_t object =
+                    instance.key * 0x9E3779B97F4A7C15ull + copies[instance.key]++;
+                const Pose pose{
+                    instance.mesh, skinOffsets[i], frame.matrices[instance.firstMatrix]};
+                const auto last = poses.find(object);
+                if (last != poses.end() && last->second.mesh == instance.mesh) {
+                    motion = find_motion(last->second, pose, isSkinned);
+                }
+                newPoses.emplace(object, pose);
+            }
+
             D3D12_RAYTRACING_INSTANCE_DESC out{};
             out.InstanceID = instance.firstGeometry;
             out.InstanceMask = instance.layer == Layer::Water ? kMaskWater :
@@ -889,6 +953,7 @@ struct Renderer::Impl {
                 if (const auto existing = mesh.blas.find(key); existing != mesh.blas.end()) {
                     out.AccelerationStructure = existing->second.address();
                     instances.push_back(out);
+                    motions.push_back(motion);
                     continue;
                 }
             }
@@ -925,8 +990,10 @@ struct Renderer::Impl {
                 mesh.blas.emplace(key, blas);
             }
             instances.push_back(out);
+            motions.push_back(motion);
             builds.push_back(std::move(build));
         }
+        poses = std::move(newPoses);
 
         D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS top{};
         top.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
@@ -969,13 +1036,25 @@ struct Renderer::Impl {
         timestamp(2);
 
         // Screen passes
+        historyValid = historyValid && lightScale == frame.lightScale;
+        lightScale = frame.lightScale;
+        const uint32_t lightWidth = (width + lightScale - 1) / lightScale;
+        const uint32_t lightHeight = (height + lightScale - 1) / lightScale;
+        frame.constants.lightSize[0] = lightWidth;
+        frame.constants.lightSize[1] = lightHeight;
+        frame.constants.lightScale = lightScale;
+        const uint32_t shaftScale =
+            static_cast<uint64_t>(width) * height > kFullBounceMaxPixels ? 4 : 2;
+        frame.constants.shaftScale = shaftScale;
         frame.constants.historyValid = frame.constants.historyValid != 0 && historyValid ? 1 : 0;
         frame.constants.size[0] = width;
         frame.constants.size[1] = height;
         // Bounced light is smooth. At high resolution half of the pixels do, and take half the
         // time.
         const uint32_t stride =
-            static_cast<uint64_t>(width) * height > kFullBounceMaxPixels ? 2 : 1;
+            frame.bounceStride != 0 ? frame.bounceStride :
+            static_cast<uint64_t>(lightWidth) * lightHeight > kFullBounceMaxPixels ? 2 :
+                                                                                     1;
         frame.constants.bounceStride = stride;
         frame.constants.lightCount = static_cast<uint32_t>(frame.lights.size());
         ID3D12DescriptorHeap* heaps[] = {heap.Get()};
@@ -990,6 +1069,9 @@ struct Renderer::Impl {
         list->SetComputeRootDescriptorTable(6, gpu_descriptor(0));
         list->SetComputeRootDescriptorTable(7, gpu_descriptor(0));
         list->SetComputeRootDescriptorTable(8, gpu_descriptor(0));
+        list->SetComputeRootShaderResourceView(9, upload_array(motions.data(), motions.size()));
+        list->SetComputeRootShaderResourceView(
+            10, lastSkinned.resource ? lastSkinned.address() : skinned.address());
 
         const auto dispatch = [&](PassId pass, uint32_t a = 0, uint32_t b = 0) {
             const uint32_t constants[4] = {a, b, 0, 0};
@@ -998,7 +1080,12 @@ struct Renderer::Impl {
             if (pass == PassExposure) {
                 list->Dispatch(1, 1, 1);
             } else if (pass == PassBounce) {
-                list->Dispatch((width / stride + 8) / 8, (height + 7) / 8, 1);
+                list->Dispatch((lightWidth / stride + 8) / 8, (lightHeight + 7) / 8, 1);
+            } else if (pass == PassShafts) {
+                const uint32_t group = 8 * shaftScale;
+                list->Dispatch((width + group - 1) / group, (height + group - 1) / group, 1);
+            } else if (pass != PassResolve && pass != PassReflect) {
+                list->Dispatch((lightWidth + 7) / 8, (lightHeight + 7) / 8, 1);
             } else {
                 list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
             }
@@ -1006,12 +1093,15 @@ struct Renderer::Impl {
         };
         dispatch(PassTrace);
         dispatch(PassBounce);
+        if (frame.constants.shafts > 0.0f) {
+            dispatch(PassShafts);
+        }
         timestamp(3);
         dispatch(PassTemporal);
         timestamp(4);
         uint32_t ping = 0;
         for (uint32_t i = 0; i < 5; ++i) {
-            if (frame.constants.denoise != 0) {
+            if (frame.constants.denoise != 0 && i < frame.filterPasses) {
                 dispatch(PassAtrous, ping, 1u << i);
                 ping ^= 1;
             }

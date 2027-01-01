@@ -26,7 +26,7 @@ groupshared Sums gsRows[TILE * 8];
 void loadTile(int2 group, uint index) {
     for (uint i = index; i < TILE * TILE; i += 64) {
         const int2 q = group * 8 - RADIUS + int2(i % TILE, i / TILE);
-        const int2 c = clamp(q, 0, int2(Size) - 1);
+        const int2 c = clamp(q, 0, int2(LightSize) - 1);
         gsDirect[i] = Img[IMG_RAW_DIRECT][c];
         gsIndirect[i] = Img[IMG_RAW_INDIRECT][c];
     }
@@ -67,7 +67,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID,
     GroupMemoryBarrierWithGroupSync();
     sumRows(index);
     GroupMemoryBarrierWithGroupSync();
-    if (any(id.xy >= Size)) {
+    if (any(id.xy >= LightSize)) {
         return;
     }
     const uint cur = FrameIndex & 1;
@@ -90,19 +90,20 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID,
     float weightSum = 0;
 
     if (geo.w > 0 && HistoryValid && Denoise) {
-        const float2 uv = (id.xy + 0.5) / Size;
-        const float3 pos = worldAt(uv, InDepth[id.xy]);
-        const float4 clip = mul(PrevProjFromWorld, float4(pos, 1));
+        const float2 uv = lightUv(id.xy);
+        const float3 pos = worldAt(uv, InDepth[screenPixel(id.xy)]);
+        const float3 motion = Img[IMG_MOMENTS + cur][id.xy].xyz;
+        const float4 clip = mul(PrevProjFromWorld, float4(pos + motion, 1));
         if (clip.w > 0) {
             const float2 prevPixel =
-                (float2(clip.x, -clip.y) / clip.w * 0.5 + 0.5) * Size - 0.5;
+                ((float2(clip.x, -clip.y) / clip.w * 0.5 + 0.5) * Size - 0.5) / LightScale;
             const float expected = clip.w * DEPTH_SCALE;
             const int2 base = int2(floor(prevPixel));
             const float2 f = prevPixel - base;
             for (int i = 0; i < 4; ++i) {
                 const int2 o = int2(i & 1, i >> 1);
                 const int2 q = base + o;
-                if (any(q < 0) || any(q >= int2(Size))) {
+                if (any(q < 0) || any(q >= int2(LightSize))) {
                     continue;
                 }
                 const float4 old = Img[IMG_GEO + prev][q];

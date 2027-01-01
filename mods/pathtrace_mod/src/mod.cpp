@@ -75,6 +75,7 @@ struct Option {
 
 struct Options {
     Option enabled{"effectEnabled"};
+    Option quality{"quality"};
     Option bounces{"bounces"};
     Option samples{"samples"};
     Option denoise{"denoise"};
@@ -83,8 +84,23 @@ struct Options {
     Option exposure{"exposure"};
     Option autoExposure{"autoExposure"};
     Option reflections{"reflections"};
+    Option shafts{"shafts"};
     Option debugView{"debugView"};
 };
+
+struct Quality {
+    uint32_t bounces;
+    uint32_t samples;
+    uint32_t bounceStride;  // see FrameData
+    uint32_t filterPasses;
+    uint32_t lightScale;
+};
+
+constexpr const char* kQualityNames[] = {"Low", "Medium", "High", "Ultra", "Custom"};
+constexpr Quality kQualities[] = {
+    {1, 1, 1, 4, 2}, {2, 2, 1, 4, 2}, {2, 1, 0, 5, 1}, {3, 1, 1, 5, 1}};
+constexpr int64_t kQualityHigh = 2;
+constexpr int64_t kQualityCustom = std::size(kQualities);
 
 struct TracePayload {
     uint64_t frame;
@@ -386,7 +402,7 @@ void add_twilight_key(pt::FrameData& frame, const Color& ambient, const Color& a
     const float kKey = outdoors ? 0.93f : 1.43f;
     store(c.ambient, {ambient.r * kKeep, ambient.g * kKeep, ambient.b * kKeep});
     // Characters have to stay readable with their back to the key light.
-    const float kActor = outdoors ? 0.8f : 0.5f;
+    const float kActor = outdoors ? 1.5f : 0.5f;
     store(c.actorAmbient,
         {actorAmbient.r * kActor, actorAmbient.g * kActor, actorAmbient.b * kActor});
     store(c.skyColor, {ambient.r * kKeep, ambient.g * kKeep, ambient.b * kKeep});
@@ -432,6 +448,9 @@ void fill_lighting(pt::FrameData& frame) {
         sun_direction(day ? daytime : daytime + 180.0f, c.sunShadeDir, c.sunDir);
         const Color key = soften_sun(day ? sun : moon);
         store(c.sunColor, key);
+        if (!dKy_darkworld_check()) {
+            c.shafts = static_cast<float>(get_int(g_options.shafts, 100, 0, 400)) / 100.0f;
+        }
         // The game's sun shines through everything, so tunnels have next to no ambient of their
         // own. This stands in for the bounces that would carry daylight in, which also wash out
         // the red of a sunset.
@@ -740,12 +759,22 @@ void on_scene_begin(ModContext*, const GfxStageContext* stage, void*) {
     static const auto start = std::chrono::steady_clock::now();
     c.time = std::fmod(
         std::chrono::duration<float>(std::chrono::steady_clock::now() - start).count(), 3600.0f);
-    c.bounces = static_cast<uint32_t>(get_int(g_options.bounces, 2, 0, 8));
-    c.samples = static_cast<uint32_t>(get_int(g_options.samples, 1, 1, 64));
+    const int64_t quality = get_int(g_options.quality, kQualityHigh, 0, kQualityCustom);
+    if (quality == kQualityCustom) {
+        c.bounces = static_cast<uint32_t>(get_int(g_options.bounces, 2, 0, 8));
+        c.samples = static_cast<uint32_t>(get_int(g_options.samples, 1, 1, 64));
+    } else {
+        const Quality& preset = kQualities[quality];
+        c.bounces = preset.bounces;
+        c.samples = preset.samples;
+        frame->bounceStride = preset.bounceStride;
+        frame->filterPasses = preset.filterPasses;
+        frame->lightScale = preset.lightScale;
+    }
     c.denoise = get_bool(g_options.denoise, true) ? 1 : 0;
     c.exposure = static_cast<float>(get_int(g_options.exposure, 100, 10, 1000)) / 100.0f;
     c.autoExposure = !get_bool(g_options.autoExposure, true) ? 0 : (dKy_darkworld_check() ? 2 : 1);
-    c.debugView = static_cast<uint32_t>(get_int(g_options.debugView, 0, 0, 10));
+    c.debugView = static_cast<uint32_t>(get_int(g_options.debugView, 0, 0, 11));
     fill_camera(*frame, camera);
     fill_lighting(*frame);
     g_stats = {};
@@ -854,14 +883,34 @@ void add_number(UiElementHandle pane, const char* label, const Option& option, i
     svc_ui->pane_add_control(mod_ctx, pane, &control, nullptr);
 }
 
+template <size_t N>
+void add_select(UiElementHandle pane, const char* label, const Option& option,
+    const char* const (&names)[N], const char* help) {
+    UiControlDesc control = UI_CONTROL_DESC_INIT;
+    control.kind = UI_CONTROL_SELECT;
+    control.label = label;
+    control.help_rml = help;
+    control.binding = UI_BINDING_CONFIG_VAR;
+    control.config_var = option.var;
+    control.options = names;
+    control.option_count = N;
+    svc_ui->pane_add_control(mod_ctx, pane, &control, nullptr);
+}
+
 ModResult build_controls_tab(
     ModContext*, UiWindowHandle, UiElementHandle left, UiElementHandle, void*, ModError*) {
     svc_ui->pane_add_section(mod_ctx, left, "Path Traced Lighting");
     add_toggle(
         left, "Enabled", g_options.enabled, "Switches between traced and original lighting.");
+    add_select(left, "Quality", g_options.quality, kQualityNames,
+        "Low and Medium calculate light at half the resolution, for slower graphics cards and "
+        "large "
+        "screens. Custom uses the bounces and samples below.");
     add_number(left, "Bounces", g_options.bounces, 0, 8, 1, nullptr,
-        "How many times light bounces between surfaces. 0 leaves direct light only.");
-    add_number(left, "Samples", g_options.samples, 1, 16, 1, nullptr, "Light paths per pixel.");
+        "With Custom quality: how many times light bounces between surfaces. 0 leaves direct light "
+        "only.");
+    add_number(left, "Samples", g_options.samples, 1, 16, 1, nullptr,
+        "With Custom quality: light paths per pixel.");
     add_toggle(left, "Denoise", g_options.denoise, "Filters the noise out of the traced light.");
     add_number(left, "Sun", g_options.sun, 0, 400, 10, "%", "Sun and moon brightness.");
     add_number(left, "Sky", g_options.sky, 0, 400, 10, "%", "Sky and room ambient brightness.");
@@ -869,20 +918,16 @@ ModResult build_controls_tab(
     add_toggle(left, "Eye Adaptation", g_options.autoExposure,
         "Brightens dark places and dims bright ones a little.");
 
+    add_number(left, "Light Shafts", g_options.shafts, 0, 400, 10, "%",
+        "Sun and moon beams in the air, outdoors.");
     add_toggle(left, "Water Reflections", g_options.reflections, "Traces reflections on water.");
 
     static const char* kViews[] = {"Off", "Surface color", "Normals", "Direct light",
         "Indirect light", "Traced scene", "Traced scene error", "Noisy light"};
-    UiControlDesc control = UI_CONTROL_DESC_INIT;
-    control.kind = UI_CONTROL_SELECT;
-    control.label = "Debug View";
-    control.help_rml = "Traced scene error compares ray hits with the drawn image: green matches, "
-                       "red is off, blue is missing from the traced scene.";
-    control.binding = UI_BINDING_CONFIG_VAR;
-    control.config_var = g_options.debugView.var;
-    control.options = kViews;
-    control.option_count = std::size(kViews);
-    svc_ui->pane_add_control(mod_ctx, left, &control, nullptr);
+    add_select(left, "Debug View", g_options.debugView, kViews,
+        "Traced scene error compares ray hits with the drawn image: green matches, red is off, "
+        "blue "
+        "is missing from the traced scene.");
     return MOD_OK;
 }
 
@@ -948,11 +993,13 @@ bool load_text(const std::string& name, std::string& out) {
 extern "C" {
 
 MOD_EXPORT ModResult mod_initialize(ModError* error) {
-    if (!register_bool(g_options.enabled, true) || !register_int(g_options.bounces, 2) ||
-        !register_int(g_options.samples, 1) || !register_bool(g_options.denoise, true) ||
-        !register_int(g_options.sun, 100) || !register_int(g_options.sky, 100) ||
-        !register_int(g_options.exposure, 100) || !register_bool(g_options.autoExposure, true) ||
-        !register_bool(g_options.reflections, true) || !register_int(g_options.debugView, 0))
+    if (!register_bool(g_options.enabled, true) || !register_int(g_options.quality, kQualityHigh) ||
+        !register_int(g_options.bounces, 2) || !register_int(g_options.samples, 1) ||
+        !register_bool(g_options.denoise, true) || !register_int(g_options.sun, 100) ||
+        !register_int(g_options.sky, 100) || !register_int(g_options.exposure, 100) ||
+        !register_bool(g_options.autoExposure, true) ||
+        !register_bool(g_options.reflections, true) || !register_int(g_options.shafts, 100) ||
+        !register_int(g_options.debugView, 0))
     {
         return mods::set_error(error, MOD_ERROR, "failed to register options");
     }

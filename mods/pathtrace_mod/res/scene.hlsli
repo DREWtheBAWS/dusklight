@@ -134,8 +134,33 @@ bool occluded(float3 origin, float3 dir, float maxT, uint mask = MASK_ALL) {
     return proceed(q, false);
 }
 
-// Whether an object lies on the ray, and the flags of the first surface found.
-bool objectAt(float3 origin, float3 dir, float maxT, out uint flags) {
+// The way from a point on an object back to where that point was in the last frame.
+float3 motionOf(Geom g, uint instance, uint primitive, float2 bary) {
+    const Motion m = Motions[instance];
+    if (m.kind == MOTION_NONE) {
+        return 0;
+    }
+    const Corner c = cornerOf(g, primitive, bary);
+    float3 sum = 0;
+    [unroll]
+    for (uint i = 0; i < 3; ++i) {
+        float3 change;
+        if (m.kind == MOTION_SKINNED) {
+            const uint offset = c.index[i] * 16;
+            change = asfloat(LastSkinned.Load3(m.skinOffset + offset)) -
+                     asfloat(Skinned.Load3(g.skinOffset + offset));
+        } else {
+            const float4 p = float4(
+                asfloat(Buffers[NonUniformResourceIndex(g.buffer)].Load3(c.index[i] * 32)), 1);
+            change = float3(dot(m.change[0], p), dot(m.change[1], p), dot(m.change[2], p));
+        }
+        sum += change * c.bary[i];
+    }
+    return sum;
+}
+
+// Whether an object lies on the ray, the flags of the first surface found and where it came from.
+bool objectAt(float3 origin, float3 dir, float maxT, out uint flags, out float3 motion) {
     RayDesc ray;
     ray.Origin = origin;
     ray.Direction = dir;
@@ -144,7 +169,14 @@ bool objectAt(float3 origin, float3 dir, float maxT, out uint flags) {
     RayQuery<RAY_FLAG_NONE> q;
     q.TraceRayInline(Scene, 0, MASK_ACTOR, ray);
     const bool hit = proceed(q, false);
-    flags = hit ? Geoms[q.CommittedInstanceID() + q.CommittedGeometryIndex()].flags : 0;
+    flags = 0;
+    motion = 0;
+    if (hit) {
+        const Geom g = Geoms[q.CommittedInstanceID() + q.CommittedGeometryIndex()];
+        flags = g.flags;
+        motion = motionOf(g, q.CommittedInstanceIndex(), q.CommittedPrimitiveIndex(),
+            q.CommittedTriangleBarycentrics());
+    }
     return hit;
 }
 

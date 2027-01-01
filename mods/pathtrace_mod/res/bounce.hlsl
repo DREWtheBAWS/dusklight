@@ -10,7 +10,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     if (BounceStride == 2) {
         p.x = p.x * 2 + ((p.y + FrameIndex) & 1);
     }
-    if (any(p >= Size) || DebugView == 5 || DebugView == 6 || DebugView == 8 || DebugView == 9) {
+    if (any(p >= LightSize) || DebugView == 5 || DebugView == 6 || DebugView == 8 || DebugView == 9) {
         return;
     }
     const float kind = Img[IMG_RAW_DIRECT][p].w;
@@ -19,9 +19,9 @@ void main(uint3 id : SV_DispatchThreadID) {
     }
     rngState = hash(p.x + hash(p.y + hash(FrameIndex + 0x5bd1e995u)));
 
-    const float depth = InDepth[p];
-    const float3 pos = worldAt((p + 0.5) / Size, depth);
-    const float3 geoN = geometricNormal(p, pos, depth, normalize(pos - Eye));
+    const float depth = InDepth[screenPixel(p)];
+    const float3 pos = worldAt(lightUv(p), depth);
+    const float3 geoN = geometricNormal(screenPixel(p), pos, depth, normalize(pos - Eye));
     const float3 n = Img[IMG_GEO + (FrameIndex & 1)][p].xyz;
     const float3 ambient = kind == PIXEL_ACTOR ? ActorAmbient : Ambient;
 

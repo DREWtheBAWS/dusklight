@@ -6,11 +6,11 @@
 
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
-    if (any(id.xy >= Size)) {
+    if (any(id.xy >= LightSize)) {
         return;
     }
     const uint geo = IMG_GEO + (FrameIndex & 1);
-    const float depth = InDepth[id.xy];
+    const float depth = InDepth[screenPixel(id.xy)];
     rngState = hash(id.x + hash(id.y + hash(FrameIndex)));
 
     if (depth <= 0) {
@@ -20,13 +20,13 @@ void main(uint3 id : SV_DispatchThreadID) {
         return;
     }
 
-    const float2 uv = (id.xy + 0.5) / Size;
+    const float2 uv = lightUv(id.xy);
     const float3 pos = worldAt(uv, depth);
     const float dist = distance(pos, Eye);
     const float3 view = (pos - Eye) / dist;
 
-    const float3 geoN = geometricNormal(id.xy, pos, depth, view);
-    float3 n = InNormal[id.xy].xyz * 2 - 1;
+    const float3 geoN = geometricNormal(screenPixel(id.xy), pos, depth, view);
+    float3 n = InNormal[screenPixel(id.xy)].xyz * 2 - 1;
     if (dot(n, n) < 0.25) {
         n = geoN;
     } else {
@@ -62,7 +62,9 @@ void main(uint3 id : SV_DispatchThreadID) {
     // dark. A short ray through the pixel's surface tells which of the two this is.
     const float reach = 2 + 0.004 * dist;
     uint flags;
-    const bool actor = objectAt(pos - view * reach, view, 2 * reach, flags);
+    float3 motion;
+    const bool actor = objectAt(pos - view * reach, view, 2 * reach, flags, motion);
+    Img[IMG_MOMENTS + (FrameIndex & 1)][id.xy] = float4(motion, 0);
     const bool roomAmbient = !actor || (flags & GEOM_ROOM_AMBIENT) != 0;
     const float lampScale = actor ? 1 : RoomLight;
 

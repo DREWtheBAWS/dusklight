@@ -82,7 +82,7 @@ float3 lightAt(Surface s) {
     const float3 at = screenAt(s.pos);
     const float weight = at.z > 0 ? insideScreen(at.xy) : 0;
     if (weight > 0) {
-        const uint2 p = uint2(at.xy * Size);
+        const uint2 p = uint2(at.xy * Size) / LightScale;
         const float4 geo = Img[IMG_GEO + (FrameIndex & 1)][p];
         const float error = abs(geo.w / DEPTH_SCALE - at.z) / at.z;
         if (geo.w > 0 && dot(geo.xyz, s.normal) > 0.5) {

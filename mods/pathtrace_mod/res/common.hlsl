@@ -36,6 +36,13 @@ cbuffer Frame : register(b0) {
     float Time;       // seconds
     float3 HorizonShown;
     uint BounceStride;  // bounced light is traced for one in this many pixels per frame, 1 or 2
+    // Light is calculated at a lower resolution on low quality. Every internal image has LightSize
+    // pixels except IMG_REFLECTION and IMG_SHAFTS; the last pass fits the light to the full picture.
+    uint2 LightSize;
+    uint LightScale;
+    float Shafts;     // how strongly sunbeams show in the air, 0 = not at all
+    uint ShaftScale;  // screen pixels per pixel of them, across and down
+    uint3 FramePad;
 };
 
 cbuffer Pass : register(b1) {
@@ -56,6 +63,18 @@ struct Geom {
     uint alphaTexture;  // cuts the holes when that is not the color texture, ~0 = none
     float4 tint;        // what the rest of the material does to the color
 };
+
+// How an instance moved since the last frame, in the order of the acceleration structure.
+struct Motion {
+    uint kind;        // MOTION_*
+    uint skinOffset;  // bytes into LastSkinned
+    uint2 pad;
+    float4 change[3];  // last frame's object to world matrix minus this frame's
+};
+
+#define MOTION_NONE 0
+#define MOTION_RIGID 1
+#define MOTION_SKINNED 2
 
 struct Light {
     float3 pos;
@@ -91,6 +110,8 @@ RaytracingAccelerationStructure Scene : register(t0);
 StructuredBuffer<Geom> Geoms : register(t1);
 StructuredBuffer<Light> Lights : register(t2);
 ByteAddressBuffer Skinned : register(t3);
+StructuredBuffer<Motion> Motions : register(t4);
+ByteAddressBuffer LastSkinned : register(t5);
 
 ByteAddressBuffer Buffers[] : register(t0, space1);
 Texture2D<float4> Textures[] : register(t0, space2);
@@ -101,7 +122,7 @@ Texture2D<float4> InNormal : register(t2, space3);
 
 RWTexture2D<float4> Out : register(u0);
 // Internal images. Indices match enum Image in renderer.cpp.
-RWTexture2D<float4> Img[16] : register(u1);
+RWTexture2D<float4> Img[18] : register(u1);
 
 SamplerState LinearWrap : register(s0);
 
@@ -110,11 +131,13 @@ SamplerState LinearWrap : register(s0);
 #define IMG_RAW_INDIRECT 3
 #define IMG_HIST_DIRECT 4     // +parity: rgb, w history length
 #define IMG_HIST_INDIRECT 6   // +parity
-#define IMG_MOMENTS 8         // +parity: direct m1 m2, indirect m1 m2
+#define IMG_MOMENTS 8         // +parity: direct m1 m2, indirect m1 m2. Until temporal.hlsl writes them,
+                              // this frame's holds the way back to where the surface was: xyz
 #define IMG_FILTER_DIRECT 10  // +ping: rgb, variance
 #define IMG_FILTER_INDIRECT 12
 #define IMG_EXPOSURE 14       // one pixel
 #define IMG_REFLECTION 15     // water only: display color, how much of it to show
+#define IMG_SHAFTS 16         // +parity: part of the sun's light, length of the view ray, history length
 
 // Keeps far away depths inside the range of a 16-bit float.
 #define DEPTH_SCALE (1.0 / 16.0)
@@ -134,6 +157,10 @@ float3 worldAt(float2 uv, float depth) {
     float4 p = mul(WorldFromProj, float4(uv.x * 2 - 1, 1 - uv.y * 2, depth, 1));
     return p.xyz / p.w;
 }
+
+// The screen pixel a light pixel stands for, and where that is on screen.
+int2 screenPixel(int2 p) { return p * int(LightScale); }
+float2 lightUv(int2 p) { return (screenPixel(p) + 0.5) / Size; }
 
 float4 unpackColor(uint c) {
     return float4(c & 255, c >> 8 & 255, c >> 16 & 255, c >> 24) / 255.0;

@@ -9,7 +9,7 @@
 static const float kKernel[3] = {3.0 / 8.0, 1.0 / 4.0, 1.0 / 16.0};
 
 float blurredVariance(uint image, int2 p, float center) {
-    const int2 last = int2(Size) - 1;
+    const int2 last = int2(LightSize) - 1;
     return (center * 2 + Img[image][int2(max(p.x - 1, 0), p.y)].w +
                Img[image][int2(min(p.x + 1, last.x), p.y)].w +
                Img[image][int2(p.x, max(p.y - 1, 0))].w +
@@ -18,7 +18,7 @@ float blurredVariance(uint image, int2 p, float center) {
 
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
-    if (any(id.xy >= Size)) {
+    if (any(id.xy >= LightSize)) {
         return;
     }
     const uint srcDirect = IMG_FILTER_DIRECT + PassA;
@@ -39,15 +39,15 @@ void main(uint3 id : SV_DispatchThreadID) {
 
     // Every position is Eye + ray * view depth, and the ray changes linearly across the screen. So the
     // distance to this pixel's plane takes one depth per tap and no matrix.
-    const float2 ndc = float2(2, -2) * (p + 0.5) / Size + float2(-1, 1);
-    const float4 h = mul(WorldFromProj, float4(ndc, InDepth[p], 1));
+    const float2 ndc = float2(2, -2) * lightUv(p) + float2(-1, 1);
+    const float4 h = mul(WorldFromProj, float4(ndc, InDepth[screenPixel(p)], 1));
     const float3 ray = h.xyz - Eye * h.w;
     const float3 n = geo.xyz;
     const float planeRay = dot(ray, n);
     const float planeRayX =
-        dot(WorldFromProj._m00_m10_m20 - Eye * WorldFromProj._m30, n) * 2 * int(PassB) / Size.x;
+        dot(WorldFromProj._m00_m10_m20 - Eye * WorldFromProj._m30, n) * 2 * int(PassB * LightScale) / Size.x;
     const float planeRayY =
-        dot(WorldFromProj._m01_m11_m21 - Eye * WorldFromProj._m31, n) * -2 * int(PassB) / Size.y;
+        dot(WorldFromProj._m01_m11_m21 - Eye * WorldFromProj._m31, n) * -2 * int(PassB * LightScale) / Size.y;
     const float planeOffset = planeRay / h.w;
     const float invSigmaD = 1 / (3 * sqrt(max(blurredVariance(srcDirect, p, centerD.w), 0)) + 1e-3);
     const float invSigmaI = 1 / (5 * sqrt(max(blurredVariance(srcIndirect, p, centerI.w), 0)) + 1e-3);
@@ -65,7 +65,7 @@ void main(uint3 id : SV_DispatchThreadID) {
                 continue;
             }
             const int2 q = p + int2(x, y) * int(PassB);
-            if (any(q < 0) || any(q >= int2(Size))) {
+            if (any(q < 0) || any(q >= int2(LightSize))) {
                 continue;
             }
             const float4 g = Img[geoImage][q];

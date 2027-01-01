@@ -43,8 +43,25 @@ for it (`applyPaint`). Debug view 5 shows the colors rays see, to hold against v
 Bounced light has its own pass (`bounce.hlsl`). Above three million pixels it traces half of them per frame, in a
 checkerboard that alternates, and the denoiser fills in the rest.
 
-Eye adaptation stops brightening where lit areas would wash out, judged by the average brightness of the picture. The limit is lower in twilight, where the game adds a
-strong glow afterwards.
+Light follows moving objects from frame to frame. The renderer remembers where each object was (`Pose`, found again by
+`Instance::key`), the trace pass notes how far each of its pixels came, and `temporal.hlsl` looks up the old light there.
+Debug view 11 shows how many frames a pixel has gathered: white is many. Grass and flowers are not followed.
+
+The Quality setting picks a row of `kQualities`. Low and Medium calculate light at half the width and height
+(`LightScale`), and `resolve.hlsl` fits it to the full picture using only light pixels on the same surface.
+
+| Quality | Bounces | Light size | Trace + denoise at 3040x2240, Faron Woods |
+|---|---|---|---|
+| Low | 1 | half | 3.2 ms |
+| Medium | 2, two samples | half | 6.7 ms |
+| High (default) | 2 | full | 13.0 ms |
+| Ultra | 3 | full | 19.8 ms, light shafts included |
+
+Light shafts (`shafts.hlsl`) show sun and moonlight in the air outdoors, except in twilight areas, whose key light is not
+a real sun. They add about 0.6 ms at that size. Low, Medium and High above were measured without them. Lamps make none.
+
+Eye adaptation stops brightening where lit areas would wash out, judged by the average brightness of the picture. The
+limit is lower in twilight, where the game adds a strong glow afterwards.
 
 Where twilight has a key light in the direction of Link's shadow light, objects (`MASK_ACTOR`) cast the shadows of all placed
 lamps and of the blue light above the camera that way too. So every object has one shadow, like in the game; with a
@@ -69,12 +86,16 @@ At the largest size the denoiser takes 6.0 ms (it was 16.5) and tracing 3.7 ms, 
 so fewer or smaller reads are what make it faster. Water reflections add 0.15 ms at the
 smallest size and 0.8 ms at the largest (Lake Hylia). The mod logs the time of every pass.
 
+Still missing from the milestones below: a material's further texture layers in bounced light, which are averaged (M4), ReSTIR
+(M5), NRD or DLSS (M6), lit particles and glass, refraction, metal and wet surfaces (M7) and the slider of M8.
+
 Known gaps:
 - Particles, glass, foam and waterfalls keep the original look (the pond's waterfall fits in by day and night). Water reflects, but its own color and the light below the
   surface are the game's. The fishing pond also has painted tree reflections, which show when looking down.
 - Link's shadow in the twilight castle (`F_SP116`) is a little softer than in the original, because bounced light reaches it.
-- Zora's Domain in twilight (`F_SP113`) is still somewhat brighter than the original, whose floor is almost white.
-- The castle sewers in twilight (`R_SP107`) are about a third darker than the original, and the shaded path to Ordon Spring
+- Zora's Domain in twilight (`F_SP113`) is about 40 % brighter than the original, and the twilight field at `F_SP122` room 16
+  about a quarter darker.
+- The wolf's cell in the castle sewers (`R_SP107`) is about a third brighter than the original, and the shaded path to Ordon Spring
   (`F_SP104`) is about half as bright at sunset.
 - Torches light the floor around them far more than in the original (Arbiter's Grounds, `D_MN10` room 2).
 - Weather is not traced. Neither are the packets of `dBgp_c`, which only debug builds fill, nor `dMirror_packet_c`, which

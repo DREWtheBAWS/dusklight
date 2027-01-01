@@ -18,13 +18,13 @@ void main(uint index : SV_GroupIndex) {
     const uint geoImage = IMG_GEO + (FrameIndex & 1);
     float3 sums = 0;
     for (uint i = index; i < 1024; i += 64) {
-        const uint2 p = uint2((float2(i % 32, i / 32) + 0.5) / 32 * Size);
+        const uint2 p = uint2((float2(i % 32, i / 32) + 0.5) / 32 * LightSize);
         if (Img[geoImage][p].w <= 0) {
             continue;
         }
         const float3 light =
             Img[IMG_FILTER_DIRECT + PassA][p].rgb + Img[IMG_FILTER_INDIRECT + PassA][p].rgb;
-        const float l = luma(toLinear(InColor[p].rgb) * light);
+        const float l = luma(toLinear(InColor[screenPixel(p)].rgb) * light);
         // One lamp or sunlit spot shouldn't decide for the whole picture.
         sums += float3(log2(max(l, 1e-4)), min(l, 0.5), 1);
     }
