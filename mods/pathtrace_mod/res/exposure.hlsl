@@ -22,9 +22,14 @@ void main(uint index : SV_GroupIndex) {
         if (Img[geoImage][p].w <= 0) {
             continue;
         }
-        const float3 light =
-            Img[IMG_FILTER_DIRECT + PassA][p].rgb + Img[IMG_FILTER_INDIRECT + PassA][p].rgb;
-        const float l = luma(toLinear(InColor[screenPixel(p)].rgb) * light);
+        float3 shown = toLinear(InColor[screenPixel(p)].rgb);
+        if (Dlss) {
+            const float3 cleaned = max(Img[IMG_DLSS_OUT][screenPixel(p)].rgb, 0);
+            shown = Dlss == DLSS_LIGHT ? shown * cleaned : cleaned;
+        } else {
+            shown *= Img[IMG_FILTER_DIRECT + PassA][p].rgb + Img[IMG_FILTER_INDIRECT + PassA][p].rgb;
+        }
+        const float l = luma(shown);
         // One lamp or sunlit spot shouldn't decide for the whole picture.
         sums += float3(log2(max(l, 1e-4)), min(l, 0.5), 1);
     }

@@ -93,8 +93,22 @@ raw noise to a third in one room, but the finished picture got no better and som
 be averaged over time. Bounced light does not reuse paths. To measure again, the dev file takes `reuse 0`, `history 0`, `samples`
 and `quality 4`.
 
-The denoiser is the mod's own (`temporal.hlsl`, `atrous.hlsl`). NRD and DLSS were not tried: both need NVIDIA's source or libraries,
-which are not in the repository.
+There are two denoisers. The mod's own (`temporal.hlsl`, `atrous.hlsl`) always works. NVIDIA's DLSS Ray Reconstruction
+(`dlss.cpp`, `guides.hlsl`) takes its place where it can, and the `NVIDIA DLSS` setting turns it off.
+
+- It is only built in when NVIDIA's DLSS SDK (https://github.com/NVIDIA/DLSS) is in `build/dlss-sdk`, or wherever the CMake option
+  `PATHTRACE_DLSS_SDK` points. The game looks for `nvngx_dlssd.dll` next to itself and in the SDK. Using the SDK means accepting
+  NVIDIA's licence. Its files must never be committed here, and a release with them has to credit NVIDIA.
+- Light is traced at half the resolution, and every frame picks another one of the four screen pixels behind each traced one.
+  The game's own drawing is not shifted, so edges of models stay as they are.
+- It cleans up the light only. The surface color is multiplied back in afterwards at full resolution, which keeps textures as sharp as
+  without it. Giving it the whole picture (`dlssMode 2` in the dev file) smooths edges but blurs textures.
+- It costs 7.9 ms at 3040x2240 and saves more than that in tracing and filtering: 12.8 instead of 15.3 ms in total in `D_MN04` room 9, 12.7
+  instead of 15.1 in `D_MN10`. At 1216x896 it is 2.8 instead of 3.7 ms in Faron. At full resolution it takes 27 ms at the largest size.
+- Measured against 16 samples per pixel in `D_MN10` and Ordon, its error is about that of High, with a little less flicker.
+- Setting it up takes 20 to 60 ms, so it waits until a window has kept its size for 20 frames. Our own denoiser fills in.
+
+NRD was not tried.
 
 Haze in the air is the game's own and shows the area's light color. The function that draws it is called `drawCloudShadow`; an earlier
 version of the mod skipped it because of the name, which left boss rooms and dusty places too clear and too dark.
@@ -132,9 +146,10 @@ At the largest size the denoiser takes 6.0 ms (it was 16.5) and tracing 3.7 ms, 
 so fewer or smaller reads are what make it faster. Water reflections add 0.15 ms at the
 smallest size and 0.8 ms at the largest (Lake Hylia). The mod logs the time of every pass.
 
-Still missing from the milestones below: NRD or DLSS (M6). Both need files from NVIDIA.
+These times are with the mod's own denoiser. Nothing is missing from the milestones below except NRD, which DLSS makes unnecessary here.
 
 Known gaps:
+- Telma's bar (`R_SP116` room 5) has small black squares in the air. They are there without the mod too.
 - The water's own color keeps the game's lighting, which follows the time of day and the room. Large sheets of glass or foam have
   one light level each, so a shadow across part of them doesn't show. The fishing pond also has painted tree reflections, which show when looking down.
 - Link's shadow in the twilight castle (`F_SP116`) is a little softer than in the original, because bounced light reaches it.

@@ -85,6 +85,7 @@ struct Options {
     Option bounces{"bounces"};
     Option samples{"samples"};
     Option denoise{"denoise"};
+    Option dlss{"dlss"};
     Option sun{"sun"};
     Option sky{"sky"};
     Option realism{"realism"};
@@ -108,6 +109,7 @@ struct Quality {
 constexpr const char* kQualityNames[] = {"Low", "Medium", "High", "Ultra", "Custom"};
 constexpr Quality kQualities[] = {
     {1, 1, 1, 4, 2}, {2, 2, 1, 4, 2}, {2, 1, 0, 5, 1}, {3, 1, 1, 5, 1}};
+constexpr const char* kDlssNames[] = {"Off", "On", "On, at full resolution"};
 constexpr int64_t kQualityHigh = 2;
 constexpr int64_t kQualityCustom = std::size(kQualities);
 
@@ -836,6 +838,14 @@ void on_scene_begin(ModContext*, const GfxStageContext* stage, void*) {
         frame->lightScale = preset.lightScale;
     }
     c.denoise = get_bool(g_options.denoise, true) ? 1 : 0;
+    const int64_t dlss = get_int(g_options.dlss, 1, 0, 2);
+    if (dlss != 0 && c.denoise != 0 && g_renderer.has_dlss()) {
+        long long mode = pt::DlssLight;
+        pt::dev::override_option("dlssMode", mode);
+        frame->dlss = static_cast<uint32_t>(mode);
+        frame->lightScale = dlss == 1 ? 2 : 1;
+        frame->bounceStride = 1;  // it can't use pixels left out
+    }
     c.exposure = static_cast<float>(get_int(g_options.exposure, 100, 10, 1000)) / 100.0f;
     c.autoExposure = !get_bool(g_options.autoExposure, true) ? 0 : (dKy_darkworld_check() ? 2 : 1);
     c.debugView = static_cast<uint32_t>(get_int(g_options.debugView, 0, 0, 12));
@@ -1029,6 +1039,11 @@ ModResult build_controls_tab(
     add_number(left, "Samples", g_options.samples, 1, 16, 1, nullptr,
         "With Custom quality: light paths per pixel.");
     add_toggle(left, "Denoise", g_options.denoise, "Filters the noise out of the traced light.");
+    if (g_renderer.has_dlss()) {
+        add_select(left, "NVIDIA DLSS", g_options.dlss, kDlssNames,
+            "Cleans up the light with DLSS Ray Reconstruction. On: traces at half the resolution and "
+            "scales the light up. Full resolution is much slower.");
+    }
     add_number(left, "Sun", g_options.sun, 0, 400, 10, "%", "Sun and moon brightness.");
     add_number(left, "Sky", g_options.sky, 0, 400, 10, "%", "Sky and room ambient brightness.");
     add_number(left, "Realism", g_options.realism, 0, 100, 10, "%",
@@ -1124,9 +1139,10 @@ extern "C" {
 MOD_EXPORT ModResult mod_initialize(ModError* error) {
     if (!register_bool(g_options.enabled, true) || !register_int(g_options.quality, kQualityHigh) ||
         !register_int(g_options.bounces, 2) || !register_int(g_options.samples, 1) ||
-        !register_bool(g_options.denoise, true) || !register_int(g_options.sun, 100) ||
-        !register_int(g_options.sky, 100) || !register_int(g_options.realism, 0) ||
-        !register_int(g_options.exposure, 100) || !register_bool(g_options.autoExposure, true) ||
+        !register_bool(g_options.denoise, true) || !register_int(g_options.dlss, 1) ||
+        !register_int(g_options.sun, 100) || !register_int(g_options.sky, 100) ||
+        !register_int(g_options.realism, 0) || !register_int(g_options.exposure, 100) ||
+        !register_bool(g_options.autoExposure, true) ||
         !register_bool(g_options.reflections, true) || !register_int(g_options.shafts, 100) ||
         !register_bool(g_options.particles, true) || !register_bool(g_options.reuse, true) ||
         !register_int(g_options.debugView, 0))

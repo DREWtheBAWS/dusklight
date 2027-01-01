@@ -7,13 +7,18 @@
 struct Lit {
     uint2 pixel;  // the light pixel that fits best
     float3 direct;
-    float3 indirect;
+    float3 indirect;  // with DLSS all of it is in direct
 };
 
 // Light for a screen pixel, from the light pixels around it that lie on the same surface.
 Lit lightFor(uint2 p) {
     Lit lit;
     lit.pixel = p / LightScale;
+    if (LightScale == 1 && Dlss) {
+        lit.direct = max(Img[IMG_DLSS_OUT][p].rgb, 0);
+        lit.indirect = 0;
+        return lit;
+    }
     if (LightScale == 1) {
         lit.direct = Img[IMG_FILTER_DIRECT + PassA][p].rgb;
         lit.indirect = Img[IMG_FILTER_INDIRECT + PassA][p].rgb;
@@ -24,7 +29,9 @@ Lit lightFor(uint2 p) {
     const bool hasNormal = dot(viewNormal, viewNormal) >= 0.25;
     const float3 n = hasNormal ? normalize(mul((float3x3)WorldFromView, viewNormal)) : 0;
     const float scale = 1 / (0.004 * distance(pos, Eye) + 0.5);
-    const float2 f = frac(float2(p) / LightScale);
+    const float2 at = (float2(p) - Jitter) / LightScale;
+    const int2 base = int2(floor(at));
+    const float2 f = at - base;
     float weights[4];
     uint2 pixels[4];
     bool selfLit[4];
@@ -32,8 +39,8 @@ Lit lightFor(uint2 p) {
     bool bestSelfLit = false;
     uint i;
     for (i = 0; i < 4; ++i) {
-        const uint2 o = uint2(i & 1, i >> 1);
-        const uint2 q = min(p / LightScale + o, LightSize - 1);
+        const int2 o = int2(i & 1, i >> 1);
+        const uint2 q = clamp(base + o, 0, int2(LightSize) - 1);
         const float4 geo = Img[IMG_GEO + (FrameIndex & 1)][q];
         const float3 d = worldAt(lightUv(q), InDepth[screenPixel(q)]) - pos;
         // Plants can face either way.
@@ -49,6 +56,11 @@ Lit lightFor(uint2 p) {
             lit.pixel = q;
             bestSelfLit = selfLit[i];
         }
+    }
+    if (Dlss) {
+        lit.direct = max(Img[IMG_DLSS_OUT][p].rgb, 0);
+        lit.indirect = 0;
+        return lit;
     }
     if (best <= 0) {
         // Something thin in front of the sky that fell between the light pixels.
@@ -162,7 +174,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     default: {
         result = PIXEL_KIND(Img[IMG_RAW_DIRECT][lit.pixel].w) == PIXEL_SELF_LIT
                      ? color.rgb
-                     : toGamma(tonemap(albedo * (direct + indirect) * exposure));
+                     : toGamma(tonemap((Dlss == DLSS_COLOR ? 1 : albedo) * (direct + indirect) * exposure));
         if (FogEnd > FogStart) {
             const float4 clip = mul(ProjFromWorld,
                 float4(worldAt((id.xy + 0.5) / Size, InDepth[id.xy]), 1));

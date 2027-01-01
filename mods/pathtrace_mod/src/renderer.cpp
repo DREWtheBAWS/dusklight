@@ -1,5 +1,7 @@
 #include "renderer.hpp"
 
+#include "dlss.hpp"
+
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <d3d12.h>
@@ -26,11 +28,25 @@ using Microsoft::WRL::ComPtr;
 
 constexpr uint32_t kFramesInFlight = 3;
 constexpr uint32_t kHeapSize = 32768;
-constexpr uint32_t kFixedDescriptors = 32;  // screen textures; bindless resources come after
+constexpr uint32_t kFixedDescriptors = 40;  // screen textures; bindless resources come after
 constexpr uint32_t kInputBase = 0;          // color, depth, normal SRVs
 constexpr uint32_t kOutputBase = 3;         // output UAV followed by the internal images
-constexpr uint32_t kImageCount = 22;
+constexpr uint32_t kImageCount = 29;
 constexpr uint32_t kReflectionImage = 15;  // shared with the game's renderer
+// What DLSS reads and, last, writes. Only exist while it runs.
+constexpr uint32_t kDlssImages = 22;
+constexpr DXGI_FORMAT kDlssFormats[] = {
+    DXGI_FORMAT_R16G16B16A16_FLOAT,  // light
+    DXGI_FORMAT_R16G16B16A16_FLOAT,  // normal and roughness
+    DXGI_FORMAT_R16G16_FLOAT,        // motion
+    DXGI_FORMAT_R16G16B16A16_FLOAT,  // diffuse color
+    DXGI_FORMAT_R16G16B16A16_FLOAT,  // specular color
+    DXGI_FORMAT_R32_FLOAT,           // depth
+    DXGI_FORMAT_R16G16B16A16_FLOAT,  // output
+};
+constexpr uint32_t kDlssInputs = std::size(kDlssFormats) - 1;
+static_assert(kDlssImages + std::size(kDlssFormats) == kImageCount);
+static_assert(kOutputBase + 1 + kImageCount <= kFixedDescriptors);
 constexpr uint64_t kUploadSize = 48ull << 20;
 // Instance masks, same as in trace.hlsl.
 constexpr uint32_t kMaskAll = 1;
@@ -143,6 +159,7 @@ enum PassId {
     PassReflect,
     PassShafts,
     PassProbes,
+    PassGuides,
     PassCount
 };
 
@@ -190,6 +207,10 @@ struct Renderer::Impl {
     std::vector<Light> lastLights;
     bool historyValid = false;
     uint32_t lightScale = 1;  // of the last frame
+    Dlss dlss;
+    uint32_t dlssMode = DlssOff;  // of the last frame
+    std::array<uint32_t, 4> dlssWanted{};
+    uint32_t dlssWaited = 0;  // frames since it changed
 
     std::unordered_map<uint32_t, Mesh> meshes;
     std::unordered_map<uint32_t, Texture> textures;
@@ -419,6 +440,7 @@ struct Renderer::Impl {
             !compile("reflect.hlsl", mainRoot.Get(), next[PassReflect], error) ||
             !compile("shafts.hlsl", mainRoot.Get(), next[PassShafts], error) ||
             !compile("probes.hlsl", mainRoot.Get(), next[PassProbes], error) ||
+            !compile("guides.hlsl", mainRoot.Get(), next[PassGuides], error) ||
             !compile("skin.hlsl", skinRoot.Get(), nextSkin, error))
         {
             return false;
@@ -577,6 +599,106 @@ struct Renderer::Impl {
         }
     }
 
+    bool create_image(uint32_t index, DXGI_FORMAT format, uint32_t w, uint32_t h) {
+        D3D12_RESOURCE_DESC desc{};
+        desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        desc.Width = w;
+        desc.Height = h;
+        desc.DepthOrArraySize = 1;
+        desc.MipLevels = 1;
+        desc.Format = format;
+        desc.SampleDesc.Count = 1;
+        desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+        const D3D12_HEAP_PROPERTIES props{D3D12_HEAP_TYPE_DEFAULT};
+        images[index] = nullptr;
+        if (!check(
+                device->CreateCommittedResource(&props, D3D12_HEAP_FLAG_NONE, &desc,
+                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr, IID_PPV_ARGS(&images[index])),
+                "CreateCommittedResource(image)"))
+        {
+            return false;
+        }
+        device->CreateUnorderedAccessView(
+            images[index].Get(), nullptr, nullptr, cpu_descriptor(kOutputBase + 1 + index));
+        return true;
+    }
+
+    // The GPU must be idle.
+    void drop_dlss_images() {
+        for (uint32_t i = 0; i < std::size(kDlssFormats); ++i) {
+            images[kDlssImages + i] = nullptr;
+            D3D12_UNORDERED_ACCESS_VIEW_DESC none{};
+            none.Format = kDlssFormats[i];
+            none.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+            device->CreateUnorderedAccessView(
+                nullptr, nullptr, &none, cpu_descriptor(kOutputBase + 1 + kDlssImages + i));
+        }
+    }
+
+    bool prepare_dlss(uint32_t lightWidth, uint32_t lightHeight) {
+        if (images[kDlssImages] && dlss.matches(lightWidth, lightHeight, width, height)) {
+            return true;
+        }
+        if (!dlss.available()) {
+            return false;
+        }
+        // Takes a moment, so not for every size a window has while it is being resized. Until then
+        // our own denoiser does the work.
+        const std::array wanted{lightWidth, lightHeight, width, height};
+        dlssWaited = wanted == dlssWanted ? dlssWaited + 1 : 0;
+        dlssWanted = wanted;
+        if (dlssWaited < 20) {
+            return false;
+        }
+        wait_for(fenceNext);
+        historyValid = false;
+        if (!dlss.prepare(list.Get(), lightWidth, lightHeight, width, height)) {
+            return false;
+        }
+        for (uint32_t i = 0; i < std::size(kDlssFormats); ++i) {
+            const bool input = i < kDlssInputs;
+            if (!create_image(kDlssImages + i, kDlssFormats[i], input ? lightWidth : width,
+                    input ? lightHeight : height))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    bool run_dlss(const FrameConstants& constants) {
+        std::array<D3D12_RESOURCE_BARRIER, kDlssInputs> barriers{};
+        const auto turn = [&](D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after) {
+            for (uint32_t i = 0; i < kDlssInputs; ++i) {
+                barriers[i].Transition = {images[kDlssImages + i].Get(),
+                    D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, before, after};
+            }
+            list->ResourceBarrier(kDlssInputs, barriers.data());
+        };
+        turn(D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        // How far a traced pixel sits from the middle of its light pixel, the other way around:
+        // DLSS expects the shift of the picture.
+        const auto shift = [&](uint32_t pixel) {
+            return 0.5f - (static_cast<float>(pixel) + 0.5f) / static_cast<float>(lightScale);
+        };
+        const auto image = [&](uint32_t i) { return images[kDlssImages + i].Get(); };
+        const bool ok = dlss.evaluate(
+            list.Get(), {.color = image(0),
+                            .normals = image(1),
+                            .motion = image(2),
+                            .diffuse = image(3),
+                            .specular = image(4),
+                            .depth = image(5),
+                            .output = image(6),
+                            .width = constants.lightSize[0],
+                            .height = constants.lightSize[1],
+                            .jitter = {shift(constants.jitter[0]), shift(constants.jitter[1])},
+                            .reset = constants.historyValid == 0});
+        turn(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        uav_barrier();
+        return ok;
+    }
+
     bool ensure_targets(uint32_t newWidth, uint32_t newHeight, WGPUTextureFormat format) {
         if (width == newWidth && height == newHeight && format == colorFormat && output.texture) {
             return true;
@@ -612,30 +734,14 @@ struct Renderer::Impl {
             normal.resource.Get(), nullptr, cpu_descriptor(kInputBase + 2));
         device->CreateUnorderedAccessView(
             output.resource.Get(), nullptr, nullptr, cpu_descriptor(kOutputBase));
-        for (uint32_t i = 0; i < kImageCount; ++i) {
-            if (i != kReflectionImage) {
-                D3D12_RESOURCE_DESC desc{};
-                desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-                desc.Width = width;
-                desc.Height = height;
-                desc.DepthOrArraySize = 1;
-                desc.MipLevels = 1;
-                desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-                desc.SampleDesc.Count = 1;
-                desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-                const D3D12_HEAP_PROPERTIES props{D3D12_HEAP_TYPE_DEFAULT};
-                images[i] = nullptr;
-                if (!check(device->CreateCommittedResource(&props, D3D12_HEAP_FLAG_NONE, &desc,
-                               D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr,
-                               IID_PPV_ARGS(&images[i])),
-                        "CreateCommittedResource(image)"))
-                {
-                    return false;
-                }
+        drop_dlss_images();
+        for (uint32_t i = 0; i < kDlssImages; ++i) {
+            if (i == kReflectionImage) {
+                device->CreateUnorderedAccessView(reflection.resource.Get(), nullptr, nullptr,
+                    cpu_descriptor(kOutputBase + 1 + i));
+            } else if (!create_image(i, DXGI_FORMAT_R16G16B16A16_FLOAT, width, height)) {
+                return false;
             }
-            device->CreateUnorderedAccessView(
-                i != kReflectionImage ? images[i].Get() : reflection.resource.Get(), nullptr,
-                nullptr, cpu_descriptor(kOutputBase + 1 + i));
         }
         log(false, fmt::format("render targets: {}x{}", width, height));
         return true;
@@ -1096,6 +1202,20 @@ struct Renderer::Impl {
         lightScale = frame.lightScale;
         const uint32_t lightWidth = (width + lightScale - 1) / lightScale;
         const uint32_t lightHeight = (height + lightScale - 1) / lightScale;
+        uint32_t mode = frame.dlss;
+        if (mode != DlssOff && !prepare_dlss(lightWidth, lightHeight)) {
+            mode = DlssOff;
+        }
+        historyValid = historyValid && mode == dlssMode;
+        dlssMode = mode;
+        frame.constants.dlss = mode;
+        if (mode != DlssOff) {
+            // Over four frames every screen pixel gets its turn.
+            static constexpr uint32_t kTurns[4][2] = {{0, 0}, {1, 1}, {1, 0}, {0, 1}};
+            const uint32_t* turn = kTurns[frame.constants.frame % 4];
+            frame.constants.jitter[0] = turn[0] % lightScale;
+            frame.constants.jitter[1] = turn[1] % lightScale;
+        }
         frame.constants.lightSize[0] = lightWidth;
         frame.constants.lightSize[1] = lightHeight;
         frame.constants.lightScale = lightScale;
@@ -1114,21 +1234,6 @@ struct Renderer::Impl {
         frame.constants.bounceStride = stride;
         frame.constants.lightCount = static_cast<uint32_t>(frame.lights.size());
         follow_lights(frame.lights);
-        ID3D12DescriptorHeap* heaps[] = {heap.Get()};
-        list->SetDescriptorHeaps(1, heaps);
-        list->SetComputeRootSignature(mainRoot.Get());
-        list->SetComputeRootConstantBufferView(0, upload_array(&frame.constants, 1));
-        list->SetComputeRootShaderResourceView(2, tlas.address());
-        list->SetComputeRootShaderResourceView(3, upload_array(geoms.data(), geoms.size()));
-        list->SetComputeRootShaderResourceView(
-            4, upload_array(frame.lights.data(), frame.lights.size()));
-        list->SetComputeRootShaderResourceView(5, skinned.address());
-        list->SetComputeRootDescriptorTable(6, gpu_descriptor(0));
-        list->SetComputeRootDescriptorTable(7, gpu_descriptor(0));
-        list->SetComputeRootDescriptorTable(8, gpu_descriptor(0));
-        list->SetComputeRootShaderResourceView(9, upload_array(motions.data(), motions.size()));
-        list->SetComputeRootShaderResourceView(
-            10, lastSkinned.resource ? lastSkinned.address() : skinned.address());
         slot->probes.clear();
         std::vector<std::array<float, 4>> points;
         for (const Probe& probe : frame.probes) {
@@ -1136,8 +1241,30 @@ struct Renderer::Impl {
             points.push_back({probe.pos[0], probe.pos[1], probe.pos[2], 0.0f});
         }
         ensure_buffer(probeBuffer, kMaxProbes * 16, D3D12_RESOURCE_STATE_COMMON);
-        list->SetComputeRootShaderResourceView(11, upload_array(points.data(), points.size()));
-        list->SetComputeRootUnorderedAccessView(12, probeBuffer.address());
+        const auto constantsAt = upload_array(&frame.constants, 1);
+        const auto geomsAt = upload_array(geoms.data(), geoms.size());
+        const auto lightsAt = upload_array(frame.lights.data(), frame.lights.size());
+        const auto motionsAt = upload_array(motions.data(), motions.size());
+        const auto pointsAt = upload_array(points.data(), points.size());
+        const auto bind = [&] {
+            ID3D12DescriptorHeap* heaps[] = {heap.Get()};
+            list->SetDescriptorHeaps(1, heaps);
+            list->SetComputeRootSignature(mainRoot.Get());
+            list->SetComputeRootConstantBufferView(0, constantsAt);
+            list->SetComputeRootShaderResourceView(2, tlas.address());
+            list->SetComputeRootShaderResourceView(3, geomsAt);
+            list->SetComputeRootShaderResourceView(4, lightsAt);
+            list->SetComputeRootShaderResourceView(5, skinned.address());
+            list->SetComputeRootDescriptorTable(6, gpu_descriptor(0));
+            list->SetComputeRootDescriptorTable(7, gpu_descriptor(0));
+            list->SetComputeRootDescriptorTable(8, gpu_descriptor(0));
+            list->SetComputeRootShaderResourceView(9, motionsAt);
+            list->SetComputeRootShaderResourceView(
+                10, lastSkinned.resource ? lastSkinned.address() : skinned.address());
+            list->SetComputeRootShaderResourceView(11, pointsAt);
+            list->SetComputeRootUnorderedAccessView(12, probeBuffer.address());
+        };
+        bind();
 
         const auto dispatch = [&](PassId pass, uint32_t a = 0, uint32_t b = 0) {
             const uint32_t constants[4] = {a, b, 0, 0};
@@ -1176,11 +1303,15 @@ struct Renderer::Impl {
                 D3D12_RESOURCE_STATE_COMMON);
         }
         timestamp(3);
-        dispatch(PassTemporal);
+        dispatch(mode != DlssOff ? PassGuides : PassTemporal);
         timestamp(4);
         uint32_t ping = 0;
+        if (mode != DlssOff) {
+            run_dlss(frame.constants);
+            bind();
+        }
         for (uint32_t i = 0; i < 5; ++i) {
-            if (frame.constants.denoise != 0 && i < frame.filterPasses) {
+            if (mode == DlssOff && frame.constants.denoise != 0 && i < frame.filterPasses) {
                 dispatch(PassAtrous, ping, 1u << i);
                 ping ^= 1;
             }
@@ -1275,7 +1406,11 @@ bool Renderer::init(void* d3d12Device, void* d3d12Queue, WGPUDevice device, Shad
         error = "dxcompiler.dll is missing";
         return false;
     }
-    return m->create_roots(error) && m->compile_all(error);
+    if (!m->create_roots(error) || !m->compile_all(error)) {
+        return false;
+    }
+    m->dlss.init(m->device.Get(), m->log);
+    return true;
 }
 
 void Renderer::shutdown() {
@@ -1285,6 +1420,7 @@ void Renderer::shutdown() {
     if (m->fence) {
         m->wait_for(m->fenceNext);
     }
+    m->dlss.shutdown();
     m->outputView = nullptr;
     m->reflectionView = nullptr;
     for (SharedTexture* shared : {&m->color, &m->depth, &m->normal, &m->output, &m->reflection}) {
@@ -1294,6 +1430,10 @@ void Renderer::shutdown() {
         CloseHandle(m->fenceEvent);
     }
     m = std::make_unique<Impl>();
+}
+
+bool Renderer::has_dlss() const {
+    return m->dlss.available();
 }
 
 void Renderer::request_shader_reload() {

@@ -37,6 +37,8 @@ public:
     bool init(void* d3d12Device, void* d3d12Queue, WGPUDevice device, ShaderLoader loader,
         LogFn log, std::string& error);
     void shutdown();
+    // Any thread. Whether frames may ask for DLSS.
+    [[nodiscard]] bool has_dlss() const;
 
     // Any thread. The next frame recompiles the shaders, keeping the old ones on failure.
     void request_shader_reload();

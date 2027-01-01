@@ -48,7 +48,9 @@ cbuffer Frame : register(b0) {
     float Realism;    // 0 = like the game's artists lit it, 1 = like light behaves
     uint Reuse;       // whether pixels share and remember which lamps reach them
     uint SunBeams;    // whether the sun shows in the air too, not only lamps
-    uint FramePad;
+    uint Dlss;        // DLSS_*
+    uint2 Jitter;     // which screen pixel of each light pixel is traced this frame
+    uint2 FramePad;
 };
 
 cbuffer Pass : register(b1) {
@@ -123,6 +125,9 @@ struct Light {
 
 #define EXPOSURE_TWILIGHT 2
 
+#define DLSS_LIGHT 1  // it cleans up the light,
+#define DLSS_COLOR 2  // or the picture before tone mapping
+
 // Alpha of IMG_RAW_DIRECT holds one of these, plus 4 * shine (0 to 15), plus 64 when polished
 #define PIXEL_SKY 0
 #define PIXEL_ROOM 1
@@ -148,7 +153,7 @@ Texture2D<float4> InNormal : register(t2, space3);
 
 RWTexture2D<float4> Out : register(u0);
 // Internal images. Indices match enum Image in renderer.cpp.
-RWTexture2D<float4> Img[22] : register(u1);
+RWTexture2D<float4> Img[29] : register(u1);
 
 SamplerState LinearWrap : register(s0);
 
@@ -166,6 +171,14 @@ SamplerState LinearWrap : register(s0);
 #define IMG_SHAFTS 16         // +parity: part of the sun's light, length of the view ray, history length
 #define IMG_AIR 20            // +parity, size of IMG_SHAFTS: light of lamps caught by the air
 #define IMG_LAMP 18           // +parity: the lamp a pixel tried last plus one, whether its light got through, view depth
+// Only there with DLSS, see guides.hlsl. All of LightSize but the last, which has Size.
+#define IMG_DLSS_COLOR 22
+#define IMG_DLSS_NORMAL 23    // and roughness
+#define IMG_DLSS_MOTION 24
+#define IMG_DLSS_DIFFUSE 25
+#define IMG_DLSS_SPECULAR 26
+#define IMG_DLSS_DEPTH 27
+#define IMG_DLSS_OUT 28
 
 // Keeps far away depths inside the range of a 16-bit float.
 #define DEPTH_SCALE (1.0 / 16.0)
@@ -187,7 +200,7 @@ float3 worldAt(float2 uv, float depth) {
 }
 
 // The screen pixel a light pixel stands for, and where that is on screen.
-int2 screenPixel(int2 p) { return p * int(LightScale); }
+int2 screenPixel(int2 p) { return min(p * int(LightScale) + int2(Jitter), int2(Size) - 1); }
 float2 lightUv(int2 p) { return (screenPixel(p) + 0.5) / Size; }
 
 float4 unpackColor(uint c) {

@@ -54,8 +54,13 @@ float3 lightAt(Surface s) {
         const float4 geo = Img[IMG_GEO + (FrameIndex & 1)][p];
         const float error = abs(geo.w / DEPTH_SCALE - at.z) / at.z;
         if (geo.w > 0 && dot(geo.xyz, s.normal) > 0.5) {
+            const uint2 on = min(uint2(at.xy * Size), Size - 1);
             const float3 known =
-                Img[IMG_FILTER_DIRECT + PassA][p].rgb + Img[IMG_FILTER_INDIRECT + PassA][p].rgb;
+                Dlss == DLSS_LIGHT   ? max(Img[IMG_DLSS_OUT][on].rgb, 0)
+                : Dlss == DLSS_COLOR ? max(Img[IMG_DLSS_OUT][on].rgb, 0) /
+                                           max(toLinear(InColor[on].rgb), 0.02)
+                                     : Img[IMG_FILTER_DIRECT + PassA][p].rgb +
+                                           Img[IMG_FILTER_INDIRECT + PassA][p].rgb;
             sum = lerp(sum, known, weight * saturate(2 - error * 100));
         }
     }

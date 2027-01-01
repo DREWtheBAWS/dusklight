@@ -106,6 +106,13 @@ struct Light {
     float successor;
 };
 
+// What NVIDIA's Ray Reconstruction gets to clean up.
+enum DlssMode : uint32_t {
+    DlssOff,
+    DlssLight,  // light without surface color, like our own denoiser
+    DlssColor,  // the picture before tone mapping
+};
+
 // Mirrors cbuffer Frame in res/common.hlsl.
 struct FrameConstants {
     float worldFromProj[16];  // column-major
@@ -153,7 +160,9 @@ struct FrameConstants {
     float realism;          // 0 = like the game's artists lit it, 1 = like light behaves
     uint32_t reuse;         // whether pixels share and remember which lamps reach them
     uint32_t sunBeams;      // whether the sun shows in the air too, not only lamps
-    uint32_t pad;
+    uint32_t dlss;          // a DlssMode
+    uint32_t jitter[2];     // which screen pixel of each light pixel is traced this frame
+    uint32_t pad[2];
 };
 static_assert(sizeof(FrameConstants) % 16 == 0);
 
@@ -181,6 +190,7 @@ struct FrameData {
     // Bounced light is traced for one in this many pixels per frame, 1 or 2. 0 = by resolution.
     uint32_t bounceStride = 0;
     uint32_t filterPasses = 5;  // up to 5
+    uint32_t dlss = DlssOff;    // instead of our own denoiser, if it works
     uint32_t lightScale = 1;    // screen pixels per light pixel, across and down
 };
 
