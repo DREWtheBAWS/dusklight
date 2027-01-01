@@ -116,6 +116,7 @@ bool poll() {
             int wolf = 0;
             in >> wolf;
             dComIfGs_onEventBit(0x0D04);  // transforming unlocked
+            dComIfGs_onEventBit(0x4308);  // and senses, on button X (0400)
             dComIfGs_setTransformStatus(wolf != 0 ? 1 : 0);
         } else if (key == "stage") {
             std::string name;

@@ -16,7 +16,6 @@
 #include "JSystem/JParticle/JPAResource.h"
 #include "d/d_com_inf_game.h"
 #include "d/d_kankyo.h"
-#include "d/d_kankyo_rain.h"
 #include "mods/service.hpp"
 #include "mods/svc/camera.h"
 #include "mods/svc/config.h"
@@ -62,7 +61,6 @@ namespace {
 // and bounce light.
 DEFINE_HOOK(&dDlst_shadowControl_c::imageDraw, GameShadowImageDraw);
 DEFINE_HOOK(&dDlst_shadowControl_c::draw, GameShadowDraw);
-DEFINE_HOOK(&drawCloudShadow, CloudShadowDraw);
 DEFINE_HOOK(&J3DDrawBuffer::entryImm, DrawBufferEntryImm);
 DEFINE_HOOK(&PADRead, PadRead);
 DEFINE_HOOK(&JPAResource::draw, ParticleDraw);
@@ -1153,7 +1151,6 @@ MOD_EXPORT ModResult mod_initialize(ModError* error) {
     }
     if (mods::hook::add_pre<GameShadowImageDraw>(on_game_shadow_pre) != MOD_OK ||
         mods::hook::add_pre<GameShadowDraw>(on_game_shadow_pre) != MOD_OK ||
-        mods::hook::add_pre<CloudShadowDraw>(on_game_shadow_pre) != MOD_OK ||
         mods::hook::add_pre<ClipperSphereClip>(on_frustum_clip_pre) != MOD_OK ||
         mods::hook::add_pre<ClipperBoxClip>(on_frustum_clip_pre) != MOD_OK ||
         mods::hook::add_post<DrawBufferEntryImm>(on_entry_imm_post) != MOD_OK ||

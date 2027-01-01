@@ -75,10 +75,17 @@ The Realism setting (`apply_realism`) goes from 0, the look of the game and the 
 shadows as long as the sun is low, less light from nowhere, stronger flames, weaker lamps without a source, and no extra light on
 characters. Some ambient always stays, or rooms without lamps would be black.
 
-ReSTIR was measured and not built. At one sample per pixel, the finished picture is about 1 to 3.5 of 255 brightness levels (RMS)
-away from one with 16 samples, in places where nothing moves, and barely worse with no history at all. Four samples, which halve the
-raw noise much like ReSTIR would, change that by half a level or less. Lamps are already picked by what they contribute to a pixel. To
-measure again, the dev file takes `history 0`, `samples` and `quality 4`.
+ReSTIR was not built, because the noise it would remove hardly reaches the screen. In four places where little moves, the finished picture
+at one sample per pixel is 1 to 3.6 of 255 brightness levels (RMS) away from one with 16 samples, which itself varies by 1.3 to 4 from
+one moment to the next. With no history at all it gets worse by half a level or so, and four samples, which halve the raw noise, change
+it by about one level at most. That stands in for ReSTIR, which was never tried. Lamps are already picked by what they contribute to a
+pixel, before shadows. To measure again, the dev file takes `history 0`, `samples` and `quality 4`.
+
+The denoiser is the mod's own (`temporal.hlsl`, `atrous.hlsl`). NRD and DLSS were not tried: both need NVIDIA's source or libraries,
+which are not in the repository.
+
+Haze in the air is the game's own and shows the area's light color. The function that draws it is called `drawCloudShadow`; an earlier
+version of the mod skipped it because of the name, which left boss rooms and dusty places too clear and too dark.
 
 Light shafts (`shafts.hlsl`) show sun and moonlight in the air outdoors, except in twilight areas, whose key light is not
 a real sun. They add about 0.6 ms at that size. Low, Medium and High above were measured without them. Lamps make none.
@@ -120,11 +127,14 @@ Known gaps:
   about a quarter darker.
 - The wolf's cell in the castle sewers (`R_SP107`) is about a third brighter than the original, and the shaded path to Ordon Spring
   (`F_SP104`) is about half as bright at sunset.
-- Torches light the floor around them far more than in the original (Arbiter's Grounds, `D_MN10` room 2).
+- Torches light the floor around them far more than in the original (Arbiter's Grounds, `D_MN10` room 2). The game lights rooms
+  with one marked torch at most, see `dKy_light_influence_id`. Limiting them by the triangle corners, like other lamps, changes nothing.
+- The wall of the passage into the Aeralfos arena (`D_MN07B`) is white, where the original tints it blue-green.
 - Weather is not traced. Neither are the packets of `dBgp_c`, which only debug builds fill, nor `dMirror_packet_c`, which
   redraws models that are traced already.
 - Nobody has played it. Checked with captures, original against traced against debug view 6: rooms of all dungeons, the towns,
-  houses, fields and caves, the boss rooms, wolf form, and a few cutscenes.
+  houses, fields and caves, the boss and mini-boss rooms (mostly their opening scenes, not the fights), wolf form with and without
+  senses, and a few cutscenes.
 
 `F_SP121` point 0 room 0 layer 0, once thought to be black, is a twilight area that is almost as dark without the mod.
 
