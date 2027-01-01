@@ -94,7 +94,7 @@ void begin_particles(JPAResource* resource, JPABaseEmitter* emitter) {
             ++count;
         }
     }
-    if (count == 0 || g_probes.size() >= kMaxProbes) {
+    if (count == 0 || g_probes.size() >= kMaxParticleProbes) {
         return;
     }
     // Dust starts on the ground or in it.

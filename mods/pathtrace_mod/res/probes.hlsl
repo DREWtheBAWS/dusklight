@@ -1,7 +1,8 @@
 #include "paths.hlsli"
 
-// Light in the air at a few points, for smoke, dust and other particles that are drawn after the
-// scene. The CPU reads the results back a few frames later and tints the particles with them.
+// Light in the air at a few points, for particles and see-through models that are drawn after the
+// scene. The CPU reads the results back a few frames later and tints them with it. The fourth number
+// is how much of the light the shadows left.
 // PassA = number of points.
 
 StructuredBuffer<float4> Points : register(t0, space4);
@@ -38,10 +39,13 @@ void main(uint3 id : SV_DispatchThreadID) {
         }
         light += clampSample(arriving) / kRays;
     }
+    float3 blocked = 0;
     if (any(SunColor > 0)) {
         for (i = 0; i < 4; ++i) {
+            blocked += SunColor * (0.6 / 4);
             if (!occluded(pos, coneDirection(SunDir, 0.05, rnd2()), SunRange)) {
                 light += SunColor * (0.6 / 4);
+                blocked -= SunColor * (0.6 / 4);
             }
         }
     }
@@ -51,9 +55,12 @@ void main(uint3 id : SV_DispatchThreadID) {
         float3 d;
         float dist;
         const float3 e = lightIrradiance(Lights[i], pos, to, d, dist);
-        if (luma(e) > 0.01 &&
-            !occluded(pos, d, clamp(dist - 40, 0.1, Lights[i].shadowRange), MASK_ROOM))
-        {
+        if (luma(e) <= 0.01) {
+            continue;
+        }
+        if (occluded(pos, d, clamp(dist - 40, 0.1, Lights[i].shadowRange), MASK_ROOM)) {
+            blocked += e * 0.6;
+        } else {
             lamps += e * 0.6;
         }
     }
@@ -62,5 +69,6 @@ void main(uint3 id : SV_DispatchThreadID) {
     // How a light grey thing would look here, next to its own color.
     const float exposure = Exposure * (AutoExposure ? Img[IMG_EXPOSURE][uint2(0, 0)].x : 1);
     const float3 shown = toGamma(tonemap(0.5 * clampSample(light) * exposure) / 0.5);
-    Results[id.x] = float4(shown, 1);
+    const float left = luma(light) / max(luma(light + max(blocked, 0)), 1e-4);
+    Results[id.x] = float4(shown, pow(saturate(left), 1 / 2.2));
 }

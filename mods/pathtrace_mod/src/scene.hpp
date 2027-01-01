@@ -2,10 +2,15 @@
 
 #include "frame.hpp"
 
+#include <array>
 #include <cstdint>
+#include <functional>
 #include <string>
 
+class J3DMaterial;
+class J3DModel;
 class J3DPacket;
+class J3DShape;
 
 namespace pt {
 
@@ -35,6 +40,23 @@ void capture_hand_drawn(FrameData& frame, SceneStats& stats);
 // Called in the game tick for every packet that enters a list, to interpolate the ones that need
 // it.
 void record_hand_drawn(J3DPacket* packet);
+
+// A see-through shape, with some points a little above its surface.
+constexpr uint32_t kSamplePoints = 8;
+struct TranslucentShape {
+    J3DModel* model;
+    J3DShape* shape;
+    J3DMaterial* material;
+    std::string name;  // of the material
+    bool room;
+    bool usesLight;  // whether light has any part in the material's color
+    float neutral;   // the light that leaves that color as it is
+    std::array<std::array<float, 3>, kSamplePoints> points;
+};
+// Those about to be drawn, without the bodies of water, whose first layer shows what is behind
+// them.
+void for_each_translucent(
+    FrameData& frame, const std::function<void(const TranslucentShape&)>& visit);
 
 // One line per shape of the last capture with the state that decides how it is drawn.
 void dump_scene(const float eye[3], void (*print)(const std::string&));

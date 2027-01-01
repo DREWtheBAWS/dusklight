@@ -53,7 +53,8 @@ public:
 
     struct ProbeResult {
         uint64_t key;
-        float color[3];  // how things there look, next to their own color
+        // How things there look, next to their own color, and how much of that the shadows left.
+        float color[4];
     };
     // Any thread. Light at the probes of a few frames ago; empty when there is nothing new.
     std::vector<ProbeResult> take_probes();

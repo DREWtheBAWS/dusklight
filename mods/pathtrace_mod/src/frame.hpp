@@ -161,7 +161,8 @@ struct Probe {
     uint64_t key;
     float pos[3];
 };
-constexpr uint32_t kMaxProbes = 256;
+constexpr uint32_t kMaxParticleProbes = 256;
+constexpr uint32_t kMaxProbes = 768;  // the rest is for see-through models
 
 struct FrameData {
     uint64_t id = 0;

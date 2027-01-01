@@ -31,6 +31,7 @@
 #include "particles.hpp"
 #include "renderer.hpp"
 #include "scene.hpp"
+#include "translucents.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -65,6 +66,8 @@ DEFINE_HOOK(&J3DDrawBuffer::entryImm, DrawBufferEntryImm);
 DEFINE_HOOK(&PADRead, PadRead);
 DEFINE_HOOK(&JPAResource::draw, ParticleDraw);
 DEFINE_HOOK(&JPABaseShape::setGX, ParticleSetup);
+DEFINE_HOOK(&J3DMatPacket::draw, MaterialDraw);
+DEFINE_HOOK(&J3DShape::drawFast, ShapeDraw);
 DEFINE_HOOK(static_cast<int (J3DUClipper::*)(f32 const (*)[4], Vec, f32) const>(&J3DUClipper::clip),
     ClipperSphereClip);
 DEFINE_HOOK(
@@ -718,6 +721,8 @@ void log_stats() {
         if (dump != 0) {
             pt::describe_particles(
                 [](const std::string& line) { svc_log->info(mod_ctx, line.c_str()); });
+            pt::describe_translucents(
+                [](const std::string& line) { svc_log->info(mod_ctx, line.c_str()); });
             pt::dump_scene(
                 c.eye, [](const std::string& line) { svc_log->info(mod_ctx, line.c_str()); });
         }
@@ -847,8 +852,12 @@ void on_scene_begin(ModContext*, const GfxStageContext* stage, void*) {
     if (get_bool(g_options.particles, true)) {
         pt::take_particle_probes(frame->probes);
         for (const auto& probe : g_renderer.take_probes()) {
-            pt::light_particles(probe.key, probe.color);
+            pt::light_particles(probe.key, {probe.color[0], probe.color[1], probe.color[2]});
+            pt::light_translucent(probe.key, probe.color);
         }
+        pt::capture_translucents(*frame);
+    } else {
+        pt::clear_translucents();
     }
     g_building = std::move(frame);
 
@@ -927,6 +936,23 @@ HookAction on_particle_setup_pre(ModContext*, void*, void*, void*) {
 
 void on_particle_draw_post(ModContext*, void*, void*, void*) {
     pt::end_particles();
+}
+
+HookAction on_material_draw_pre(ModContext*, void* args, void*, void*) {
+    if (!g_unlit && active()) {
+        pt::begin_translucent(mods::arg<J3DMatPacket*>(args, 0));
+    }
+    return HOOK_CONTINUE;
+}
+
+// Inside that draw, once the material and the shape have set their own light.
+HookAction on_shape_draw_pre(ModContext*, void*, void*, void*) {
+    pt::tint_translucent();
+    return HOOK_CONTINUE;
+}
+
+void on_material_draw_post(ModContext*, void*, void*, void*) {
+    pt::end_translucent();
 }
 
 void on_pad_read_post(ModContext*, void* args, void*, void*) {
@@ -1015,8 +1041,8 @@ ModResult build_controls_tab(
     add_toggle(left, "Reuse Light Samples", g_options.reuse,
         "Pixels remember which lamps reached them and pick those more often. Less noise where "
         "walls block some of the lamps.");
-    add_toggle(left, "Lit Particles", g_options.particles,
-        "Smoke, dust and splashes take on the light around them.");
+    add_toggle(left, "Lit Particles and Glass", g_options.particles,
+        "Smoke, dust, splashes, foam and glass take on the light around them.");
     add_toggle(left, "Reflections and Water", g_options.reflections,
         "Traces reflections on water, metal, polished stone and wet ground, and lets light ripple "
         "under water.");
@@ -1162,7 +1188,10 @@ MOD_EXPORT ModResult mod_initialize(ModError* error) {
         mods::hook::add_post<DrawBufferEntryImm>(on_entry_imm_post) != MOD_OK ||
         mods::hook::add_pre<ParticleDraw>(on_particle_draw_pre) != MOD_OK ||
         mods::hook::add_pre<ParticleSetup>(on_particle_setup_pre) != MOD_OK ||
-        mods::hook::add_post<ParticleDraw>(on_particle_draw_post) != MOD_OK)
+        mods::hook::add_post<ParticleDraw>(on_particle_draw_post) != MOD_OK ||
+        mods::hook::add_pre<MaterialDraw>(on_material_draw_pre) != MOD_OK ||
+        mods::hook::add_pre<ShapeDraw>(on_shape_draw_pre) != MOD_OK ||
+        mods::hook::add_post<MaterialDraw>(on_material_draw_post) != MOD_OK)
     {
         return mods::set_error(error, MOD_ERROR, "failed to hook the game renderer");
     }

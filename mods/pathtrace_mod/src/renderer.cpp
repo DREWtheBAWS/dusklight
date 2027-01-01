@@ -860,7 +860,7 @@ struct Renderer::Impl {
                 probeResults.clear();
                 const auto* light = reinterpret_cast<const float*>(data + kTimestamps);
                 for (const uint64_t key : slot->probes) {
-                    probeResults.push_back({key, {light[0], light[1], light[2]}});
+                    probeResults.push_back({key, {light[0], light[1], light[2], light[3]}});
                     light += 4;
                 }
             }

@@ -70,6 +70,11 @@ Smoke, dust and splashes take on the light around them. `particles.cpp` notes wh
 sparkles add their color to the picture and stay as they are. Where the game already tinted dust by its own estimate, the
 traced light replaces that.
 
+Glass, ice, foam and waterfalls get their light the same way (`translucents.cpp`): each shape asks for the light at the
+nearest four of eight points on it, and that becomes the ambient light of its draw call. Foam has no place for light in
+its material, so one more blending step is added that multiplies the finished color. Its color already follows the time
+of day, so it only takes the shadows from the traced light. Painted shadows and the glow of windows stay as they are.
+
 Below water (`water.hlsli`), direct light ripples and fades a little with depth. This happens in the last pass, because the
 denoiser would smear the moving pattern. Refraction is the game's own: it bends the finished, traced picture behind the water.
 
@@ -121,11 +126,11 @@ At the largest size the denoiser takes 6.0 ms (it was 16.5) and tracing 3.7 ms, 
 so fewer or smaller reads are what make it faster. Water reflections add 0.15 ms at the
 smallest size and 0.8 ms at the largest (Lake Hylia). The mod logs the time of every pass.
 
-Still missing from the milestones below: NRD or DLSS (M6), and glass and foam lit by traced light (M7).
+Still missing from the milestones below: NRD or DLSS (M6). Both need files from NVIDIA.
 
 Known gaps:
-- Glass, foam, waterfalls and the water's own color keep the game's lighting. It follows the time of day and the room, so they fit in, but
-  they don't notice traced shadows. The fishing pond also has painted tree reflections, which show when looking down.
+- The water's own color keeps the game's lighting, which follows the time of day and the room. Large sheets of glass or foam have
+  one light level each, so a shadow across part of them doesn't show. The fishing pond also has painted tree reflections, which show when looking down.
 - Link's shadow in the twilight castle (`F_SP116`) is a little softer than in the original, because bounced light reaches it.
 - Zora's Domain in twilight (`F_SP113`) is about 40 % brighter than the original, and the twilight field at `F_SP122` room 16
   about a quarter darker.

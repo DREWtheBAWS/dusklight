@@ -55,6 +55,7 @@ struct CachedShape {
     uint32_t indexCount = 0;
     bool billboard = false;
     float vertexAlpha = 1.0f;  // average
+    std::array<Vertex, kSamplePoints> samples{};
 };
 
 struct CachedMesh {
@@ -366,6 +367,10 @@ void build_mesh(J3DModelData* modelData, CachedMesh& cached, MeshUpload& upload)
             }
             out.vertexAlpha =
                 static_cast<float>(alpha) / 255.0f / static_cast<float>(out.indexCount);
+            for (uint32_t i = 0; i < kSamplePoints; ++i) {
+                const uint32_t at = out.firstIndex + (out.indexCount - 1) * i / (kSamplePoints - 1);
+                out.samples[i] = upload.vertices[upload.indices[at]];
+            }
         }
     }
 }
@@ -534,6 +539,15 @@ void collect_buffer(J3DDrawBuffer* buffer, bool actor, std::vector<DrawnShape>& 
     }
 }
 
+std::string material_name(const DrawnShape& drawn) {
+    J3DModelData* data = drawn.model->getModelData();
+    JUTNameTab* names = data != nullptr ? data->getMaterialName() : nullptr;
+    const char* name = names != nullptr && drawn.material != nullptr ?
+                           names->getName(static_cast<int>(drawn.material->getIndex())) :
+                           nullptr;
+    return name != nullptr ? name : "";
+}
+
 // Blended layers that leave depth alone: painted onto the surface behind them, not solid.
 bool is_decal(J3DMaterial* material) {
     J3DPEBlock* pe = material != nullptr ? material->getPEBlock() : nullptr;
@@ -546,14 +560,7 @@ bool is_decal(J3DMaterial* material) {
 // Water is several layers: refraction (MA02), glitter (MA09), murk (MA06) and foam (MA03). The
 // first is on every body of water and covers its whole surface.
 bool is_water(const DrawnShape& drawn) {
-    JUTNameTab* names = drawn.model->getModelData() != nullptr ?
-                            drawn.model->getModelData()->getMaterialName() :
-                            nullptr;
-    if (names == nullptr || drawn.material == nullptr) {
-        return false;
-    }
-    const char* name = names->getName(static_cast<int>(drawn.material->getIndex()));
-    return name != nullptr && std::string_view{name}.substr(0, 7).ends_with("MA02");
+    return std::string_view{material_name(drawn)}.substr(0, 7).ends_with("MA02");
 }
 
 // Works out the material's alpha where the given texture is fully transparent and everything else
@@ -621,6 +628,52 @@ bool texture_cuts_holes(J3DTevBlock* tev, uint32_t texMap, uint8_t alphaRef) {
 
 using Color = std::array<float, 4>;
 
+// Games keep light low and multiply it back up. Neutral light is one over that factor, the same
+// rule as lit_color_gain in Aurora. Nothing when the material compares colors.
+std::optional<float> neutral_light(J3DTevBlock* tev) {
+    constexpr float kScales[4] = {1.0f, 2.0f, 4.0f, 0.5f};
+    std::array<float, 4> gain{};
+    for (u32 i = 0; i < tev->getTevStageNum(); ++i) {
+        const J3DTevStage* stage = tev->getTevStage(i);
+        const J3DTevOrder* order = tev->getTevOrder(i);
+        if (stage == nullptr || order == nullptr || (stage->mTevColorOp & 3) == 3) {
+            return std::nullopt;  // 3 is a comparison
+        }
+        // The second color channel holds the game's highlights, which the unlit picture leaves out.
+        const bool highlight = (order->mColorChan & 1) != 0;
+        float value = 0.0f;
+        for (const int arg : {stage->mTevColorAB >> 4, stage->mTevColorAB & 15,
+                 stage->mTevColorCD >> 4, stage->mTevColorCD & 15})
+        {
+            if (arg == GX_CC_RASC && !highlight) {
+                value = std::max(value, 1.0f);
+            } else if (arg < 8 && (arg & 1) == 0) {
+                value = std::max(value, gain[arg >> 1]);
+            }
+        }
+        gain[stage->mTevColorOp >> 6 & 3] = value * kScales[stage->mTevColorOp >> 4 & 3];
+    }
+    return 1.0f / std::max(gain[0], 1.0f);
+}
+
+bool uses_light(J3DTevBlock* tev) {
+    for (u32 i = 0; i < tev->getTevStageNum(); ++i) {
+        const J3DTevStage* stage = tev->getTevStage(i);
+        const J3DTevOrder* order = tev->getTevOrder(i);
+        if (stage == nullptr || order == nullptr || (order->mColorChan & 1) != 0) {
+            continue;
+        }
+        for (const int arg : {stage->mTevColorAB >> 4, stage->mTevColorAB & 15,
+                 stage->mTevColorCD >> 4, stage->mTevColorCD & 15})
+        {
+            if (arg == GX_CC_RASC) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 // The color a material comes out with when every texture is replaced by its average and the light
 // is neutral, as in the unlit picture. Empty when it can't be told.
 // Texture coordinates and textures in the masks are taken to give one even value instead. The
@@ -634,27 +687,11 @@ std::optional<Color> average_color(const DrawnShape& drawn, J3DTevBlock* tev, co
     };
     constexpr float kScales[4] = {1.0f, 2.0f, 4.0f, 0.5f};
     const u32 count = tev->getTevStageNum();
-    // Games keep light low and multiply it back up. Neutral light is one over that factor, the same
-    // rule as lit_color_gain in Aurora.
-    std::array<float, 4> gain{};
-    for (u32 i = 0; i < count; ++i) {
-        const J3DTevStage* stage = tev->getTevStage(i);
-        if (stage == nullptr || tev->getTevOrder(i) == nullptr || (stage->mTevColorOp & 3) == 3) {
-            return std::nullopt;  // 3 is a comparison
-        }
-        float value = 0.0f;
-        for (const int arg : {stage->mTevColorAB >> 4, stage->mTevColorAB & 15,
-                 stage->mTevColorCD >> 4, stage->mTevColorCD & 15})
-        {
-            if (arg == GX_CC_RASC && !is_highlight(i)) {
-                value = std::max(value, 1.0f);
-            } else if (arg < 8 && (arg & 1) == 0) {
-                value = std::max(value, gain[arg >> 1]);
-            }
-        }
-        gain[stage->mTevColorOp >> 6 & 3] = value * kScales[stage->mTevColorOp >> 4 & 3];
+    const auto neutral = neutral_light(tev);
+    if (!neutral) {
+        return std::nullopt;
     }
-    const float light = 1.0f / std::max(gain[0], 1.0f);
+    const float light = *neutral;
 
     std::array<Color, 4> regs{};  // previous stage, then the three registers
     for (u32 i = 0; i < 3; ++i) {
@@ -1972,6 +2009,76 @@ void capture_scene(FrameData& frame, SceneStats& stats) {
     stats.meshesCached = static_cast<uint32_t>(g_meshes.size());
     stats.texturesCached = static_cast<uint32_t>(g_textures.size());
     stats.unreadableLists = g_unreadableLists;
+}
+
+void for_each_translucent(
+    FrameData& frame, const std::function<void(const TranslucentShape&)>& visit) {
+    std::vector<DrawnShape> drawn;
+    for (const int list : kTranslucentLists) {
+        const size_t first = drawn.size();
+        collect_buffer(g_dComIfG_gameInfo.drawlist.mDrawBuffers[list], false, drawn);
+        const bool room =
+            list == dDlst_list_c::DB_XLU_LIST_BG || list == dDlst_list_c::DB_XLU_LIST_DARK_BG;
+        for (size_t i = first; i < drawn.size(); ++i) {
+            drawn[i].actor = !room;
+        }
+    }
+    for (const DrawnShape& d : drawn) {
+        J3DModelData* data = d.model->getModelData();
+        if (d.packetHidden || d.material == nullptr || d.material->getTevBlock() == nullptr ||
+            data == nullptr || d.model->getMtxBuffer() == nullptr || d.model->isCpuSkinningOn() ||
+            is_water(d))
+        {
+            continue;
+        }
+        Mtx base;
+        const Mtx* basePtr = nullptr;
+        const u32 calcMode = d.model->getMtxCalcMode();
+        if (calcMode == 2) {
+            Mtx identity;
+            MTXIdentity(identity);
+            J3DCalcViewBaseMtx(identity, *d.model->getBaseScale(), d.model->getBaseTRMtx(), base);
+            basePtr = &base;
+        } else if (calcMode != 0) {
+            continue;
+        }
+        const CachedMesh& mesh = get_mesh(data, frame);
+        const uint16_t index = d.shape->getIndex();
+        if (index >= mesh.shapes.size() || mesh.shapes[index].indexCount == 0) {
+            continue;
+        }
+        TranslucentShape out{d.model, d.shape, d.material, material_name(d), !d.actor,
+            uses_light(d.material->getTevBlock()),
+            neutral_light(d.material->getTevBlock()).value_or(1.0f)};
+        bool valid = true;
+        for (uint32_t i = 0; i < kSamplePoints && valid; ++i) {
+            const Vertex& vertex = mesh.shapes[index].samples[i];
+            Matrix34 m{};
+            valid = model_matrix(d.model, mesh.drawMatrices[vertex.mtx], basePtr, m);
+            float normal[3];
+            float length = 0.0f;
+            for (int r = 0; r < 3; ++r) {
+                normal[r] = 0.0f;
+                for (int c = 0; c < 3; ++c) {
+                    const auto n = static_cast<int32_t>(vertex.nrm << (22 - c * 10)) >> 22;
+                    normal[r] += m.m[r][c] * static_cast<float>(n);
+                }
+                length += normal[r] * normal[r];
+                out.points[i][r] = m.m[r][0] * vertex.pos[0] + m.m[r][1] * vertex.pos[1] +
+                                   m.m[r][2] * vertex.pos[2] + m.m[r][3];
+            }
+            length = std::sqrt(length);
+            for (int r = 0; r < 3; ++r) {
+                constexpr float kLift = 25.0f;
+                out.points[i][r] += length > 1e-3f ? normal[r] / length * kLift :
+                                    r == 1         ? kLift :
+                                                     0.0f;
+            }
+        }
+        if (valid) {
+            visit(out);
+        }
+    }
 }
 
 void capture_hand_drawn(FrameData& frame, SceneStats& stats) {
