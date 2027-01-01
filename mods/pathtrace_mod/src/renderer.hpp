@@ -16,6 +16,8 @@ struct RendererStats {
     float denoiseMs = 0;
     uint32_t triangles = 0;
     uint32_t blasBuilds = 0;
+    uint32_t width = 0;
+    uint32_t height = 0;
 };
 
 using ShaderLoader = std::function<bool(const std::string& name, std::string& out)>;

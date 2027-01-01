@@ -13,6 +13,9 @@
 #include "JSystem/J3DGraphBase/J3DShape.h"
 #include "JSystem/J3DGraphBase/J3DShapeMtx.h"
 #include "JSystem/J3DGraphBase/J3DTexture.h"
+#include "d/actor/d_a_grass.h"
+#include "d/actor/d_flower.h"
+#include "d/actor/d_grass.h"
 #include "d/d_com_inf_game.h"
 #include "mods/service.hpp"
 #include "mods/svc/interp.h"
@@ -20,6 +23,7 @@
 #include <fmt/format.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <unordered_map>
@@ -31,6 +35,7 @@ namespace {
 
 constexpr uint32_t kEvictAfterFrames = 600;
 constexpr uint32_t kNoShape = 0xFFFFFFFF;
+constexpr uint32_t kPlantAlphaRef = 128;
 
 struct CachedShape {
     uint32_t firstIndex = 0;
@@ -352,25 +357,19 @@ CachedMesh& get_mesh(J3DModelData* modelData, FrameData& frame) {
     return mesh;
 }
 
-const CachedTexture* get_texture(J3DTexture* texture, uint16_t index, FrameData& frame) {
-    if (texture == nullptr || index >= texture->getNum()) {
+const CachedTexture* get_image(const uint8_t* image, uint32_t format, uint32_t width,
+    uint32_t height, uint32_t paletteFormat, const uint8_t* palette, FrameData& frame) {
+    if (image == nullptr) {
         return nullptr;
     }
-    const ResTIMG* timg = texture->getResTIMG(index);
-    const uint8_t* image = texture->getImgDataPtr(index);
-    if (timg == nullptr || image == nullptr) {
-        return nullptr;
-    }
-    const uint32_t width = timg->width;
-    const uint32_t height = timg->height;
-    const uint32_t size = gx_texture_size(timg->format, width, height);
+    const uint32_t size = gx_texture_size(format, width, height);
     if (size == 0 || width > 2048 || height > 2048) {
         return nullptr;
     }
     uint64_t signature = 14695981039346656037ull;
     signature = hash_value(signature, width);
     signature = hash_value(signature, height);
-    signature = hash_value(signature, timg->format);
+    signature = hash_value(signature, format);
     signature = hash_samples(signature, image, size);
 
     CachedTexture& cached = g_textures[image];
@@ -380,13 +379,8 @@ const CachedTexture* get_texture(J3DTexture* texture, uint16_t index, FrameData&
         }
         cached = {};
         cached.signature = signature;
-        // The offsets are relative to the header the image pointer was derived from.
-        const uint8_t* header = image - static_cast<int32_t>(timg->imageOffset);
-        const uint8_t* palette =
-            timg->indexTexture != 0 ? header + static_cast<int32_t>(timg->paletteOffset) : nullptr;
         TextureUpload upload;
-        upload.rgba =
-            decode_gx_texture(timg->format, width, height, image, timg->colorFormat, palette);
+        upload.rgba = decode_gx_texture(format, width, height, image, paletteFormat, palette);
         if (upload.rgba.empty()) {
             return nullptr;
         }
@@ -403,6 +397,23 @@ const CachedTexture* get_texture(J3DTexture* texture, uint16_t index, FrameData&
     }
     cached.lastUsed = g_frame;
     return &cached;
+}
+
+const CachedTexture* get_texture(J3DTexture* texture, uint16_t index, FrameData& frame) {
+    if (texture == nullptr || index >= texture->getNum()) {
+        return nullptr;
+    }
+    const ResTIMG* timg = texture->getResTIMG(index);
+    const uint8_t* image = texture->getImgDataPtr(index);
+    if (timg == nullptr || image == nullptr) {
+        return nullptr;
+    }
+    // The offsets are relative to the header the image pointer was derived from.
+    const uint8_t* header = image - static_cast<int32_t>(timg->imageOffset);
+    const uint8_t* palette =
+        timg->indexTexture != 0 ? header + static_cast<int32_t>(timg->paletteOffset) : nullptr;
+    return get_image(
+        image, timg->format, timg->width, timg->height, timg->colorFormat, palette, frame);
 }
 
 void resolve_interpolated(MtxP source, Mtx out) {
@@ -528,6 +539,158 @@ Geometry make_geometry(const DrawnShape& drawn, const CachedShape& shape, FrameD
     return geometry;
 }
 
+// ---- grass and flowers -------------------------------------------------------------------------
+
+// The game draws these from a few template meshes, one matrix per plant, outside the model lists.
+struct PlantMesh {
+    uint32_t id = 0;
+    uint32_t indexCount = 0;
+};
+
+enum PlantKind {
+    GrassLong,
+    GrassCut,
+    GrassReed,
+    FlowerA,
+    FlowerACut,
+    FlowerB,
+    FlowerBCut0,
+    FlowerBCut1,
+    PlantKinds
+};
+
+std::array<PlantMesh, PlantKinds> g_plants;
+
+struct PlantSource {
+    const batch::LeafTemplate* shape;
+    const Vec* positions;
+    const float* texCoords;  // pairs
+    const GXColor* colors;   // null for white
+    const GXTexObj* texture;
+    uint32_t format;
+    uint32_t wrapS;
+    uint32_t wrapT;
+};
+
+// Adds the template to the frame and returns its geometry index, or -1 when it can't be used.
+int add_plant_geometry(PlantMesh& mesh, const PlantSource& source, FrameData& frame) {
+    if (source.shape->vtxCount == 0 || source.positions == nullptr) {
+        return -1;
+    }
+    const CachedTexture* texture =
+        get_image(static_cast<const uint8_t*>(GXGetTexObjData(source.texture)), source.format,
+            GXGetTexObjWidth(source.texture), GXGetTexObjHeight(source.texture), 0, nullptr, frame);
+    if (texture == nullptr) {
+        return -1;
+    }
+    if (mesh.id == 0) {
+        mesh.id = g_nextMeshId++;
+        MeshUpload upload;
+        upload.id = mesh.id;
+        for (uint32_t i = 0; i < source.shape->vtxCount; ++i) {
+            const auto& v = source.shape->vtx[i];
+            const GXColor c =
+                source.colors != nullptr ? source.colors[v.clr] : GXColor{255, 255, 255, 255};
+            Vertex vertex{};  // no normal: hits use the triangle's own
+            vertex.pos[0] = source.positions[v.pos].x;
+            vertex.pos[1] = source.positions[v.pos].y;
+            vertex.pos[2] = source.positions[v.pos].z;
+            vertex.uv[0] = source.texCoords[v.tex * 2];
+            vertex.uv[1] = source.texCoords[v.tex * 2 + 1];
+            vertex.color = 0xFF000000u | c.b << 16 | c.g << 8 | c.r;
+            upload.vertices.push_back(vertex);
+            upload.indices.push_back(i);
+        }
+        mesh.indexCount = static_cast<uint32_t>(upload.indices.size());
+        frame.meshes.push_back(std::move(upload));
+    }
+    Geometry geometry{};
+    geometry.indexCount = mesh.indexCount;
+    geometry.texture = texture->id;
+    geometry.flags = GeomAlphaTest | GeomVertexColor | source.wrapS << GeomWrapShiftS |
+                     source.wrapT << GeomWrapShiftT;
+    geometry.alphaRef = kPlantAlphaRef;
+    frame.geometries.push_back(geometry);
+    return static_cast<int>(frame.geometries.size()) - 1;
+}
+
+void capture_plants(FrameData& frame, SceneStats& stats) {
+    std::array<int, PlantKinds> geometry;
+    geometry.fill(-2);  // not looked at yet
+    const auto add = [&](PlantKind kind, MtxP matrix, const PlantSource& source) {
+        if (geometry[kind] == -2) {
+            geometry[kind] = add_plant_geometry(g_plants[kind], source, frame);
+        }
+        if (geometry[kind] < 0) {
+            return;
+        }
+        Mtx world;
+        resolve_interpolated(matrix, world);
+        Matrix34 out;
+        std::memcpy(out.m, world, sizeof(out.m));
+        frame.instances.push_back({g_plants[kind].id, static_cast<uint32_t>(geometry[kind]), 1,
+            static_cast<uint32_t>(frame.matrices.size()), 1});
+        frame.matrices.push_back(out);
+        stats.triangles += g_plants[kind].indexCount / 3;
+        ++stats.plants;
+    };
+
+    dGrass_packet_c* grass = daGrass_c::getGrass();
+    dFlower_packet_c* flowers = daGrass_c::getFlower();
+    for (int room = 0; room < 64; ++room) {
+        if (grass != nullptr && dComIfGp_roomControl_checkStatusFlag(room, 0x10)) {
+            for (dGrass_data_c* p = grass->m_room[room].getData(); p != nullptr; p = p->mp_next) {
+                if ((p->field_0x01 & 2) != 0) {
+                    continue;  // too far away to be drawn
+                }
+                const bool cut = p->field_0x02 == -1 || p->field_0x02 == -2;
+                const bool reed = p->field_0x05 > 3 && p->field_0x05 < 10;
+                add(cut  ? GrassCut :
+                    reed ? GrassReed :
+                           GrassLong,
+                    p->m_modelMtx,
+                    {cut     ? &grass->mTplKusa9qCut :
+                        reed ? &grass->mTplTengusa :
+                               &grass->mTplKusa9q,
+                        grass->mp_pos, reinterpret_cast<const float*>(grass->mp_texCoords),
+                        nullptr,  // the vertex color only says how much a blade shines
+                        reed && !cut ? &grass->mTexObj_l_M_Hijiki00TEX :
+                                       &grass->mTexObj_l_M_kusa05_RGBATEX,
+                        GX_TF_RGB5A3, GX_REPEAT, GX_CLAMP});
+            }
+        }
+        if (flowers == nullptr) {
+            continue;
+        }
+        const bool showA = dComIfGp_roomControl_checkStatusFlag(room, 0x10);
+        for (dFlower_data_c* p = flowers->m_room[room].getData(); p != nullptr; p = p->mp_next) {
+            const bool typeB = (p->m_state & 0x40) != 0;
+            if ((p->m_state & 4) != 0 || (!typeB && !showA)) {
+                continue;
+            }
+            const bool cut = (p->m_state & 8) != 0;
+            if (typeB) {
+                const bool half = !cut && (p->m_state & 0x10) != 0;
+                add(cut  ? FlowerBCut1 :
+                    half ? FlowerBCut0 :
+                           FlowerB,
+                    p->m_modelMtx,
+                    {cut     ? &flowers->mTplHana01Cut :
+                        half ? &flowers->mTplHana01Cut00 :
+                               &flowers->mTplHana01,
+                        flowers->mp_pos, reinterpret_cast<const float*>(flowers->mp_texCoords),
+                        flowers->mp_colors, &flowers->mTexObj_l_J_Ohana01_64128_0419TEX, GX_TF_CMPR,
+                        GX_MIRROR, GX_MIRROR});
+            } else {
+                add(cut ? FlowerACut : FlowerA, p->m_modelMtx,
+                    {cut ? &flowers->mTplHana00Cut : &flowers->mTplHana00, flowers->mp_hana00Pos,
+                        flowers->mp_hana00TexCoords, flowers->mp_hana00Colors,
+                        &flowers->mTexObj_l_J_Ohana00_64TEX, GX_TF_CMPR, GX_MIRROR, GX_MIRROR});
+            }
+        }
+    }
+}
+
 void evict_unused(FrameData& frame) {
     for (auto it = g_meshes.begin(); it != g_meshes.end();) {
         if (g_frame - it->second.lastUsed > kEvictAfterFrames) {
@@ -555,6 +718,7 @@ void reset_scene() {
     g_meshes.clear();
     g_textures.clear();
     g_drawn.clear();
+    g_plants = {};
 }
 
 void capture_scene(FrameData& frame, SceneStats& stats) {
@@ -664,6 +828,7 @@ void capture_scene(FrameData& frame, SceneStats& stats) {
         }
     }
 
+    capture_plants(frame, stats);
     evict_unused(frame);
     stats.meshesCached = static_cast<uint32_t>(g_meshes.size());
     stats.texturesCached = static_cast<uint32_t>(g_textures.size());

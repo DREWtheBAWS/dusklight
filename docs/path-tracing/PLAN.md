@@ -8,17 +8,28 @@ and Aurora `f5a0dd4`. Target hardware: RTX 3080 10 GB, Windows 10, D3D12.
 A first version of M0 to M6 works in the game on branch `pathtracing`: the mod `mods/pathtrace_mod` plus small
 patches to Aurora and the mod graphics service. Checked with captures only, not played through yet.
 
-All opaque models are lit by traced sun, moon, sky, room lights, torches and actor lights, with two bounces, a
-denoiser and eye adaptation. It takes 4 to 5 ms of GPU time at 1216x896 on the RTX 3080.
+All opaque models, tall grass and flowers are lit by traced sun, moon, sky, room lights, torches and actor lights, with
+two bounces, a denoiser and eye adaptation. Outdoor twilight areas get a soft light from where the game places Link's
+shadow light, because their own lights are too far away to cast a readable shadow.
+
+Time per frame on the RTX 3080, vsync off, standing still, Ordon unless noted:
+
+| Traced size | Original | Path traced |
+|---|---|---|
+| 1216x896 (Kakariko, twilight) | 2.5 ms | 5.0 ms |
+| 1824x1344 | 3.6 ms | 9.4 ms |
+| 3040x2240 | 4.2 ms | 23.7 ms |
+
+Most of the added time is the denoiser (17 of 22 ms at the largest size), so that is the place to optimise.
 
 Known gaps:
-- Tall grass and flowers receive traced light but cast no shadows and don't show up in bounces. They are drawn
-  outside the model lists.
 - Water, particles and other transparent things keep the original look.
-- Link casts no clear shadow in twilight areas, where the lights sit very far away.
+- Link's shadow is fainter than the original in twilight areas that count as indoors, such as the castle (`F_SP116`).
 - Bounced light uses only the first texture of a material.
-- `F_SP121` point 0 room 0 stays black, possibly without the mod as well. Not explained.
-- Not measured: frame rate against the original, cost at 1440p and 4K. Not played: bosses, cutscenes, wolf form.
+- The Forest Temple start is very dark, a bit more so than the original on Link.
+- Not played: bosses, cutscenes, wolf form.
+
+`F_SP121` point 0 room 0 layer 0, once thought to be black, is a twilight area that is almost as dark without the mod.
 
 Test loop, in `platforms/windows`: `pt_iterate.ps1` (check shaders, build, restart, capture), `pt_tour.ps1`
 (compare places), `pt_motion.ps1` (ghosting), `pt_run.ps1` (drive the running game), `pt_shaders.ps1`. Debug view 6

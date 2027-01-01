@@ -208,7 +208,8 @@ float3 directLight(float3 pos, float3 n, float3 geoN) {
     if (any(SunColor > 0)) {
         const float3 d = coneDirection(SunDir, SunAngle, rnd2());
         const float nl = dot(n, d);
-        if (nl > 0 && dot(geoN, d) > 0 && !occluded(origin, d, 1e6)) {
+        const float range = SunRange * (0.3 + 0.7 * rnd());
+        if (nl > 0 && dot(geoN, d) > 0 && !occluded(origin, d, range)) {
             sum += SunColor * nl;
         }
     }

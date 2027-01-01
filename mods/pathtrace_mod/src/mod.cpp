@@ -30,6 +30,7 @@
 #include "scene.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <deque>
@@ -278,6 +279,45 @@ void add_room_lights(pt::FrameData& frame, const dScnKy_env_light_c& env, float 
     }
 }
 
+// Twilight areas have no sun, only ambient and lights so far off that nothing casts a visible
+// shadow. Part of the ambient moves into a soft light from where the game places Link's shadow
+// light.
+void add_twilight_key(pt::FrameData& frame, const Color& ambient) {
+    const fopAc_ac_c* player = dComIfGp_getPlayer(0);
+    if (player == nullptr || !dKy_darkworld_check() || !dKy_Outdoor_check()) {
+        return;
+    }
+    cXyz d = player->tevStr.mLightPosWorld - player->current.pos;
+    const float length = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
+    if (!(length > 1.0f)) {
+        return;
+    }
+    d = d / length;
+    // The light can be below the ground. Like dDlst_shadowReal_c, raise it and keep its heading.
+    constexpr float kMinHeight = 0.8f;
+    if (d.y < kMinHeight) {
+        const float flat = std::sqrt(d.x * d.x + d.z * d.z);
+        const float scale = flat > 1e-4f ? std::sqrt(1.0f - kMinHeight * kMinHeight) / flat : 0.0f;
+        d.x *= scale;
+        d.z *= scale;
+        d.y = scale > 0.0f ? kMinHeight : 1.0f;
+    }
+    pt::FrameConstants& c = frame.constants;
+    c.sunDir[0] = d.x;
+    c.sunDir[1] = d.y;
+    c.sunDir[2] = d.z;
+    c.sunAngle = 0.05f;
+    // The game never lets cliffs block this light, and most twilight areas are canyons.
+    c.sunRange = 1000.0f;
+    constexpr float kKeep = 0.5f;
+    // Flat ambient arrives twice outdoors: as the ambient term and as sky.
+    constexpr float kKey = 2.0f * (1.0f - kKeep) / 0.7f;
+    store(c.ambient, {ambient.r * kKeep, ambient.g * kKeep, ambient.b * kKeep});
+    store(c.skyColor, {ambient.r * kKeep, ambient.g * kKeep, ambient.b * kKeep});
+    store(c.horizonColor, {ambient.r * kKeep, ambient.g * kKeep, ambient.b * kKeep});
+    store(c.sunColor, {ambient.r * kKey, ambient.g * kKey, ambient.b * kKey});
+}
+
 void fill_lighting(pt::FrameData& frame) {
     pt::FrameConstants& c = frame.constants;
     dScnKy_env_light_c* env = dKy_getEnvlight();
@@ -296,6 +336,7 @@ void fill_lighting(pt::FrameData& frame) {
         mix(roomAmb.b, actorAmb.b), skyScale);
     store(c.ambient, ambient);
     c.sunAngle = 0.012f;
+    c.sunRange = 3e6f;
     c.sunDir[1] = 1.0f;
 
     if (dKy_SunMoon_Light_Check() == TRUE) {
@@ -315,6 +356,7 @@ void fill_lighting(pt::FrameData& frame) {
         store(c.skyColor, ambient);
         store(c.horizonColor, ambient);
         add_room_lights(frame, *env, sunScale);
+        add_twilight_key(frame, ambient);
     }
     // Lights registered by actors for this frame: bosses, lanterns, and the ones that follow the
     // camera in twilight.
@@ -494,6 +536,15 @@ void log_stats() {
                          c.skyColor[2], c.ambient[0], c.ambient[1], c.ambient[2], c.eye[0],
                          c.eye[1], c.eye[2])
                          .c_str());
+        if (const fopAc_ac_c* player = dComIfGp_getPlayer(0)) {
+            const cXyz d = player->tevStr.mLightPosWorld - player->current.pos;
+            svc_log->info(mod_ctx,
+                fmt::format(
+                    "player shadow light at {:.0f},{:.0f},{:.0f} from the player, traced from "
+                    "{:.2f},{:.2f},{:.2f}",
+                    d.x, d.y, d.z, c.sunDir[0], c.sunDir[1], c.sunDir[2])
+                    .c_str());
+        }
         for (const pt::Light& light : g_building->lights) {
             svc_log->info(mod_ctx,
                 fmt::format("  light {:.0f},{:.0f},{:.0f} color {:.2f},{:.2f},{:.2f} half {:.0f} "
@@ -505,23 +556,44 @@ void log_stats() {
     }
     svc_log->info(mod_ctx,
         fmt::format(
-            "scene: {} models ({} skinned), {} shapes, {} tris, {} lights | skipped: {} decal, {} "
+            "scene: {} models ({} skinned), {} plants, {} shapes, {} tris, {} lights | skipped: {} "
+            "decal, {} "
             "billboard, {} cpu-skinned, {} other; {} morphed, {} unreadable lists | cache: {} "
             "meshes, {} textures",
-            g_stats.models, g_stats.skinned, g_stats.shapes, g_stats.triangles,
+            g_stats.models, g_stats.skinned, g_stats.plants, g_stats.shapes, g_stats.triangles,
             g_building != nullptr ? g_building->lights.size() : 0, g_stats.skippedDecals,
             g_stats.skippedBillboards, g_stats.skippedCpuSkinned, g_stats.skippedOther,
             g_stats.morphed, g_stats.unreadableLists, g_stats.meshesCached, g_stats.texturesCached)
             .c_str());
     svc_log->info(mod_ctx,
         fmt::format("gpu: skin {:.2f} ms, build {:.2f} ms ({} structures), trace {:.2f} ms, "
-                    "denoise {:.2f} ms",
-            gpu.skinMs, gpu.buildMs, gpu.blasBuilds, gpu.traceMs, gpu.denoiseMs)
+                    "denoise {:.2f} ms at {}x{}",
+            gpu.skinMs, gpu.buildMs, gpu.blasBuilds, gpu.traceMs, gpu.denoiseMs, gpu.width,
+            gpu.height)
             .c_str());
+}
+
+// Average time between frames, with the effect on or off.
+void log_pace() {
+    using Clock = std::chrono::steady_clock;
+    static Clock::time_point start = Clock::now();
+    static int frames = 0;
+    ++frames;
+    const float seconds = std::chrono::duration<float>(Clock::now() - start).count();
+    if (seconds >= 2.0f) {
+        svc_log->info(mod_ctx, fmt::format("pace: {:.2f} ms per frame, effect {}",
+                                   seconds * 1000.0f / frames, active() ? "on" : "off")
+                                   .c_str());
+        start = Clock::now();
+        frames = 0;
+    }
 }
 
 void on_scene_begin(ModContext*, const GfxStageContext* stage, void*) {
     g_building.reset();
+    if (pt::dev::enabled()) {
+        log_pace();
+    }
     if (pt::dev::poll()) {
         g_renderer.request_shader_reload();
     }

@@ -982,6 +982,8 @@ struct Renderer::Impl {
 
         std::lock_guard lock{statsMutex};
         latest.triangles = triangles;
+        latest.width = frame.constants.size[0];
+        latest.height = frame.constants.size[1];
         latest.blasBuilds = static_cast<uint32_t>(builds.size());
     }
 };

@@ -98,7 +98,7 @@ struct FrameConstants {
     uint32_t denoise;
     uint32_t samples;
     uint32_t autoExposure;
-    uint32_t pad;
+    float sunRange;  // occluders farther than this don't block the sun
 };
 static_assert(sizeof(FrameConstants) % 16 == 0);
 

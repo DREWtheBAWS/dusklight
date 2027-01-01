@@ -112,6 +112,11 @@ public:
     TGXTexObj mTexObj_l_J_Ohana00_64TEX;
     TGXTexObj mTexObj_l_J_Ohana01_64128_0419TEX;
 
+    // Shared vertex arrays of the hana00 templates below; hana01 uses mp_pos and friends.
+    const Vec* mp_hana00Pos;
+    const f32* mp_hana00TexCoords;
+    const GXColor* mp_hana00Colors;
+
     batch::LeafTemplate mTplHana00;       // l_J_hana00DL
     batch::LeafTemplate mTplHana00Cut;    // l_J_hana00_cDL
     batch::LeafTemplate mTplHana01;       // l_J_hana01DL

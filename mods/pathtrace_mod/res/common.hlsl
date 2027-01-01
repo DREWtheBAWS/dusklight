@@ -27,7 +27,7 @@ cbuffer Frame : register(b0) {
     uint Denoise;
     uint Samples;
     uint AutoExposure;
-    uint FramePad;
+    float SunRange;
 };
 
 cbuffer Pass : register(b1) {

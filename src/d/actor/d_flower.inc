@@ -689,6 +689,10 @@ dFlower_packet_c::dFlower_packet_c() {
         l_J_Ohana01_64128_0419TEX__width + 1, l_J_Ohana01_64128_0419TEX__height + 1, GX_TF_CMPR, GX_MIRROR, GX_MIRROR, GX_FALSE
     );
 
+    mp_hana00Pos = reinterpret_cast<const Vec*>(l_flowerPos);
+    mp_hana00TexCoords = reinterpret_cast<const f32*>(l_flowerTexCoord);
+    mp_hana00Colors = reinterpret_cast<const GXColor*>(l_flowerColor);
+
     batch::decode_leaf_template(l_J_hana00DL, 0x140, mTplHana00);
     batch::decode_leaf_template(l_J_hana00_cDL, 0xC0, mTplHana00Cut);
     batch::decode_leaf_template(l_J_hana01DL, 0x120, mTplHana01);
