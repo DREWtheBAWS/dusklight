@@ -40,14 +40,15 @@ cbuffer Frame : register(b0) {
     // pixels except IMG_REFLECTION and IMG_SHAFTS; the last pass fits the light to the full picture.
     uint2 LightSize;
     uint LightScale;
-    float Shafts;     // how strongly sunbeams show in the air, 0 = not at all
+    float Shafts;     // how strongly light shows in the air, 0 = not at all
     uint ShaftScale;  // screen pixels per pixel of them, across and down
     float Wetness;    // of ground under the open sky, 0 to 1
     uint Gloss;       // whether metal, polished and wet surfaces reflect
     uint HasWater;    // whether there are instances in MASK_WATER
     float Realism;    // 0 = like the game's artists lit it, 1 = like light behaves
     uint Reuse;       // whether pixels share and remember which lamps reach them
-    uint2 FramePad;
+    uint SunBeams;    // whether the sun shows in the air too, not only lamps
+    uint FramePad;
 };
 
 cbuffer Pass : register(b1) {
@@ -147,7 +148,7 @@ Texture2D<float4> InNormal : register(t2, space3);
 
 RWTexture2D<float4> Out : register(u0);
 // Internal images. Indices match enum Image in renderer.cpp.
-RWTexture2D<float4> Img[20] : register(u1);
+RWTexture2D<float4> Img[22] : register(u1);
 
 SamplerState LinearWrap : register(s0);
 
@@ -163,6 +164,7 @@ SamplerState LinearWrap : register(s0);
 #define IMG_EXPOSURE 14       // one pixel
 #define IMG_REFLECTION 15     // water only: display color, how much of it to show
 #define IMG_SHAFTS 16         // +parity: part of the sun's light, length of the view ray, history length
+#define IMG_AIR 20            // +parity, size of IMG_SHAFTS: light of lamps caught by the air
 #define IMG_LAMP 18           // +parity: the lamp a pixel tried last plus one, whether its light got through, view depth
 
 // Keeps far away depths inside the range of a 16-bit float.

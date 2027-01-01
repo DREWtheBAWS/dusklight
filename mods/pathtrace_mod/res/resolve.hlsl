@@ -83,6 +83,7 @@ float3 shaftsFor(uint2 p) {
     const float2 at = float2(p) / ShaftScale;
     const int2 base = int2(floor(at));
     float sum = 0;
+    float3 glow = 0;
     float weights = 1e-5;
     for (int y = -2; y <= 3; ++y) {
         for (int x = -2; x <= 3; ++x) {
@@ -91,10 +92,11 @@ float3 shaftsFor(uint2 p) {
             const float2 d = base + int2(x, y) - at;
             const float w = exp(-dot(d, d) * 0.35 - abs(s.y - reach) / (0.05 * reach + 10)) + 1e-5;
             sum += s.x * w;
+            glow += Img[IMG_AIR + (FrameIndex & 1)][q].rgb * w;
             weights += w;
         }
     }
-    return SunColor * (Shafts * sum / weights);
+    return (SunColor * sum + glow) * (Shafts / weights);
 }
 
 [numthreads(8, 8, 1)]

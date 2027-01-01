@@ -504,9 +504,7 @@ void fill_lighting(pt::FrameData& frame) {
         if (!dKy_darkworld_check() && dKy_Outdoor_check()) {
             c.wetness = std::clamp(static_cast<float>(env->raincnt) / 120.0f, 0.0f, 1.0f);
         }
-        if (!dKy_darkworld_check()) {
-            c.shafts = static_cast<float>(get_int(g_options.shafts, 100, 0, 400)) / 100.0f;
-        }
+        c.sunBeams = !dKy_darkworld_check() && luminance(key) > 0.0f;
         // The game's sun shines through everything, so tunnels have next to no ambient of their
         // own. This stands in for the bounces that would carry daylight in, which also wash out
         // the red of a sunset.
@@ -566,6 +564,12 @@ void fill_lighting(pt::FrameData& frame) {
     }
     for (const LIGHT_INFLUENCE* light : env->efplight) {
         add_influence(light);
+    }
+    // Only lamps with a source in the room glow, see shafts.hlsl.
+    if (c.sunBeams != 0 || std::ranges::any_of(frame.lights,
+                               [](const pt::Light& light) { return light.shadowRange >= 1e5f; }))
+    {
+        c.shafts = static_cast<float>(get_int(g_options.shafts, 100, 0, 400)) / 100.0f;
     }
 
     c.fogColor[0] = std::clamp(env->fog_col.r / 255.0f, 0.0f, 1.0f);
@@ -1037,7 +1041,7 @@ ModResult build_controls_tab(
         "Brightens dark places and dims bright ones a little.");
 
     add_number(left, "Light Shafts", g_options.shafts, 0, 400, 10, "%",
-        "Sun and moon beams in the air, outdoors.");
+        "Beams of sun and moon in the air, and a glow around lamps.");
     add_toggle(left, "Reuse Light Samples", g_options.reuse,
         "Pixels remember which lamps reached them and pick those more often. Less noise where "
         "walls block some of the lamps.");

@@ -29,7 +29,7 @@ constexpr uint32_t kHeapSize = 32768;
 constexpr uint32_t kFixedDescriptors = 32;  // screen textures; bindless resources come after
 constexpr uint32_t kInputBase = 0;          // color, depth, normal SRVs
 constexpr uint32_t kOutputBase = 3;         // output UAV followed by the internal images
-constexpr uint32_t kImageCount = 20;
+constexpr uint32_t kImageCount = 22;
 constexpr uint32_t kReflectionImage = 15;  // shared with the game's renderer
 constexpr uint64_t kUploadSize = 48ull << 20;
 // Instance masks, same as in trace.hlsl.

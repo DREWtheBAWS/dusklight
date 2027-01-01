@@ -145,14 +145,15 @@ struct FrameConstants {
     uint32_t bounceStride;  // bounced light is traced for one in this many pixels per frame, 1 or 2
     uint32_t lightSize[2];  // light is calculated at this size, see lightScale
     uint32_t lightScale;    // screen pixels per light pixel, across and down
-    float shafts;           // how strongly sunbeams show in the air, 0 = not at all
+    float shafts;           // how strongly light shows in the air, 0 = not at all
     uint32_t shaftScale;    // screen pixels per pixel of them, across and down
     float wetness;          // of ground under the open sky, 0 to 1
     uint32_t gloss;         // whether metal, polished and wet surfaces reflect
     uint32_t hasWater;      // whether there are instances of Layer::Water
     float realism;          // 0 = like the game's artists lit it, 1 = like light behaves
     uint32_t reuse;         // whether pixels share and remember which lamps reach them
-    uint32_t pad[2];
+    uint32_t sunBeams;      // whether the sun shows in the air too, not only lamps
+    uint32_t pad;
 };
 static_assert(sizeof(FrameConstants) % 16 == 0);
 

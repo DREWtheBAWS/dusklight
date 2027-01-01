@@ -98,7 +98,9 @@ Haze in the air is the game's own and shows the area's light color. The function
 version of the mod skipped it because of the name, which left boss rooms and dusty places too clear and too dark.
 
 Light shafts (`shafts.hlsl`) show sun and moonlight in the air outdoors, except in twilight areas, whose key light is not
-a real sun. They add about 0.6 ms at that size. Low, Medium and High above were measured without them. Lamps make none.
+a real sun. They add about 0.6 ms at that size. Low, Medium and High above were measured without them. Torches and other lamps with a source in
+the room make a soft glow in the air around them, indoors too, with shadows in it. One lamp per pixel and frame is picked, and
+points on the view ray near it are tested. That costs up to 0.4 ms at the largest size.
 
 Eye adaptation stops brightening where lit areas would wash out, judged by the average brightness of the picture. The
 limit is lower in twilight, where the game adds a strong glow afterwards.
