@@ -385,7 +385,10 @@ void add_twilight_key(pt::FrameData& frame, const Color& ambient, const Color& a
     const float kKeep = outdoors ? 0.33f : 0.5f;
     const float kKey = outdoors ? 0.93f : 1.43f;
     store(c.ambient, {ambient.r * kKeep, ambient.g * kKeep, ambient.b * kKeep});
-    store(c.actorAmbient, {actorAmbient.r * kKeep, actorAmbient.g * kKeep, actorAmbient.b * kKeep});
+    // Characters have to stay readable with their back to the key light.
+    const float kActor = outdoors ? 0.8f : 0.5f;
+    store(c.actorAmbient,
+        {actorAmbient.r * kActor, actorAmbient.g * kActor, actorAmbient.b * kActor});
     store(c.skyColor, {ambient.r * kKeep, ambient.g * kKeep, ambient.b * kKeep});
     store(c.horizonColor, {ambient.r * kKeep, ambient.g * kKeep, ambient.b * kKeep});
     store(c.sunColor, {ambient.r * kKey, ambient.g * kKey, ambient.b * kKey});
@@ -430,9 +433,13 @@ void fill_lighting(pt::FrameData& frame) {
         const Color key = soften_sun(day ? sun : moon);
         store(c.sunColor, key);
         // The game's sun shines through everything, so tunnels have next to no ambient of their
-        // own. This stands in for the bounces that would carry daylight in.
-        constexpr float kFill = 0.03f;
-        const Color fill{key.r * kFill, key.g * kFill, key.b * kFill};
+        // own. This stands in for the bounces that would carry daylight in, which also wash out
+        // the red of a sunset.
+        constexpr float kFill = 0.08f;
+        constexpr float kHue = 0.4f;
+        const float grey = luminance(key) * (1.0f - kHue);
+        const Color fill{(key.r * kHue + grey) * kFill, (key.g * kHue + grey) * kFill,
+            (key.b * kHue + grey) * kFill};
         store(c.ambient, {ambient.r + fill.r, ambient.g + fill.g, ambient.b + fill.b});
         store(c.actorAmbient,
             {actorAmbient.r + fill.r, actorAmbient.g + fill.g, actorAmbient.b + fill.b});
