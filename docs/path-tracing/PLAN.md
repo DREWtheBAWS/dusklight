@@ -44,8 +44,15 @@ Bounced light has its own pass (`bounce.hlsl`). Above three million pixels it tr
 checkerboard that alternates, and the denoiser fills in the rest.
 
 Eye adaptation stops brightening where lit areas would wash out. The limit is lower in twilight, where the game adds a
-strong glow afterwards. The blue light that hangs above the camera in twilight casts its shadows in the direction of
-Link's shadow light. Straight down it would fill up every other shadow.
+strong glow afterwards.
+
+Where twilight has a key light in the direction of Link's shadow light, objects (`MASK_ACTOR`) cast the shadows of all placed
+lamps and of the blue light above the camera that way too. So every object has one shadow, like in the game; with a
+direction each, they fill up or tint each other's shadows. Walls (`MASK_ROOM`) only block these lights from close by. The
+game never lets them, and its "outdoors" includes the castle sewers. Flames keep their own shadows.
+
+The game's sun shines through everything, so tunnels have next to no ambient light of their own. Outdoors 3 % of the
+sunlight is added to the ambient, in place of the bounces that would carry daylight in.
 
 Objects the game draws by hand are traced too: flags, Ganondorf's cape, ropes and ribbons, clawshot and ball-and-chain
 links, floor and hanging chains, and models many objects share (`capture_hand_drawn`).
@@ -63,10 +70,11 @@ so fewer or smaller reads are what make it faster. Water reflections add 0.15 ms
 smallest size and 0.8 ms at the largest (Lake Hylia). The mod logs the time of every pass.
 
 Known gaps:
-- Particles, glass, foam and waterfalls keep the original look. Water reflects, but its own color and the light below the
+- Particles, glass, foam and waterfalls keep the original look (the pond's waterfall fits in by day and night). Water reflects, but its own color and the light below the
   surface are the game's. The fishing pond also has painted tree reflections, which show when looking down.
 - Link's shadow in the twilight castle (`F_SP116`) is a little softer than in the original, because bounced light reaches it.
-- Zora's Domain in twilight (`F_SP113`) is still brighter than the original.
+- Zora's Domain in twilight (`F_SP113`) is still somewhat brighter than the original, whose floor is almost white.
+- The castle sewers in twilight (`R_SP107`) are about a third darker than the original.
 - Torches light the floor around them far more than in the original (Arbiter's Grounds, `D_MN10` room 2).
 - Weather is not traced. Neither are the packets of `dBgp_c`, which only debug builds fill, nor `dMirror_packet_c`, which
   redraws models that are traced already.

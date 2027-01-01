@@ -83,7 +83,7 @@ struct Light {
     float color[3];
     float shadowRange;  // occluders farther than this are ignored
     float dir[3];
-    float sunShadow;  // not 0: shadows fall the way those of the sun do
+    float sunShadow;  // not 0: shadows of objects fall the way those of the sun do
     float cone[3];  // brightness by cosine off the axis: x + y * cos + z * cos^2
     float pad2;
 };

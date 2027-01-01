@@ -37,6 +37,10 @@ float3 coneDirection(float3 d, float angle, float2 u) {
     return normalize(d + t * (r * cos(a)) + b * (r * sin(a)));
 }
 
+// Reach of the shadows that objects cast where walls let light through (the key light of twilight and
+// lamps with Light.sunShadow).
+#define OBJECT_SHADOW 1000
+
 // Direct light arriving at a point, as irradiance / pi.
 float3 directLight(float3 pos, float3 n, float3 geoN, float lampScale, bool room, Triangle corners) {
     const float3 origin = offsetOrigin(pos, geoN);
@@ -46,7 +50,10 @@ float3 directLight(float3 pos, float3 n, float3 geoN, float lampScale, bool room
         // Like the game: a low sun grazes the ground, but its shadows are cast from higher up.
         const float nl = dot(n, SunShadeDir);
         const float range = SunRange * (0.3 + 0.7 * rnd());
-        if (nl > 0 && dot(geoN, d) > 0 && !occluded(origin, d, range)) {
+        if (nl > 0 && dot(geoN, d) > 0 && !occluded(origin, d, range) &&
+            (SunRange >= OBJECT_SHADOW ||
+                !occluded(origin, d, OBJECT_SHADOW * (0.3 + 0.7 * rnd()), MASK_ACTOR)))
+        {
             sum += SunColor * nl;
         }
     }
@@ -75,16 +82,21 @@ float3 directLight(float3 pos, float3 n, float3 geoN, float lampScale, bool room
             }
         }
         if (chosenWeight > 0) {
-            const float3 d = sunShadow
-                                 ? coneDirection(SunDir, SunAngle, rnd2())
-                                 : coneDirection(chosenDir, min(0.3, 8 / max(chosenDist, 1)), rnd2());
+            const float3 d = coneDirection(chosenDir, min(0.3, 8 / max(chosenDist, 1)), rnd2());
             // Stop short of the source: lamps sit inside their own model. A random range fades
             // the shadows of fill lights out instead of cutting them off.
             const float range = chosenRange * (0.3 + 0.7 * rnd());
             // Side faces often carry the normals of the front, to be lit along with it. Fill lights
             // go by those: the true shape would shadow itself to black.
             const bool lent = chosenRange < 1e5 && dot(geoN, d) <= 0;
-            if (lent || !occluded(origin, d, sunShadow ? range : clamp(chosenDist - 40, 0.1, range))) {
+            bool blocked = !lent && occluded(origin, d, clamp(chosenDist - 40, 0.1, range),
+                                        sunShadow ? MASK_ROOM : MASK_ALL);
+            if (sunShadow && !blocked) {
+                const float3 s = coneDirection(SunDir, SunAngle, rnd2());
+                blocked = dot(geoN, s) > 0 &&
+                          occluded(origin, s, OBJECT_SHADOW * (0.3 + 0.7 * rnd()), MASK_ACTOR);
+            }
+            if (!blocked) {
                 const float level = lampScale * total;
                 sum += chosen * (level * (room ? lampShoulder(level) : 1) / chosenWeight);
             }

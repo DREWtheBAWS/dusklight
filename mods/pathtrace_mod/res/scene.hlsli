@@ -121,6 +121,7 @@ bool proceed(inout RayQuery<Flags> q, bool asRaster) {
 #define MASK_ACTOR 2  // characters and objects, not the room
 #define MASK_WATER 4  // water surfaces, which no other ray sees
 #define MASK_PAINT 8  // layers blended onto a solid surface, like a path on grass
+#define MASK_ROOM 16  // everything solid that isn't MASK_ACTOR
 
 bool occluded(float3 origin, float3 dir, float maxT, uint mask = MASK_ALL) {
     RayDesc ray;

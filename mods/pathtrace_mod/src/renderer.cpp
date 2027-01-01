@@ -36,6 +36,7 @@ constexpr uint32_t kMaskAll = 1;
 constexpr uint32_t kMaskActor = 2;
 constexpr uint32_t kMaskWater = 4;
 constexpr uint32_t kMaskPaint = 8;
+constexpr uint32_t kMaskRoom = 16;
 constexpr uint32_t kTimestamps = 16;
 constexpr uint64_t kFullBounceMaxPixels = 3'000'000;
 constexpr uint32_t kGeomAlphaTest = GeomAlphaTest;
@@ -879,7 +880,7 @@ struct Renderer::Impl {
             out.InstanceMask = instance.layer == Layer::Water ? kMaskWater :
                                instance.layer == Layer::Paint ? kMaskPaint :
                                instance.actor                 ? kMaskAll | kMaskActor :
-                                                                kMaskAll;
+                                                                kMaskAll | kMaskRoom;
             if (isSkinned) {
                 out.Transform[0][0] = out.Transform[1][1] = out.Transform[2][2] = 1.0f;
             } else {

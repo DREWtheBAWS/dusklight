@@ -284,7 +284,7 @@ Color soften_sun(Color c) {
 // See add_placed_light.
 constexpr float kIndoorFillShadow = 350.0f;
 constexpr float kOutdoorFillShadow = 5000.0f;
-constexpr float kCameraLightShadow = 150.0f;
+constexpr float kCameraLightShadow = 150.0f;  // for all lamps in twilight
 
 void add_light(pt::FrameData& frame, const cXyz& pos, const Color& color, float halfDistance,
     float shadowRange) {
@@ -377,16 +377,24 @@ void add_twilight_key(pt::FrameData& frame, const Color& ambient, const Color& a
     raise(d, kShadowHeight, c.sunDir);
     raise(d, kShadowHeight, c.sunShadeDir);
     c.sunAngle = 0.05f;
-    // The game never lets cliffs block this light, and most twilight areas are canyons.
-    c.sunRange = outdoors ? 1000.0f : 350.0f;
-    constexpr float kKeep = 0.5f;
-    // Flat ambient arrives twice outdoors: as the ambient term and as sky.
-    constexpr float kKey = 2.0f * (1.0f - kKeep) / 0.7f;
+    // The game never lets walls block this light. Most twilight areas are canyons, and the sewers
+    // count as outdoors. Objects cast longer shadows, see OBJECT_SHADOW.
+    c.sunRange = kIndoorFillShadow;
+    // Outdoors flat ambient arrives twice, as the ambient term and as sky, so each gets less. Open
+    // ground ends up a little brighter than in the game, and corners darker.
+    const float kKeep = outdoors ? 0.33f : 0.5f;
+    const float kKey = outdoors ? 0.93f : 1.43f;
     store(c.ambient, {ambient.r * kKeep, ambient.g * kKeep, ambient.b * kKeep});
     store(c.actorAmbient, {actorAmbient.r * kKeep, actorAmbient.g * kKeep, actorAmbient.b * kKeep});
     store(c.skyColor, {ambient.r * kKeep, ambient.g * kKeep, ambient.b * kKeep});
     store(c.horizonColor, {ambient.r * kKeep, ambient.g * kKeep, ambient.b * kKeep});
     store(c.sunColor, {ambient.r * kKey, ambient.g * kKey, ambient.b * kKey});
+    // One shadow per object, like in the game: where shadows of differently colored lamps part,
+    // each would take on the color of the other lamp. None of these has a visible source.
+    for (pt::Light& light : frame.lights) {
+        light.sunShadow = 1.0f;
+        light.shadowRange = kCameraLightShadow;
+    }
 }
 
 void fill_lighting(pt::FrameData& frame) {
@@ -419,7 +427,15 @@ void fill_lighting(pt::FrameData& frame) {
         const Color moon = game_light(moonColor.r, moonColor.g, moonColor.b, sunScale);
         const bool day = luminance(sun) >= luminance(moon);
         sun_direction(day ? daytime : daytime + 180.0f, c.sunShadeDir, c.sunDir);
-        store(c.sunColor, soften_sun(day ? sun : moon));
+        const Color key = soften_sun(day ? sun : moon);
+        store(c.sunColor, key);
+        // The game's sun shines through everything, so tunnels have next to no ambient of their
+        // own. This stands in for the bounces that would carry daylight in.
+        constexpr float kFill = 0.03f;
+        const Color fill{key.r * kFill, key.g * kFill, key.b * kFill};
+        store(c.ambient, {ambient.r + fill.r, ambient.g + fill.g, ambient.b + fill.b});
+        store(c.actorAmbient,
+            {actorAmbient.r + fill.r, actorAmbient.g + fill.g, actorAmbient.b + fill.b});
         store(c.skyColor, to_linear(env->vrbox_sky_col, skyScale));
         store(c.horizonColor, to_linear(env->vrbox_kasumi_outer_col, skyScale));
         // Sun and moon take the first two slots. The rest are a far off glow that also lights
@@ -444,12 +460,13 @@ void fill_lighting(pt::FrameData& frame) {
             const size_t before = frame.lights.size();
             add_placed_light(frame, light, light.mPos, sunScale);
             // These alpha values mark the light that hangs above the camera in twilight. Roofs
-            // would always block it. It has no visible source and is often the brightest, so its
-            // shadows follow those of the key light: straight down it would fill them up.
+            // would always block it. It has no visible source and is often the brightest, so
+            // objects cast its shadow along with that of the key light: straight down it would
+            // fill that one up.
             if (frame.lights.size() > before && (light.mColor.a == 253 || light.mColor.a == 254)) {
                 const bool key = dKy_darkworld_check() &&
                                  luminance({c.sunColor[0], c.sunColor[1], c.sunColor[2]}) > 0.0f;
-                frame.lights.back().shadowRange = key ? kIndoorFillShadow : kCameraLightShadow;
+                frame.lights.back().shadowRange = kCameraLightShadow;
                 frame.lights.back().sunShadow = key ? 1.0f : 0.0f;
             }
         }
