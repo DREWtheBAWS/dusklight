@@ -169,7 +169,22 @@ float wrap_daytime(float daytime) {
 }
 
 // Same path as dScnKy_env_light_c::setSunpos, as a direction towards the light.
-void sun_direction(float daytime, float out[3]) {
+// The game never aims shadows lower than this (see dDlst_shadowReal_c): near the horizon every hill
+// would shadow the whole world.
+constexpr float kShadowHeight = 0.8f;
+
+// Lifts a unit direction to at least the given height and keeps its heading.
+void raise(const cXyz& d, float height, float out[3]) {
+    const float flat = std::sqrt(d.x * d.x + d.z * d.z);
+    const bool low = d.y < height;
+    const float up = !low ? d.y : flat > 1e-4f ? height : 1.0f;
+    const float scale = low && flat > 1e-4f ? std::sqrt(1.0f - height * height) / flat : 1.0f;
+    out[0] = d.x * scale;
+    out[1] = up;
+    out[2] = d.z * scale;
+}
+
+void sun_direction(float daytime, float shade[3], float shadow[3]) {
     daytime = wrap_daytime(daytime);
     float angle;
     if (daytime >= 90.0f && daytime <= 270.0f) {
@@ -186,12 +201,10 @@ void sun_direction(float daytime, float out[3]) {
     const float y = -std::cos(radians) * 80000.0f;
     const float z = std::cos(radians) * -48000.0f;
     const float length = std::sqrt(x * x + y * y + z * z);
-    // Never near the horizon, where every hill would shadow the whole world.
-    const float up = std::max(y / length, 0.3f);
-    const float again = std::sqrt((x * x + z * z) / (length * length) + up * up);
-    out[0] = x / length / again;
-    out[1] = up / again;
-    out[2] = z / length / again;
+    const cXyz d(x / length, y / length, z / length);
+    // Never quite at the horizon, or the ground gets no light at all.
+    raise(d, 0.08f, shade);
+    raise(d, kShadowHeight, shadow);
 }
 
 // The game computes texture * 4 * (ambient + lights) on gamma-encoded values. This gives the linear
@@ -206,6 +219,19 @@ Color game_light(int r, int g, int b, float scale) {
 
 float luminance(const Color& c) {
     return 0.2126f * c.r + 0.7152f * c.g + 0.0722f * c.b;
+}
+
+// At sunset the game's sun is saturated orange, which is far brighter as linear light than its noon
+// white. Holds back the excess and keeps the hue.
+Color soften_sun(Color c) {
+    constexpr float kKnee = 4.0f;
+    constexpr float kExcess = 0.15f;
+    const float peak = std::max({c.r, c.g, c.b});
+    if (peak <= kKnee) {
+        return c;
+    }
+    const float scale = (kKnee + (peak - kKnee) * kExcess) / peak;
+    return {c.r * scale, c.g * scale, c.b * scale};
 }
 
 constexpr float kNoSpot = -2.0f;
@@ -282,37 +308,31 @@ void add_room_lights(pt::FrameData& frame, const dScnKy_env_light_c& env, float 
 // Twilight areas have no sun, only ambient and lights so far off that nothing casts a visible
 // shadow. Part of the ambient moves into a soft light from where the game places Link's shadow
 // light.
-void add_twilight_key(pt::FrameData& frame, const Color& ambient) {
+void add_twilight_key(pt::FrameData& frame, const Color& ambient, const Color& actorAmbient) {
     const fopAc_ac_c* player = dComIfGp_getPlayer(0);
-    if (player == nullptr || !dKy_darkworld_check() || !dKy_Outdoor_check()) {
+    if (player == nullptr || !dKy_darkworld_check()) {
         return;
     }
     cXyz d = player->tevStr.mLightPosWorld - player->current.pos;
     const float length = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
-    if (!(length > 1.0f)) {
+    // Indoors a lamp close by already casts the shadow.
+    const bool outdoors = dKy_Outdoor_check();
+    if (!(length > (outdoors ? 1.0f : 2000.0f))) {
         return;
     }
     d = d / length;
-    // The light can be below the ground. Like dDlst_shadowReal_c, raise it and keep its heading.
-    constexpr float kMinHeight = 0.8f;
-    if (d.y < kMinHeight) {
-        const float flat = std::sqrt(d.x * d.x + d.z * d.z);
-        const float scale = flat > 1e-4f ? std::sqrt(1.0f - kMinHeight * kMinHeight) / flat : 0.0f;
-        d.x *= scale;
-        d.z *= scale;
-        d.y = scale > 0.0f ? kMinHeight : 1.0f;
-    }
     pt::FrameConstants& c = frame.constants;
-    c.sunDir[0] = d.x;
-    c.sunDir[1] = d.y;
-    c.sunDir[2] = d.z;
+    // The light can be below the ground.
+    raise(d, kShadowHeight, c.sunDir);
+    raise(d, kShadowHeight, c.sunShadeDir);
     c.sunAngle = 0.05f;
     // The game never lets cliffs block this light, and most twilight areas are canyons.
-    c.sunRange = 1000.0f;
+    c.sunRange = outdoors ? 1000.0f : 350.0f;
     constexpr float kKeep = 0.5f;
     // Flat ambient arrives twice outdoors: as the ambient term and as sky.
     constexpr float kKey = 2.0f * (1.0f - kKeep) / 0.7f;
     store(c.ambient, {ambient.r * kKeep, ambient.g * kKeep, ambient.b * kKeep});
+    store(c.actorAmbient, {actorAmbient.r * kKeep, actorAmbient.g * kKeep, actorAmbient.b * kKeep});
     store(c.skyColor, {ambient.r * kKeep, ambient.g * kKeep, ambient.b * kKeep});
     store(c.horizonColor, {ambient.r * kKeep, ambient.g * kKeep, ambient.b * kKeep});
     store(c.sunColor, {ambient.r * kKey, ambient.g * kKey, ambient.b * kKey});
@@ -327,17 +347,16 @@ void fill_lighting(pt::FrameData& frame) {
     const float sunScale = static_cast<float>(get_int(g_options.sun, 100, 0, 400)) / 100.0f;
     const float skyScale = static_cast<float>(get_int(g_options.sky, 100, 0, 400)) / 100.0f;
 
-    // The game lights characters with a brighter ambient than the room, so they stay readable in
-    // the dark. Tracing has one ambient for everything; lean towards the room.
-    const auto mix = [](int room, int actor) { return (room * 6 + actor * 4) / 10; };
     const GXColorS10& roomAmb = env->bg_amb_col[0];
     const GXColorS10& actorAmb = env->actor_amb_col;
-    const Color ambient = game_light(mix(roomAmb.r, actorAmb.r), mix(roomAmb.g, actorAmb.g),
-        mix(roomAmb.b, actorAmb.b), skyScale);
+    const Color ambient = game_light(roomAmb.r, roomAmb.g, roomAmb.b, skyScale);
+    const Color actorAmbient = game_light(actorAmb.r, actorAmb.g, actorAmb.b, skyScale);
     store(c.ambient, ambient);
+    store(c.actorAmbient, actorAmbient);
     c.sunAngle = 0.012f;
     c.sunRange = 3e6f;
     c.sunDir[1] = 1.0f;
+    c.sunShadeDir[1] = 1.0f;
 
     if (dKy_SunMoon_Light_Check() == TRUE) {
         // Outdoors the first two room light colors follow the time of day as sun and moon.
@@ -347,8 +366,8 @@ void fill_lighting(pt::FrameData& frame) {
         const Color sun = game_light(sunColor.r, sunColor.g, sunColor.b, sunScale);
         const Color moon = game_light(moonColor.r, moonColor.g, moonColor.b, sunScale);
         const bool day = luminance(sun) >= luminance(moon);
-        sun_direction(day ? daytime : daytime + 180.0f, c.sunDir);
-        store(c.sunColor, day ? sun : moon);
+        sun_direction(day ? daytime : daytime + 180.0f, c.sunShadeDir, c.sunDir);
+        store(c.sunColor, soften_sun(day ? sun : moon));
         store(c.skyColor, to_linear(env->vrbox_sky_col, skyScale));
         store(c.horizonColor, to_linear(env->vrbox_kasumi_outer_col, skyScale));
     } else {
@@ -356,7 +375,7 @@ void fill_lighting(pt::FrameData& frame) {
         store(c.skyColor, ambient);
         store(c.horizonColor, ambient);
         add_room_lights(frame, *env, sunScale);
-        add_twilight_key(frame, ambient);
+        add_twilight_key(frame, ambient, actorAmbient);
     }
     // Lights registered by actors for this frame: bosses, lanterns, and the ones that follow the
     // camera in twilight.

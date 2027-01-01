@@ -31,6 +31,9 @@ constexpr uint32_t kInputBase = 0;          // color, depth, normal SRVs
 constexpr uint32_t kOutputBase = 3;         // output UAV followed by the internal images
 constexpr uint32_t kImageCount = 15;
 constexpr uint64_t kUploadSize = 48ull << 20;
+// Instance masks, same as in trace.hlsl.
+constexpr uint32_t kMaskAll = 1;
+constexpr uint32_t kMaskActor = 2;
 constexpr uint32_t kTimestamps = 16;
 constexpr uint32_t kGeomAlphaTest = GeomAlphaTest;
 
@@ -848,7 +851,7 @@ struct Renderer::Impl {
 
             D3D12_RAYTRACING_INSTANCE_DESC out{};
             out.InstanceID = instance.firstGeometry;
-            out.InstanceMask = 0xFF;
+            out.InstanceMask = instance.actor ? kMaskAll | kMaskActor : kMaskAll;
             if (isSkinned) {
                 out.Transform[0][0] = out.Transform[1][1] = out.Transform[2][2] = 1.0f;
             } else {

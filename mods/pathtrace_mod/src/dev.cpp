@@ -69,6 +69,12 @@ bool poll() {
             in >> g_stick[0] >> g_stick[1];
         } else if (key == "cstick") {
             in >> g_stick[2] >> g_stick[3];
+        } else if (key == "wolf") {
+            // Takes effect with the next stage.
+            int wolf = 0;
+            in >> wolf;
+            dComIfGs_onEventBit(0x0D04);  // transforming unlocked
+            dComIfGs_setTransformStatus(wolf != 0 ? 1 : 0);
         } else if (key == "stage") {
             std::string name;
             int point = 0;

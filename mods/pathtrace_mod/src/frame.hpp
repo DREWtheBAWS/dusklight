@@ -59,6 +59,7 @@ struct Instance {
     uint32_t geometryCount;
     uint32_t firstMatrix;
     uint32_t matrixCount;  // 1 = rigid, more = skinned on the GPU
+    bool actor = false;    // characters and objects, as opposed to the room
 };
 
 struct Light {
@@ -80,7 +81,7 @@ struct FrameConstants {
     uint32_t frame;
     float prevEye[3];
     uint32_t lightCount;
-    float sunDir[3];
+    float sunDir[3];  // where shadow rays go
     float sunAngle;
     float sunColor[3];
     uint32_t bounces;
@@ -99,6 +100,10 @@ struct FrameConstants {
     uint32_t samples;
     uint32_t autoExposure;
     float sunRange;  // occluders farther than this don't block the sun
+    float actorAmbient[3];
+    uint32_t pad;
+    float sunShadeDir[3];  // decides how much a surface catches
+    uint32_t pad2;
 };
 static_assert(sizeof(FrameConstants) % 16 == 0);
 

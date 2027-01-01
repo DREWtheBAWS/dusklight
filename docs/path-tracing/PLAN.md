@@ -12,6 +12,9 @@ All opaque models, tall grass and flowers are lit by traced sun, moon, sky, room
 two bounces, a denoiser and eye adaptation. Outdoor twilight areas get a soft light from where the game places Link's
 shadow light, because their own lights are too far away to cast a readable shadow.
 
+Two things follow the game rather than physics. The sun lights surfaces from its true height but casts shadows from at
+least 53 degrees up, or valleys would be dark all morning and evening. Characters get a brighter ambient than the room.
+
 Time per frame on the RTX 3080, vsync off, standing still, Ordon unless noted:
 
 | Traced size | Original | Path traced |
@@ -25,10 +28,9 @@ so fewer or smaller reads are what make it faster. The mod logs the time of ever
 
 Known gaps:
 - Water, particles and other transparent things keep the original look.
-- Link's shadow is fainter than the original in twilight areas that count as indoors, such as the castle (`F_SP116`).
+- Link's shadow in the twilight castle (`F_SP116`) is softer than in the original: several strong lamps fill it in.
 - Bounced light uses only the first texture of a material.
-- The Forest Temple start is very dark, a bit more so than the original on Link.
-- Not played: bosses, cutscenes, wolf form.
+- Checked with captures but not played: one boss intro (`D_MN05A`), two cutscenes, wolf form in three places. No boss fight.
 
 `F_SP121` point 0 room 0 layer 0, once thought to be black, is a twilight area that is almost as dark without the mod.
 

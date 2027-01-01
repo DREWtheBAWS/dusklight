@@ -65,6 +65,7 @@ struct DrawnShape {
     J3DMaterial* material;
     J3DTexture* texture;
     bool packetHidden;
+    bool actor;
     int geometry = -1;  // index in the frame, -1 when left out
 };
 
@@ -448,7 +449,7 @@ bool model_matrix(J3DModel* model, uint16_t drawMtx, const Mtx* base, Matrix34& 
     return std::isfinite(sum) && sum < 1e8f;
 }
 
-void collect_buffer(J3DDrawBuffer* buffer) {
+void collect_buffer(J3DDrawBuffer* buffer, bool actor) {
     if (buffer == nullptr || buffer->mpBuffer == nullptr) {
         return;
     }
@@ -465,7 +466,7 @@ void collect_buffer(J3DDrawBuffer* buffer) {
             {
                 if (sp->getModel() != nullptr && sp->getShape() != nullptr) {
                     g_drawn.push_back({sp->getModel(), sp->getShape(), mat->getMaterial(),
-                        mat->mpTexture, sp->checkFlag(J3DShpFlag_Hidden)});
+                        mat->mpTexture, sp->checkFlag(J3DShpFlag_Hidden), actor});
                 }
             }
         }
@@ -725,14 +726,13 @@ void capture_scene(FrameData& frame, SceneStats& stats) {
     ++g_frame;
     g_drawn.clear();
     auto& lists = g_dComIfG_gameInfo.drawlist;
-    for (J3DDrawBuffer* buffer : {lists.mDrawBuffers[dDlst_list_c::DB_OPA_LIST_BG],
-             lists.mDrawBuffers[dDlst_list_c::DB_OPA_LIST_DARK_BG],
-             lists.mDrawBuffers[dDlst_list_c::DB_LIST_MIDDLE],
-             lists.mDrawBuffers[dDlst_list_c::DB_OPA_LIST],
-             lists.mDrawBuffers[dDlst_list_c::DB_OPA_LIST_DARK],
-             lists.mDrawBuffers[dDlst_list_c::DB_OPA_LIST_PACKET]})
+    for (const int room : {dDlst_list_c::DB_OPA_LIST_BG, dDlst_list_c::DB_OPA_LIST_DARK_BG}) {
+        collect_buffer(lists.mDrawBuffers[room], false);
+    }
+    for (const int actor : {dDlst_list_c::DB_LIST_MIDDLE, dDlst_list_c::DB_OPA_LIST,
+             dDlst_list_c::DB_OPA_LIST_DARK, dDlst_list_c::DB_OPA_LIST_PACKET})
     {
-        collect_buffer(buffer);
+        collect_buffer(lists.mDrawBuffers[actor], true);
     }
     std::stable_sort(g_drawn.begin(), g_drawn.end(), [](const DrawnShape& a, const DrawnShape& b) {
         return a.model != b.model ? a.model < b.model : a.shape->getIndex() < b.shape->getIndex();
@@ -776,6 +776,7 @@ void capture_scene(FrameData& frame, SceneStats& stats) {
 
         Instance instance{};
         instance.mesh = mesh.id;
+        instance.actor = g_drawn[begin].actor;
         instance.firstGeometry = static_cast<uint32_t>(frame.geometries.size());
         uint32_t lastShape = kNoShape;
         for (size_t k = begin; k < end; ++k) {

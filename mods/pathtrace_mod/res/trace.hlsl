@@ -123,14 +123,17 @@ bool proceed(inout RayQuery<Flags> q, bool asRaster) {
     return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
 
-bool occluded(float3 origin, float3 dir, float maxT) {
+#define MASK_ALL 1
+#define MASK_ACTOR 2  // characters and objects, not the room
+
+bool occluded(float3 origin, float3 dir, float maxT, uint mask = MASK_ALL) {
     RayDesc ray;
     ray.Origin = origin;
     ray.Direction = dir;
     ray.TMin = 0.05;
     ray.TMax = maxT;
     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
-    q.TraceRayInline(Scene, 0, 255, ray);
+    q.TraceRayInline(Scene, 0, mask, ray);
     return proceed(q, false);
 }
 
@@ -141,7 +144,7 @@ bool closestHit(float3 origin, float3 dir, float maxT, bool asRaster, out Surfac
     ray.TMin = 0.05;
     ray.TMax = maxT;
     RayQuery<RAY_FLAG_NONE> q;
-    q.TraceRayInline(Scene, asRaster ? RAY_FLAG_FORCE_NON_OPAQUE : RAY_FLAG_NONE, 255, ray);
+    q.TraceRayInline(Scene, asRaster ? RAY_FLAG_FORCE_NON_OPAQUE : RAY_FLAG_NONE, MASK_ALL, ray);
     s = (Surface)0;
     t = maxT;
     if (!proceed(q, asRaster)) {
@@ -207,7 +210,8 @@ float3 directLight(float3 pos, float3 n, float3 geoN) {
     float3 sum = 0;
     if (any(SunColor > 0)) {
         const float3 d = coneDirection(SunDir, SunAngle, rnd2());
-        const float nl = dot(n, d);
+        // Like the game: a low sun grazes the ground, but its shadows are cast from higher up.
+        const float nl = dot(n, SunShadeDir);
         const float range = SunRange * (0.3 + 0.7 * rnd());
         if (nl > 0 && dot(geoN, d) > 0 && !occluded(origin, d, range)) {
             sum += SunColor * nl;
@@ -327,6 +331,12 @@ void main(uint3 id : SV_DispatchThreadID) {
         return;
     }
 
+    // The game lights characters with a brighter ambient than the room, so they stay readable in the
+    // dark. A short ray through the pixel's surface tells which of the two this is.
+    const float reach = 2 + 0.004 * dist;
+    const float3 ambient =
+        occluded(pos - view * reach, view, 2 * reach, MASK_ACTOR) ? ActorAmbient : Ambient;
+
     float3 direct = 0;
     float3 indirect = 0;
     for (uint sampleIndex = 0; sampleIndex < Samples; ++sampleIndex) {
@@ -347,7 +357,7 @@ void main(uint3 id : SV_DispatchThreadID) {
             const bool hit = closestHit(o, d, 1e6, false, s, t);
             if (bounce == 0) {
                 // The artists' flat ambient level, dimmed where something is close by.
-                sum += Ambient * (hit ? 1 - exp(-t / 250) : 1);
+                sum += ambient * (hit ? 1 - exp(-t / 250) : 1);
             }
             if (!hit) {
                 sum += throughput * skyRadiance(d);

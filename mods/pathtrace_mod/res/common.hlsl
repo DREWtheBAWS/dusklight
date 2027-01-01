@@ -28,6 +28,10 @@ cbuffer Frame : register(b0) {
     uint Samples;
     uint AutoExposure;
     float SunRange;
+    float3 ActorAmbient;
+    uint FramePad;
+    float3 SunShadeDir;
+    uint FramePad2;
 };
 
 cbuffer Pass : register(b1) {
