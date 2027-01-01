@@ -47,6 +47,18 @@ public:
     MtxP getMtx() {
         return mMtx;
     }
+
+#if TARGET_PC
+    // What it takes to draw the cloth without GX. All three indices of a vertex take one byte.
+    struct Shape {
+        const u8* displayList;
+        u32 displayListSize;
+        const f32* texCoords;  // pairs
+        const u8* texture;     // 128x128, GX_TF_C8
+        const u8* palette;     // GX_TL_RGB5A3
+    };
+    static Shape getShape();
+#endif
 };
 struct mant_j_s {
     public:

@@ -160,6 +160,12 @@ static void mant_build_anchor_frame(const cXyz& anchor_a, const cXyz& anchor_b, 
 }
 #endif
 
+#if TARGET_PC
+daMant_packet_c::Shape daMant_packet_c::getShape() {
+    return {l_Egnd_mantDL, 0x3e0, l_texCoord, l_Egnd_mantTEX_copy, l_Egnd_mantPAL};
+}
+#endif
+
 void daMant_packet_c::draw() {
     ZoneScoped;
 #if TARGET_PC

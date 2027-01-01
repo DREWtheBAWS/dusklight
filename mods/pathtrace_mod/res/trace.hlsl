@@ -39,7 +39,7 @@ float3 coneDirection(float3 d, float angle, float2 u) {
 }
 
 // Direct light arriving at a point, as irradiance / pi.
-float3 directLight(float3 pos, float3 n, float3 geoN, float lampScale) {
+float3 directLight(float3 pos, float3 n, float3 geoN, float lampScale, bool room, Triangle corners) {
     const float3 origin = offsetOrigin(pos, geoN);
     float3 sum = 0;
     if (any(SunColor > 0)) {
@@ -62,7 +62,7 @@ float3 directLight(float3 pos, float3 n, float3 geoN, float lampScale) {
         for (uint i = 0; i < LightCount; ++i) {
             float3 d;
             float dist;
-            const float3 e = lightIrradiance(Lights[i], pos, n, d, dist);
+            const float3 e = lampIrradiance(Lights[i], pos, n, corners, d, dist);
             const float w = luma(e);
             total += w;
             if (w > 0 && rnd() * total < w) {
@@ -82,7 +82,8 @@ float3 directLight(float3 pos, float3 n, float3 geoN, float lampScale) {
             // go by those: the true shape would shadow itself to black.
             const bool lent = chosenRange < 1e5 && dot(geoN, d) <= 0;
             if (lent || !occluded(origin, d, clamp(chosenDist - 40, 0.1, range))) {
-                sum += chosen * (lampScale * total / chosenWeight);
+                const float level = lampScale * total;
+                sum += chosen * (level * (room ? lampShoulder(level) : 1) / chosenWeight);
             }
         }
     }
@@ -175,10 +176,22 @@ void main(uint3 id : SV_DispatchThreadID) {
     const float3 ambient = actor && (flags & GEOM_ROOM_AMBIENT) == 0 ? ActorAmbient : Ambient;
     const float lampScale = actor ? 1 : RoomLight;
 
+    Surface under = (Surface)0;
+    if (!actor) {
+        float t;
+        closestHit(pos - view * reach, view, 2 * reach, true, MASK_ALL, under, t);
+    }
+    if (actor ? (flags & GEOM_SELF_LIT) != 0 : under.selfLit) {
+        // Shown as the game drew it; w tells the last pass.
+        Img[IMG_RAW_DIRECT][id.xy] = float4(1, 1, 1, SELF_LIT_PIXEL);
+        Img[IMG_RAW_INDIRECT][id.xy] = float4(0, 0, 0, 1);
+        return;
+    }
+
     float3 direct = 0;
     float3 indirect = 0;
     for (uint sampleIndex = 0; sampleIndex < Samples; ++sampleIndex) {
-        direct += directLight(pos, n, geoN, lampScale);
+        direct += directLight(pos, n, geoN, lampScale, !actor, under.corners);
 
         float3 throughput = 1;
         float3 sum = 0;
@@ -202,7 +215,11 @@ void main(uint3 id : SV_DispatchThreadID) {
                 break;
             }
             throughput *= s.albedo;
-            sum += throughput * directLight(s.pos, s.normal, s.geoNormal, RoomLight);
+            if (s.selfLit) {
+                sum += throughput;
+                break;
+            }
+            sum += throughput * directLight(s.pos, s.normal, s.geoNormal, RoomLight, true, s.corners);
             if (bounce + 1 == Bounces) {
                 // Whatever light deeper bounces would have carried.
                 sum += throughput * Ambient;

@@ -13,13 +13,19 @@
 #include "JSystem/J3DGraphBase/J3DShape.h"
 #include "JSystem/J3DGraphBase/J3DShapeMtx.h"
 #include "JSystem/J3DGraphBase/J3DTexture.h"
+#include "d/actor/d_a_alink.h"
 #include "d/actor/d_a_grass.h"
+#include "d/actor/d_a_mant.h"
 #include "d/actor/d_a_obj_fchain.h"
+#include "d/actor/d_a_obj_flag2.h"
+#include "d/actor/d_a_obj_flag3.h"
 #include "d/actor/d_a_obj_wchain.h"
 #include "d/actor/d_flower.h"
 #include "d/actor/d_grass.h"
 #include "d/d_com_inf_game.h"
 #include "d/d_kankyo_tev_str.h"
+#include "d/d_model.h"
+#include "m_Do/m_Do_ext.h"
 #include "mods/service.hpp"
 #include "mods/svc/interp.h"
 
@@ -29,6 +35,9 @@
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <map>
+#include <span>
+#include <typeinfo>
 #include <unordered_map>
 
 extern const InterpService* svc_interp;
@@ -72,12 +81,20 @@ struct DrawnShape {
     int geometry = -1;  // index in the frame, -1 when left out
 };
 
+// Cloth and ribbons: each point has a matrix of its own, so the mesh stays while they move.
+struct SoftMesh {
+    uint32_t id = 0;
+    uint32_t indexCount = 0;
+    uint64_t signature = 0;
+    uint64_t lastUsed = 0;
+};
+
 std::unordered_map<J3DModelData*, CachedMesh> g_meshes;
+std::unordered_map<const void*, SoftMesh> g_softMeshes;
 std::unordered_map<const void*, CachedTexture> g_textures;
 std::vector<DrawnShape> g_drawn;
 std::vector<DrawnShape> g_drawnWater;
-std::vector<daObjFchain_c*> g_floorChains;
-std::vector<daObjWchain_c*> g_hangingChains;
+std::vector<J3DPacket*> g_handDrawn;  // everything in the lists that is not a model
 uint32_t g_nextMeshId = 1;
 uint32_t g_nextTextureId = 1;
 uint32_t g_unreadableLists = 0;
@@ -469,10 +486,8 @@ void collect_buffer(J3DDrawBuffer* buffer, bool actor, std::vector<DrawnShape>& 
         {
             auto* mat = dynamic_cast<J3DMatPacket*>(packet);
             if (mat == nullptr) {
-                if (auto* floor = dynamic_cast<daObjFchain_shape_c*>(packet)) {
-                    g_floorChains.push_back(static_cast<daObjFchain_c*>(floor->getUserArea()));
-                } else if (auto* hanging = dynamic_cast<daObjWchain_shape_c*>(packet)) {
-                    g_hangingChains.push_back(static_cast<daObjWchain_c*>(hanging->getUserArea()));
+                if (actor || &out == &g_drawn) {
+                    g_handDrawn.push_back(packet);
                 }
                 continue;
             }
@@ -573,6 +588,33 @@ bool texture_cuts_holes(J3DTevBlock* tev, uint32_t texMap, uint8_t alphaRef) {
     return regs[0] * 255.0f <= static_cast<float>(alphaRef);
 }
 
+// Whether the light on a material has no effect on its color.
+bool is_self_lit(J3DMaterial* material) {
+    const auto lit = [&](u32 channel) {
+        const J3DColorChan* chan = material->getColorChan(channel);
+        return chan != nullptr && chan->getEnable() != 0;
+    };
+    if (!lit(0) && !lit(2)) {
+        return true;
+    }
+    J3DTevBlock* tev = material->getTevBlock();
+    if (tev == nullptr) {
+        return false;
+    }
+    for (u32 i = 0; i < tev->getTevStageNum(); ++i) {
+        const J3DTevStage* stage = tev->getTevStage(i);
+        if (stage == nullptr) {
+            return false;
+        }
+        for (const int args : {stage->mTevColorAB, stage->mTevColorCD}) {
+            if ((args >> 4 & 15) == GX_CC_RASC || (args & 15) == GX_CC_RASC) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 Geometry make_geometry(const DrawnShape& drawn, const CachedShape& shape, FrameData& frame) {
     Geometry geometry{};
     geometry.firstIndex = shape.firstIndex;
@@ -588,6 +630,10 @@ Geometry make_geometry(const DrawnShape& drawn, const CachedShape& shape, FrameD
     } else if (const J3DGXColor* color = material->getMatColor(0)) {
         geometry.matColor =
             color->r | color->g << 8 | color->b << 16 | static_cast<uint32_t>(color->a) << 24;
+    }
+
+    if (is_self_lit(material)) {
+        geometry.flags |= GeomSelfLit;
     }
 
     if (J3DColorBlock* color = material->getColorBlock()) {
@@ -814,17 +860,28 @@ void capture_plants(FrameData& frame, SceneStats& stats) {
     }
 }
 
-// ---- chains ------------------------------------------------------------------------------------
+// How the game lights an object.
+enum class Lighting { Character, RoomAmbient, Room };
 
-// The game draws these link by link from one model, outside the model lists. Uses the positions of
-// the last game tick, so with frame interpolation on they trail the picture slightly.
-void add_links(
-    J3DModelData* data, const std::vector<Matrix34>& links, FrameData& frame, SceneStats& stats) {
+Lighting lighting_of(const dKy_tevstr_c* settings) {
+    return settings == nullptr    ? Lighting::Character :
+           settings->Type >= 0x10 ? Lighting::Room :
+           settings->Type == 8    ? Lighting::RoomAmbient :
+                                    Lighting::Character;
+}
+
+// ---- hand-drawn objects ------------------------------------------------------------------------
+
+// Chains, cloth and ropes, which the game draws outside the model lists.
+
+// Many copies of one model.
+void add_links(J3DModelData* data, uint16_t materialId, const std::vector<Matrix34>& links,
+    Lighting lighting, FrameData& frame, SceneStats& stats) {
     if (data == nullptr || links.empty()) {
         return;
     }
     const CachedMesh& mesh = get_mesh(data, frame);
-    J3DMaterial* material = data->getMaterialNodePointer(0);
+    J3DMaterial* material = data->getMaterialNodePointer(materialId);
     const uint16_t index = material->getShape()->getIndex();
     if (index >= mesh.shapes.size() || mesh.shapes[index].indexCount == 0 ||
         mesh.drawMatrices.size() != 1)
@@ -836,73 +893,492 @@ void add_links(
         nullptr, material->getShape(), material, data->getTexture(), false, true};
     const auto geometry = static_cast<uint32_t>(frame.geometries.size());
     frame.geometries.push_back(make_geometry(drawn, mesh.shapes[index], frame));
+    if (lighting == Lighting::RoomAmbient) {
+        frame.geometries.back().flags |= GeomRoomAmbient;
+    }
     for (const Matrix34& link : links) {
-        frame.instances.push_back(
-            {mesh.id, geometry, 1, static_cast<uint32_t>(frame.matrices.size()), 1, true});
+        frame.instances.push_back({mesh.id, geometry, 1,
+            static_cast<uint32_t>(frame.matrices.size()), 1, lighting != Lighting::Room});
         frame.matrices.push_back(link);
         stats.triangles += mesh.shapes[index].indexCount / 3;
     }
     ++stats.models;
 }
 
-void capture_chains(FrameData& frame, SceneStats& stats) {
+// The links of a chain. Runs twice: in the game tick, to record each point for frame interpolation,
+// and in the frame, where the recorded points come back at the moment that is being drawn.
+struct Chain {
+    bool record = false;
     std::vector<Matrix34> links;
-    const auto push = [&] {
+
+    // Replaces the matrix on the stack.
+    void interpolate(const void* key) const {
+        InterpMtx matrix;
+        if (svc_interp == nullptr) {
+            return;
+        }
+        if (record) {
+            std::memcpy(matrix, mDoMtx_stack_c::get(), sizeof(matrix));
+            svc_interp->record_mtx_keyed(mod_ctx, matrix, key);
+        } else if (svc_interp->lookup_replacement_mtx(key, matrix)) {
+            mDoMtx_stack_c::copy(matrix);
+        }
+    }
+
+    cXyz point(const cXyz& pos) const {
+        mDoMtx_stack_c::transS(pos);
+        interpolate(&pos);
+        cXyz out;
+        mDoMtx_stack_c::multVecZero(&out);
+        return out;
+    }
+
+    void push() {
         Matrix34 out;
         std::memcpy(out.m, mDoMtx_stack_c::get(), sizeof(out.m));
         links.push_back(out);
-    };
-
-    // Same placement as daObjFchain_shape_c::draw.
-    for (daObjFchain_c* chain : g_floorChains) {
-        links.clear();
-        const int count = dComIfGs_isEventBit(0x510) ? 17 : 22;
-        for (int i = 0; i < count; ++i) {
-            mDoMtx_stack_c::transS(chain->getPos()[i]);
-            mDoMtx_stack_c::ZXYrotM(chain->getAngle()[i]);
-            push();
-        }
-        add_links(chain->getModelData(), links, frame, stats);
     }
+};
 
-    // Same placement as daObjWchain_shape_c::draw.
-    for (daObjWchain_c* chain : g_hangingChains) {
-        links.clear();
-        const cXyz* positions = chain->getChainPos();
-        const csXyz* angles = chain->getChainAngle();
-        for (int i = 0; i < 16; ++i) {
-            mDoMtx_stack_c::transS(positions[i]);
-            mDoMtx_stack_c::ZrotM(chain->getChainAngleZ()[i]);
-            mDoMtx_stack_c::ZXYrotM(angles[i].x, chain->shape_angle.y, angles[i].z);
-            mDoMtx_stack_c::transM(0.0f, 0.0f, -8.75f);
-            push();
-        }
-        // The rest runs straight up to the ceiling.
-        constexpr float kLink = 17.5f;
-        cXyz pos = positions[0];
-        cXyz delta(chain->getRoofPos().x - pos.x, chain->getRealRoofY() - pos.y,
-            chain->getRoofPos().z - pos.z);
-        const float length = delta.abs();
-        if (length > kLink && length < 10000.0f) {
-            csXyz angle(delta.atan2sY_XZ(), angles[0].y, angles[0].z + 0x3000);
-            delta *= kLink / length;
-            for (float left = length; left > kLink; left -= kLink) {
-                mDoMtx_stack_c::transS(pos);
-                mDoMtx_stack_c::ZXYrotM(angle);
-                mDoMtx_stack_c::transM(0.0f, 0.0f, 8.75f);
-                push();
-                pos += delta;
-                angle.z += 0x3000;
-            }
-        }
-        add_links(chain->getChainModelData(), links, frame, stats);
+// Same placement as daObjFchain_shape_c::draw.
+void build_floor_chain(daObjFchain_c* object, Chain& chain) {
+    const int count = dComIfGs_isEventBit(0x510) ? 17 : 22;
+    for (int i = 0; i < count; ++i) {
+        const cXyz& pos = object->getPos()[i];
+        mDoMtx_stack_c::transS(pos);
+        mDoMtx_stack_c::ZXYrotM(object->getAngle()[i]);
+        chain.interpolate(&pos);
+        chain.push();
     }
 }
 
-// ---- models ------------------------------------------------------------------------------------
+// Same placement as daObjWchain_shape_c::draw.
+void build_hanging_chain(daObjWchain_c* object, Chain& chain) {
+    const cXyz* positions = object->getChainPos();
+    const csXyz* angles = object->getChainAngle();
+    cXyz pos;
+    for (int i = 0; i < 16; ++i) {
+        mDoMtx_stack_c::transS(positions[i]);
+        mDoMtx_stack_c::ZrotM(object->getChainAngleZ()[i]);
+        mDoMtx_stack_c::ZXYrotM(angles[i].x, object->shape_angle.y, angles[i].z);
+        chain.interpolate(&positions[i]);
+        if (i == 0) {
+            mDoMtx_stack_c::multVecZero(&pos);
+        }
+        mDoMtx_stack_c::transM(0.0f, 0.0f, -8.75f);
+        chain.push();
+    }
+    // The rest runs straight up to the ceiling.
+    constexpr float kLink = 17.5f;
+    cXyz delta(object->getRoofPos().x - pos.x, object->getRealRoofY() - pos.y,
+        object->getRoofPos().z - pos.z);
+    const float length = delta.abs();
+    if (length <= kLink || length > 10000.0f) {
+        return;
+    }
+    csXyz angle(delta.atan2sY_XZ(), angles[0].y, angles[0].z + 0x3000);
+    delta *= kLink / length;
+    for (float left = length; left > kLink; left -= kLink) {
+        mDoMtx_stack_c::transS(pos);
+        mDoMtx_stack_c::ZXYrotM(angle);
+        mDoMtx_stack_c::transM(0.0f, 0.0f, 8.75f);
+        chain.push();
+        pos += delta;
+        angle.z += 0x3000;
+    }
+}
 
-// How the game lights an object.
-enum class Lighting { Character, RoomAmbient, Room };
+// The ball and chain, with the placement of daAlink_c::hsChainShape_c::draw.
+void build_ball_chain(daAlink_c* player, Chain& chain) {
+    constexpr int kLinks = 101;
+    constexpr float kStep = 10.0f;
+    const cXyz* positions = player->getIronBallChainPos();
+    const csXyz* angles = player->getIronBallChainAngle();
+    if (positions == nullptr || angles == nullptr) {
+        return;
+    }
+    const int held = std::clamp<int>(player->getIronBallHandChainNum(), 0, kLinks);
+    const cXyz ball = chain.point(positions[0]);
+    const cXyz hand = chain.point(player->getIronBallChainHandRootPos());
+    cXyz heldLink = ball;
+    cXyz firstTail = ball;
+    for (int i = 1; i <= kLinks; ++i) {
+        mDoMtx_stack_c::transS(positions[i]);
+        mDoMtx_stack_c::ZXYrotM(angles[i]);
+        chain.interpolate(&positions[i]);
+        if (i == 1) {
+            const Vec tail{0.0f, 0.0f, kStep};
+            mDoMtx_stack_c::multVec(&tail, &firstTail);
+        }
+        if (i == held) {
+            mDoMtx_stack_c::multVecZero(&heldLink);
+        }
+        mDoMtx_stack_c::scaleM(2.0f, 2.0f, 2.0f);
+        chain.push();
+    }
+    // Fills the gaps at both ends: from the held link to the hand, from the ball to the first link.
+    const auto fill = [&](cXyz pos, const cXyz& end, const csXyz& angle, s16 twist) {
+        cXyz delta = end - pos;
+        const float length = delta.abs();
+        if (length > 1000.0f) {
+            return;
+        }
+        const s16 y = delta.absXZ() >= 1.0f ? delta.atan2sX_Z() : angle.y;
+        const s16 x = delta.atan2sY_XZ();
+        s16 z = static_cast<s16>(angle.z + twist);
+        delta *= kStep / std::max(length, 1.0f);
+        for (float left = length; left > kStep / 2; left -= kStep) {
+            mDoMtx_stack_c::transS(pos);
+            mDoMtx_stack_c::ZXYrotM(x, y, z);
+            mDoMtx_stack_c::scaleM(2.0f, 2.0f, 2.0f);
+            chain.push();
+            pos += delta;
+            z = static_cast<s16>(z + twist);
+        }
+    };
+    fill(heldLink, hand, angles[held], 0x3000);
+    fill(ball, firstTail, angles[1], -0x3000);
+}
+
+// Both clawshots, with the placement of daAlink_c::hsChainShape_c::draw.
+void build_clawshot_chains(daAlink_c* player, Chain& chain) {
+    constexpr float kStep = 5.0f;
+    constexpr size_t kMaxLinks = 600;
+    const cXyz top = chain.point(player->getHsChainTopPos());
+    cXyz delta = chain.point(player->getHsChainRootPos()) - top;
+    if (const float length = delta.abs(); length > 1.0f) {
+        // Shakes sideways for a moment when it stops.
+        const s16 stop = player->getHookshotStopTime();
+        const float sway = (stop & 1) != 0 ? -2.5f * stop : 2.5f * stop;
+        const csXyz base(delta.atan2sY_XZ(), delta.atan2sX_Z(), 0);
+        csXyz angle = base;
+        cXyz pos = top;
+        float last = 0.0f;
+        for (float done = 0.0f; done < length && chain.links.size() < kMaxLinks;) {
+            const float offset = sway * cM_fsin(static_cast<float>(M_PI) / length * done);
+            const s16 bend = cM_atan2s(offset - last, kStep);
+            angle.x = static_cast<s16>(base.x + bend);
+            mDoMtx_stack_c::transS(pos);
+            mDoMtx_stack_c::ZXYrotM(angle);
+            const Vec step{0.0f, 0.0f, kStep};
+            mDoMtx_stack_c::multVec(&step, &pos);
+            chain.push();
+            angle.z = static_cast<s16>(angle.z + 0x3000);
+            last = offset;
+            done += std::max(std::abs(cM_scos(bend)) * kStep, 0.1f);
+        }
+    }
+    cXyz pos = chain.point(player->getHsSubChainTopPos());
+    delta = chain.point(player->getHsSubChainRootPos()) - pos;
+    if (const float length = delta.abs(); length > 1.0f) {
+        csXyz angle(delta.atan2sY_XZ(), delta.atan2sX_Z(), 0);
+        delta *= kStep / length;
+        const size_t limit = chain.links.size() + kMaxLinks;
+        for (float done = 0.0f; done < length && chain.links.size() < limit; done += kStep) {
+            mDoMtx_stack_c::transS(pos);
+            mDoMtx_stack_c::ZXYrotM(angle);
+            chain.push();
+            pos += delta;
+            angle.z = static_cast<s16>(angle.z + 0x3000);
+        }
+    }
+}
+
+// Builds the links when the packet is a chain. Returns the model of a link and the settings that
+// light it.
+std::pair<J3DModelData*, const dKy_tevstr_c*> build_chain(J3DPacket* packet, Chain& chain) {
+    if (auto* floor = dynamic_cast<daObjFchain_shape_c*>(packet)) {
+        auto* object = static_cast<daObjFchain_c*>(floor->getUserArea());
+        build_floor_chain(object, chain);
+        return {object->getModelData(), &object->tevStr};
+    }
+    if (auto* hanging = dynamic_cast<daObjWchain_shape_c*>(packet)) {
+        auto* object = static_cast<daObjWchain_c*>(hanging->getUserArea());
+        build_hanging_chain(object, chain);
+        return {object->getChainModelData(), &object->tevStr};
+    }
+    if (auto* item = dynamic_cast<daAlink_c::hsChainShape_c*>(packet)) {
+        auto* player = static_cast<daAlink_c*>(item->getUserArea());
+        player->checkIronBallEquip() ? build_ball_chain(player, chain) :
+                                       build_clawshot_chains(player, chain);
+        return {player->getItemModelData(), &player->tevStr};
+    }
+    return {};
+}
+
+// One model that many objects share (dMdl_mng_c).
+void add_shared_model(const dMdl_c* model, FrameData& frame, SceneStats& stats) {
+    std::vector<Matrix34> links;
+    for (dMdl_obj_c* obj = model->mpModelObj; obj != nullptr && links.size() < 4096;
+        obj = obj->mpObj)
+    {
+        Matrix34 out;
+        std::memcpy(out.m, obj->getMtx(), sizeof(out.m));
+        links.push_back(out);
+    }
+    add_links(
+        model->mpModelData, model->mMaterialId, links, lighting_of(model->mpTevstr), frame, stats);
+}
+
+// Finds the mesh of an object made of points, or has it built when its layout changed.
+template <typename Build>
+const SoftMesh& get_soft_mesh(const void* key, uint64_t signature, FrameData& frame, Build build) {
+    SoftMesh& mesh = g_softMeshes[key];
+    if (mesh.id == 0 || mesh.signature != signature) {
+        if (mesh.id != 0) {
+            frame.removedMeshes.push_back(mesh.id);
+        }
+        MeshUpload upload;
+        upload.id = g_nextMeshId++;
+        build(upload);
+        mesh.id = upload.id;
+        mesh.signature = signature;
+        mesh.indexCount = static_cast<uint32_t>(upload.indices.size());
+        frame.meshes.push_back(std::move(upload));
+    }
+    mesh.lastUsed = g_frame;
+    return mesh;
+}
+
+void add_soft_mesh(const SoftMesh& mesh, Geometry geometry, std::span<const Matrix34> points,
+    Lighting lighting, FrameData& frame, SceneStats& stats) {
+    // One matrix alone would count as a rigid model.
+    if (mesh.indexCount == 0 || points.size() < 2) {
+        return;
+    }
+    geometry.indexCount = mesh.indexCount;
+    if (lighting == Lighting::RoomAmbient) {
+        geometry.flags |= GeomRoomAmbient;
+    }
+    frame.instances.push_back({mesh.id, static_cast<uint32_t>(frame.geometries.size()), 1,
+        static_cast<uint32_t>(frame.matrices.size()), static_cast<uint32_t>(points.size()),
+        lighting != Lighting::Room});
+    frame.geometries.push_back(geometry);
+    frame.matrices.insert(frame.matrices.end(), points.begin(), points.end());
+    stats.triangles += mesh.indexCount / 3;
+    ++stats.models;
+    ++stats.skinned;
+}
+
+// Puts the vertex of a cloth at a point, its normal along the matrix's z axis.
+Matrix34 cloth_point(const Vec& pos, const Vec& normal) {
+    return {{{0, 0, normal.x, pos.x}, {0, 0, normal.y, pos.y}, {0, 0, normal.z, pos.z}}};
+}
+
+Vertex cloth_vertex(uint32_t point, const float* uv) {
+    constexpr float kNormal[3] = {0, 0, 1};
+    Vertex vertex{};
+    vertex.nrm = pack_normal(kNormal);
+    vertex.uv[0] = uv[0];
+    vertex.uv[1] = uv[1];
+    vertex.color = 0xFFFFFFFF;
+    vertex.mtx = point;
+    return vertex;
+}
+
+Geometry textured(const GXTexObj* source, FrameData& frame) {
+    Geometry geometry{};
+    geometry.matColor = 0xFFFFFFFF;
+    if (source == nullptr) {
+        return geometry;
+    }
+    const CachedTexture* texture =
+        get_image(static_cast<const uint8_t*>(GXGetTexObjData(source)), GXGetTexObjFmt(source),
+            GXGetTexObjWidth(source), GXGetTexObjHeight(source), 0, nullptr, frame);
+    if (texture != nullptr) {
+        geometry.texture = texture->id;
+        geometry.flags |= GXGetTexObjWrapS(source) << GeomWrapShiftS | GXGetTexObjWrapT(source)
+                                                                           << GeomWrapShiftT;
+        if (texture->hasAlpha) {
+            geometry.flags |= GeomAlphaTest;
+        }
+    }
+    return geometry;
+}
+
+// A flag: points in rows, each row one longer or as long as the last.
+template <typename Flag>
+void add_flag(Flag* flag, std::span<const uint8_t> rows, const float* texCoords, FrameData& frame,
+    SceneStats& stats) {
+    uint32_t count = 0;
+    for (const uint8_t row : rows) {
+        count += row;
+    }
+    const uint64_t signature =
+        hash_bytes(14695981039346656037ull, texCoords, count * 2 * sizeof(float));
+    const SoftMesh& mesh = get_soft_mesh(flag, signature, frame, [&](MeshUpload& upload) {
+        for (uint32_t i = 0; i < count; ++i) {
+            upload.vertices.push_back(cloth_vertex(i, &texCoords[i * 2]));
+        }
+        uint32_t first = 0;
+        for (size_t r = 0; r + 1 < rows.size(); ++r) {
+            const uint32_t next = first + rows[r];
+            const uint32_t shift = rows[r + 1] - rows[r];  // 1 in a triangle, 0 in a rectangle
+            for (uint32_t i = 0; i + 1 < rows[r + 1]; ++i) {
+                if (i + 1 < rows[r]) {
+                    upload.indices.insert(
+                        upload.indices.end(), {first + i, next + i + 1, first + i + 1});
+                }
+                if (i < rows[r] - (shift != 0 ? 0u : 1u)) {
+                    upload.indices.insert(
+                        upload.indices.end(), {first + i, next + i, next + i + 1});
+                }
+            }
+            first = next;
+        }
+    });
+    std::vector<Matrix34> points;
+    for (uint32_t i = 0; i < count; ++i) {
+        Vec pos;
+        Vec normal;
+        MTXMultVec(flag->mModelMtx, &flag->getPos()[i], &pos);
+        MTXMultVecSR(flag->mModelMtx, &flag->getNormal()[i], &normal);
+        points.push_back(cloth_point(pos, normal));
+    }
+    add_soft_mesh(
+        mesh, textured(flag->getImageTexObj(), frame), points, Lighting::Room, frame, stats);
+}
+
+// Ganondorf's cape.
+void add_cape(daMant_packet_c* cape, FrameData& frame, SceneStats& stats) {
+    constexpr uint32_t kPoints = 169;
+    const daMant_packet_c::Shape shape = daMant_packet_c::getShape();
+    const SoftMesh& mesh = get_soft_mesh(cape, kPoints, frame, [&](MeshUpload& upload) {
+        constexpr GXVtxDescList kDesc[] = {{GX_VA_POS, GX_INDEX8}, {GX_VA_NRM, GX_INDEX8},
+            {GX_VA_TEX0, GX_INDEX8}, {GX_VA_NULL, GX_NONE}};
+        DlReader reader{shape.displayList, shape.displayListSize, kDesc};
+        while (const auto draw = reader.next()) {
+            const auto base = static_cast<uint32_t>(upload.vertices.size());
+            for (uint32_t v = 0; v < draw->vtxCount; ++v) {
+                const uint32_t uv = std::min(reader.attr_index(*draw, v, GX_VA_TEX0), kPoints - 1);
+                Vertex vertex =
+                    cloth_vertex(std::min(reader.attr_index(*draw, v, GX_VA_POS), kPoints - 1),
+                        &shape.texCoords[uv * 2]);
+                vertex.nrm =
+                    0;  // the game gives all of it one normal; the triangle's own is better
+                upload.vertices.push_back(vertex);
+            }
+            aurora::gx::dl::expand_triangles(draw->prim, static_cast<u16>(draw->vtxCount),
+                [&](uint32_t a, uint32_t b, uint32_t c) {
+                    upload.indices.insert(upload.indices.end(), {base + a, base + b, base + c});
+                });
+        }
+        if (reader.failed()) {
+            ++g_unreadableLists;
+        }
+    });
+    std::vector<Matrix34> points;
+    const Vec none{};
+    const cXyz* drawn = cape->mNrm[0];  // where draw() leaves the points it has just used
+    for (uint32_t i = 0; i < kPoints; ++i) {
+        points.push_back(cloth_point(drawn[i], none));
+    }
+    Geometry geometry{};
+    geometry.matColor = 0xFFFFFFFF;
+    if (const CachedTexture* texture =
+            get_image(shape.texture, GX_TF_C8, 128, 128, GX_TL_RGB5A3, shape.palette, frame))
+    {
+        geometry.texture = texture->id;
+        geometry.flags = texture->hasAlpha ? GeomAlphaTest : 0;
+    }
+    add_soft_mesh(mesh, geometry, points, lighting_of(cape->mTevStr), frame, stats);
+}
+
+// Ropes, reins and strings: flat ribbons that turn to the camera.
+void add_ribbons(
+    const void* key, const mDoExt_3DlineShape_c& shape, FrameData& frame, SceneStats& stats) {
+    if (shape.lines == nullptr || shape.pointNum < 2) {
+        return;
+    }
+    const float density = shape.pointWidths || shape.width < 8.0f ? 0.1f : 0.16f / shape.width;
+    uint64_t signature = hash_value(14695981039346656037ull, shape.lineNum);
+    signature = hash_value(signature, shape.pointNum);
+    const SoftMesh& mesh = get_soft_mesh(key, signature, frame, [&](MeshUpload& upload) {
+        float along = 0.0f;
+        for (uint32_t line = 0; line < shape.lineNum; ++line) {
+            const cXyz* points = shape.lines[line].field_0x0;
+            for (uint32_t i = 0; i < shape.pointNum; ++i) {
+                const uint32_t point = line * shape.pointNum + i;
+                for (int side = 0; side < 2; ++side) {
+                    Vertex vertex{};
+                    vertex.pos[0] = side == 0 ? 1.0f : -1.0f;
+                    vertex.uv[0] = static_cast<float>(side);
+                    vertex.uv[1] = along;
+                    vertex.color = 0xFFFFFFFF;
+                    vertex.mtx = point;
+                    upload.vertices.push_back(vertex);
+                }
+                if (i + 1 < shape.pointNum) {
+                    const uint32_t v = point * 2;
+                    upload.indices.insert(
+                        upload.indices.end(), {v, v + 1, v + 2, v + 2, v + 1, v + 3});
+                    along += (points[i + 1] - points[i]).abs() * density;
+                }
+            }
+        }
+    });
+
+    const cXyz eye = dComIfGd_getView()->lookat.eye;
+    std::vector<Matrix34> matrices;
+    for (uint32_t line = 0; line < shape.lineNum; ++line) {
+        const cXyz* points = shape.lines[line].field_0x0;
+        const f32* widths = shape.pointWidths ? shape.lines[line].field_0x4 : nullptr;
+        for (uint32_t i = 0; i < shape.pointNum; ++i) {
+            const uint32_t left = shape.pointNum - 1u - i;
+            float width = shape.width;
+            if (shape.pointWidths) {
+                width = widths != nullptr ? widths[i] : 0.0f;
+            } else if (left < shape.taper) {
+                width *= static_cast<float>(left) / static_cast<float>(shape.taper);
+            }
+            cXyz along = points[left == 0 ? i : i + 1] - points[i == 0 ? 0 : i - 1];
+            cXyz side = along.outprod(points[i] - eye);
+            side.normalizeZP();
+            side *= width;
+            const cXyz& p = points[i];
+            matrices.push_back({{{side.x, 0, 0, p.x}, {side.y, 0, 0, p.y}, {side.z, 0, 0, p.z}}});
+        }
+    }
+    Geometry geometry = textured(shape.texture, frame);
+    geometry.flags &= ~GeomAlphaTest;  // drawn solid
+    if (shape.texture == nullptr) {
+        const GXColor c = shape.color;
+        geometry.matColor = c.r | c.g << 8 | c.b << 16 | 0xFF000000u;
+    }
+    add_soft_mesh(mesh, geometry, matrices, lighting_of(shape.tevStr), frame, stats);
+}
+
+// Returns false for a kind of object it doesn't know.
+bool add_hand_drawn(J3DPacket* packet, FrameData& frame, SceneStats& stats) {
+    Chain chain;
+    if (const auto [link, settings] = build_chain(packet, chain); settings != nullptr) {
+        add_links(link, 0, chain.links, lighting_of(settings), frame, stats);
+    } else if (auto* shared = dynamic_cast<dMdl_c*>(packet)) {
+        add_shared_model(shared, frame, stats);
+    } else if (auto* pennant = dynamic_cast<FlagCloth_c*>(packet)) {
+        constexpr uint8_t kRows[] = {1, 2, 3, 4, 5, 6};
+        add_flag(pennant, kRows, static_cast<const float*>(pennant->mpTexCoord), frame, stats);
+    } else if (auto* banner = dynamic_cast<FlagCloth2_c*>(packet)) {
+        constexpr uint8_t kRows[] = {6, 6, 6, 6, 6, 6};
+        add_flag(banner, kRows, &banner->mTexCoord[0][0], frame, stats);
+    } else if (auto* cape = dynamic_cast<daMant_packet_c*>(packet)) {
+        add_cape(cape, frame, stats);
+    } else if (auto* lines = dynamic_cast<mDoExt_3DlineMatSortPacket*>(packet)) {
+        for (mDoExt_3DlineMat_c* line = lines->getFirstMat(); line != nullptr;
+            line = line->field_0x4)
+        {
+            add_ribbons(line,
+                line->getMaterialID() == 0 ? static_cast<mDoExt_3DlineMat0_c*>(line)->getShape() :
+                                             static_cast<mDoExt_3DlineMat1_c*>(line)->getShape(),
+                frame, stats);
+        }
+    } else {
+        return false;
+    }
+    return true;
+}
+
+// ---- models ------------------------------------------------------------------------------------
 
 Lighting lighting_of(J3DMaterial* material) {
     J3DColorBlock* block = material != nullptr ? material->getColorBlock() : nullptr;
@@ -918,9 +1394,7 @@ Lighting lighting_of(J3DMaterial* material) {
     {
         return Lighting::Character;  // a special case, or not the settings after all
     }
-    return settings->Type >= 0x10 ? Lighting::Room :
-           settings->Type == 8    ? Lighting::RoomAmbient :
-                                    Lighting::Character;
+    return lighting_of(settings);
 }
 
 void add_models(std::vector<DrawnShape>& drawn, bool water, FrameData& frame, SceneStats& stats) {
@@ -1037,6 +1511,14 @@ void evict_unused(FrameData& frame) {
             ++it;
         }
     }
+    for (auto it = g_softMeshes.begin(); it != g_softMeshes.end();) {
+        if (g_frame - it->second.lastUsed > kEvictAfterFrames) {
+            frame.removedMeshes.push_back(it->second.id);
+            it = g_softMeshes.erase(it);
+        } else {
+            ++it;
+        }
+    }
     for (auto it = g_textures.begin(); it != g_textures.end();) {
         if (g_frame - it->second.lastUsed > kEvictAfterFrames) {
             if (it->second.id != 0) {
@@ -1056,16 +1538,15 @@ void reset_scene() {
     g_textures.clear();
     g_drawn.clear();
     g_drawnWater.clear();
-    g_floorChains.clear();
-    g_hangingChains.clear();
+    g_softMeshes.clear();
+    g_handDrawn.clear();
     g_plants = {};
 }
 
 void capture_scene(FrameData& frame, SceneStats& stats) {
     ++g_frame;
     g_drawn.clear();
-    g_floorChains.clear();
-    g_hangingChains.clear();
+    g_handDrawn.clear();
     auto& lists = g_dComIfG_gameInfo.drawlist;
     for (const int room : {dDlst_list_c::DB_OPA_LIST_BG, dDlst_list_c::DB_OPA_LIST_DARK_BG}) {
         collect_buffer(lists.mDrawBuffers[room], false, g_drawn);
@@ -1076,7 +1557,6 @@ void capture_scene(FrameData& frame, SceneStats& stats) {
         collect_buffer(lists.mDrawBuffers[actor], true, g_drawn);
     }
     add_models(g_drawn, false, frame, stats);
-    capture_chains(frame, stats);
 
     g_drawnWater.clear();
     for (const int list : kTranslucentLists) {
@@ -1092,7 +1572,25 @@ void capture_scene(FrameData& frame, SceneStats& stats) {
     stats.unreadableLists = g_unreadableLists;
 }
 
+void capture_hand_drawn(FrameData& frame, SceneStats& stats) {
+    for (J3DPacket* packet : g_handDrawn) {
+        add_hand_drawn(packet, frame, stats);
+    }
+}
+
+void record_hand_drawn(J3DPacket* packet) {
+    Chain chain{.record = true};
+    build_chain(packet, chain);
+}
+
 void dump_scene(const float eye[3], void (*print)(const std::string&)) {
+    std::map<std::string, int> handDrawn;
+    for (J3DPacket* packet : g_handDrawn) {
+        ++handDrawn[typeid(*packet).name()];
+    }
+    for (const auto& [name, count] : handDrawn) {
+        print(fmt::format("hand-drawn {} x{}", name, count));
+    }
     std::vector<DrawnShape> all = g_drawn;
     for (const int list : kTranslucentLists) {
         const size_t first = all.size();

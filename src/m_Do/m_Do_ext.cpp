@@ -3112,6 +3112,16 @@ void refresh_3dline_geometry(Material* material, dusk::interp::line::Points poin
 
 }  // namespace
 
+mDoExt_3DlineShape_c mDoExt_3DlineMat0_c::getShape() const {
+    return {field_0x18, field_0x10, field_0x14, mInterpKind == LINE_PER_POINT_WIDTH, mInterpWidth,
+            mInterpTaper, field_0x8, NULL, field_0xc};
+}
+
+mDoExt_3DlineShape_c mDoExt_3DlineMat1_c::getShape() const {
+    return {mpLines, mNumLines, field_0x34, mInterpKind == LINE_PER_POINT_WIDTH, mInterpWidth,
+            mInterpTaper, mColor, &mTextureObject, mpTevStr};
+}
+
 void mDoExt_3DlineMat0_c::captureInterpPoints() {
     dusk::interp::line::capture(this, {field_0x18, field_0x10, field_0x14});
 }

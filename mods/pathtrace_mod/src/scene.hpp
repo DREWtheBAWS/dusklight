@@ -5,6 +5,8 @@
 #include <cstdint>
 #include <string>
 
+class J3DPacket;
+
 namespace pt {
 
 struct SceneStats {
@@ -26,6 +28,13 @@ struct SceneStats {
 // Game thread only. Reads the opaque J3D draw lists that are about to be drawn and fills in
 // geometry, matrices and any meshes/textures the renderer has not seen yet.
 void capture_scene(FrameData& frame, SceneStats& stats);
+
+// Adds the chains, cloth and ropes in those lists, once the game has drawn them.
+void capture_hand_drawn(FrameData& frame, SceneStats& stats);
+
+// Called in the game tick for every packet that enters a list, to interpolate the ones that need
+// it.
+void record_hand_drawn(J3DPacket* packet);
 
 // One line per shape of the last capture with the state that decides how it is drawn.
 void dump_scene(const float eye[3], void (*print)(const std::string&));

@@ -10,6 +10,7 @@
 
 #include "global.h"
 
+#include "JSystem/J3DGraphBase/J3DDrawBuffer.h"
 #include "JSystem/J3DU/J3DUClipper.h"
 #include "d/d_com_inf_game.h"
 #include "d/d_kankyo.h"
@@ -59,6 +60,7 @@ namespace {
 DEFINE_HOOK(&dDlst_shadowControl_c::imageDraw, GameShadowImageDraw);
 DEFINE_HOOK(&dDlst_shadowControl_c::draw, GameShadowDraw);
 DEFINE_HOOK(&drawCloudShadow, CloudShadowDraw);
+DEFINE_HOOK(&J3DDrawBuffer::entryImm, DrawBufferEntryImm);
 DEFINE_HOOK(&PADRead, PadRead);
 DEFINE_HOOK(static_cast<int (J3DUClipper::*)(f32 const (*)[4], Vec, f32) const>(&J3DUClipper::clip),
     ClipperSphereClip);
@@ -252,13 +254,18 @@ float luminance(const Color& c) {
 }
 
 // Flames are a mild orange on screen, mixed with the ambient before the display curve. As separate
-// linear light the same color turns deep orange. Keeps the brightness and eases the hue.
+// linear light the same color turns deep orange, and without any blue pale floors turn yellow.
+// Keeps the brightness and eases the hue.
 Color flame_light(const GXColorS10& c) {
     const Color light = game_light(c.r, c.g, c.b, 0.5f);
     constexpr float kHue = 1.4f / 2.2f;
     const Color eased{std::pow(light.r, kHue), std::pow(light.g, kHue), std::pow(light.b, kHue)};
     const float scale = luminance(light) / std::max(luminance(eased), 1e-6f);
-    return {eased.r * scale, eased.g * scale, eased.b * scale};
+    constexpr float kWhite = 0.15f;
+    const auto channel = [&](float v) {
+        return v * scale * (1.0f - kWhite) + luminance(light) * kWhite;
+    };
+    return {channel(eased.r), channel(eased.g), channel(eased.b)};
 }
 
 // At sunset the game's sun is saturated orange, which is far brighter as linear light than its noon
@@ -335,14 +342,16 @@ void add_placed_light(pt::FrameData& frame, const T& light, const cXyz& pos, flo
     }
 }
 
-void add_room_lights(pt::FrameData& frame, const dScnKy_env_light_c& env, float scale) {
+// The lamps the room's designers placed, from the given slot on.
+void add_room_lights(
+    pt::FrameData& frame, const dScnKy_env_light_c& env, float scale, int first = 0) {
     const int room = dComIfGp_roomControl_getStayNo();
     auto* data = room >= 0 ? dComIfGp_roomControl_getStatusRoomDt(room) : nullptr;
     if (data == nullptr || data->getLightVecInfo() == nullptr) {
         return;
     }
     const int count = std::min<int>(data->getLightVecInfoNum(), 6);
-    for (int i = 0; i < count; ++i) {
+    for (int i = first; i < count; ++i) {
         add_placed_light(frame, env.dungeonlight[i], env.dungeonlight[i].mPosition, scale);
     }
 }
@@ -413,6 +422,13 @@ void fill_lighting(pt::FrameData& frame) {
         store(c.sunColor, soften_sun(day ? sun : moon));
         store(c.skyColor, to_linear(env->vrbox_sky_col, skyScale));
         store(c.horizonColor, to_linear(env->vrbox_kasumi_outer_col, skyScale));
+        // Sun and moon take the first two slots. The rest are a far off glow that also lights
+        // caves.
+        const size_t before = frame.lights.size();
+        add_room_lights(frame, *env, sunScale, 2);
+        for (size_t i = before; i < frame.lights.size(); ++i) {
+            frame.lights[i].shadowRange = kIndoorFillShadow;
+        }
     } else {
         // Rays that leave a room through a gap see its ambient color.
         store(c.skyColor, ambient);
@@ -736,6 +752,7 @@ void on_scene_after_opaque(ModContext*, const GfxStageContext*, void*) {
         return;
     }
 
+    pt::capture_hand_drawn(*g_building, g_stats);
     if (g_frameId == 30 || g_frameId % (pt::dev::enabled() ? 120 : 1800) == 0) {
         log_stats();
     }
@@ -760,6 +777,12 @@ void on_scene_after_refraction(ModContext*, const GfxStageContext*, void*) {
 
 HookAction on_game_shadow_pre(ModContext*, void*, void*, void*) {
     return active() ? HOOK_SKIP_ORIGINAL : HOOK_CONTINUE;
+}
+
+void on_entry_imm_post(ModContext*, void* args, void*, void*) {
+    if (active()) {
+        pt::record_hand_drawn(mods::arg<J3DPacket*>(args, 1));
+    }
 }
 
 void on_pad_read_post(ModContext*, void* args, void*, void*) {
@@ -961,7 +984,8 @@ MOD_EXPORT ModResult mod_initialize(ModError* error) {
         mods::hook::add_pre<GameShadowDraw>(on_game_shadow_pre) != MOD_OK ||
         mods::hook::add_pre<CloudShadowDraw>(on_game_shadow_pre) != MOD_OK ||
         mods::hook::add_pre<ClipperSphereClip>(on_frustum_clip_pre) != MOD_OK ||
-        mods::hook::add_pre<ClipperBoxClip>(on_frustum_clip_pre) != MOD_OK)
+        mods::hook::add_pre<ClipperBoxClip>(on_frustum_clip_pre) != MOD_OK ||
+        mods::hook::add_post<DrawBufferEntryImm>(on_entry_imm_post) != MOD_OK)
     {
         return mods::set_error(error, MOD_ERROR, "failed to hook the game renderer");
     }

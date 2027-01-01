@@ -42,6 +42,8 @@ enum GeomFlags : uint32_t {
     GeomRoomAmbient = 256,
     GeomAlphaWrapShiftS = 9,
     GeomAlphaWrapShiftT = 11,
+    // The game never lights it: lava, ice, glowing eyes. Shows its own color and gives off light.
+    GeomSelfLit = 1 << 13,
 };
 
 struct Geometry {

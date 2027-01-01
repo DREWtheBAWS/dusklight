@@ -76,6 +76,9 @@ struct Light {
 #define GEOM_ROOM_AMBIENT 256
 #define GEOM_ALPHA_WRAP_SHIFT_S 9
 #define GEOM_ALPHA_WRAP_SHIFT_T 11
+#define GEOM_SELF_LIT 8192
+
+#define SELF_LIT_PIXEL 2  // alpha of IMG_RAW_DIRECT
 
 RaytracingAccelerationStructure Scene : register(t0);
 StructuredBuffer<Geom> Geoms : register(t1);

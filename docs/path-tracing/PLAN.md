@@ -3,7 +3,7 @@
 Written 2026-12-31 against upstream `main` at `0f558da7c1` (579 commits past the old fork point `5418b1831d`)
 and Aurora `f5a0dd4`. Target hardware: RTX 3080 10 GB, Windows 10, D3D12.
 
-## Status (2026-12-31)
+## Status (2027-01-01)
 
 A first version of M0 to M6 works in the game on branch `pathtracing`: the mod `mods/pathtrace_mod` plus small
 patches to Aurora and the mod graphics service. Checked with captures only, not played through yet.
@@ -24,7 +24,19 @@ Lamps use the game's own numbers: the cone curves of `dKy_GXInitLightSpot`, the 
 raised to 2.2, because the game fades display brightness and not light. Most lamps are invisible fill lights. They
 cast short shadows only, and they trust the artists' normals where those disagree with the shape.
 Each object follows its light settings (`dKy_tevstr_c::Type`): 8 takes the room's ambient, 16 and up counts as room.
-Flames keep their brightness but get a milder orange.
+Flames keep their brightness but get a milder, slightly whiter orange. Outdoor and cave areas use the placed lamps behind
+the two sun and moon slots as well.
+
+The game lights rooms at triangle corners only, so a strong lamp over the middle of a big floor hardly shows. A placed lamp
+may therefore give a point only a little more than the corners of its triangle would receive (`lampIrradiance`), and all
+lamps together level off (`lampShoulder`). Lamps with a visible source are exempt from the first rule. It costs about
+1.3 ms at 3040x2240 in a room with 13 lamps.
+
+Materials whose color does not depend on light (`is_self_lit`: lava, ice, glowing eyes, lantern glass) show the game's own
+color, and bounced rays pick up their glow.
+
+Objects the game draws by hand are traced too: flags, Ganondorf's cape, ropes and ribbons, clawshot and ball-and-chain
+links, floor and hanging chains, and models many objects share (`capture_hand_drawn`).
 
 Time per frame on the RTX 3080, vsync off, standing still, Ordon unless noted:
 
@@ -43,16 +55,18 @@ Known gaps:
   surface are the game's. The fishing pond also has painted tree reflections, which show when looking down.
 - Link's shadow in the twilight castle (`F_SP116`) is softer than in the original: several strong lamps fill it in.
 - Bounced light uses only the first texture of a material.
-- Hand-drawn objects outside the model lists are missing from the ray tracing scene: the flags on Hyrule Castle, the clawshot
-  and ball-and-chain links. The wolf's floor chain is in; the hanging chains use the same code but were never seen on screen.
-- The opening shot of the castle tower (`R_SP107` room 3) shows a pillar much too bright. Normal play there is fine.
-- Checked with captures but not played: eleven boss rooms, wolf form in three places, two cutscenes.
+- The glow of self-lit surfaces uses their first texture, so its hue can differ from what is on screen (ice looks greyer to
+  the rays than it is).
+- A few hand-drawn things are still left out: the packets of `dBgp_c`, mirror packets (`dMirror_packet_c`) and weather.
+- Nobody has played it. Checked with captures, original against traced against debug view 6: rooms of all dungeons, the towns,
+  houses, fields and caves, the boss rooms, wolf form, and a few cutscenes.
 
 `F_SP121` point 0 room 0 layer 0, once thought to be black, is a twilight area that is almost as dark without the mod.
 
 Test loop, in `platforms/windows`: `pt_iterate.ps1` (check shaders, build, restart, capture), `pt_tour.ps1`
 (compare places), `pt_motion.ps1` (ghosting), `pt_run.ps1` (drive the running game), `pt_shaders.ps1`. Debug view 6
-shows whether the ray tracing scene matches the picture: green is right, red is wrong.
+shows whether the ray tracing scene matches the picture: green is right, red is wrong. The dev file also takes `buttons`,
+`item` and `spawn` (see `dev.cpp`) to reach things that are not standing around.
 
 ## Goal
 

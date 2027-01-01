@@ -71,11 +71,13 @@ float3 lightAt(Surface s) {
     if (any(SunColor > 0) && nl > 0 && !occluded(origin, SunDir, SunRange)) {
         sum += SunColor * nl;
     }
+    float3 lamps = 0;
     for (uint i = 0; i < LightCount; ++i) {
         float3 d;
         float dist;
-        sum += RoomLight * lightIrradiance(Lights[i], s.pos, s.normal, d, dist);
+        lamps += RoomLight * lampIrradiance(Lights[i], s.pos, s.normal, s.corners, d, dist);
     }
+    sum += lamps * lampShoulder(luma(lamps));
     // On screen the finished lighting is already there.
     const float3 at = screenAt(s.pos);
     const float weight = at.z > 0 ? insideScreen(at.xy) : 0;
@@ -131,7 +133,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     float t;
     float3 color;
     if (closestHit(origin, d, 1e6, false, MASK_ALL, s, t)) {
-        color = toGamma(tonemap(s.albedo * lightAt(s) * exposure));
+        color = toGamma(s.selfLit ? s.albedo : tonemap(s.albedo * lightAt(s) * exposure));
         if (FogEnd > FogStart) {
             const float far = screenAt(water.pos).z + t;
             color = lerp(color, FogColor, saturate((far - FogStart) / (FogEnd - FogStart)));

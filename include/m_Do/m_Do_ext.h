@@ -548,6 +548,21 @@ public:
     /* 0x4 */ mDoExt_invJntPacket* mpPackets;
 };
 
+#if TARGET_PC
+// What it takes to draw the ribbons of a line material without GX.
+struct mDoExt_3DlineShape_c {
+    mDoExt_3Dline_c* lines;
+    u16 lineNum;
+    u16 pointNum;
+    bool pointWidths;  // the width comes from each point, otherwise from the two values below
+    f32 width;
+    u16 taper;  // the last points narrow down to nothing
+    GXColor color;
+    const GXTexObj* texture;  // null without one
+    const dKy_tevstr_c* tevStr;
+};
+#endif
+
 class mDoExt_3DlineMat_c {
 public:
     virtual int getMaterialID() = 0;
@@ -592,6 +607,9 @@ public:
     void refreshGeometryForPresentation() override;
 #endif
 
+#if TARGET_PC
+    mDoExt_3DlineShape_c getShape() const;
+#endif
     cXyz* getPos(int param_0) { return field_0x18[param_0].field_0x0; }
     f32* getSize(int param_0) { return field_0x18[param_0].field_0x4; }
 
@@ -619,6 +637,9 @@ public:
     void refreshGeometryForPresentation() override;
 #endif
 
+#if TARGET_PC
+    mDoExt_3DlineShape_c getShape() const;
+#endif
     cXyz* getPos(int i_idx) { return mpLines[i_idx].field_0x0; }
     f32* getSize(int i_idx) { return mpLines[i_idx].field_0x4; }
 

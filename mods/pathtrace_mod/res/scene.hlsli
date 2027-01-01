@@ -13,14 +13,23 @@ float3 skyRadiance(float3 d) {
 // to the card; those must not flip back and forth.
 bool facesAway(float3 n, float3 geoN) { return dot(n, geoN) < -0.25; }
 
+// The triangle under a point, for what the game would show there. Weights are zero when unknown.
+struct Triangle {
+    float3 pos[3];
+    float3 normal[3];
+    float3 bary;
+};
+
 struct Surface {
     float3 pos;
     float3 normal;
     float3 geoNormal;
     float3 albedo;
     float alpha;
+    bool selfLit;
     uint geom;
     uint primitive;
+    Triangle corners;
 };
 
 struct Corner {
@@ -123,14 +132,14 @@ bool occluded(float3 origin, float3 dir, float maxT, uint mask = MASK_ALL) {
     return proceed(q, false);
 }
 
-// Whether an object lies on the ray, and the flags of the surface found.
+// Whether an object lies on the ray, and the flags of the first surface found.
 bool objectAt(float3 origin, float3 dir, float maxT, out uint flags) {
     RayDesc ray;
     ray.Origin = origin;
     ray.Direction = dir;
     ray.TMin = 0.05;
     ray.TMax = maxT;
-    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
+    RayQuery<RAY_FLAG_NONE> q;
     q.TraceRayInline(Scene, 0, MASK_ACTOR, ray);
     const bool hit = proceed(q, false);
     flags = hit ? Geoms[q.CommittedInstanceID() + q.CommittedGeometryIndex()].flags : 0;
@@ -169,6 +178,9 @@ bool closestHit(float3 origin, float3 dir, float maxT, bool asRaster, uint mask,
             n[i] = mul((float3x3)q.CommittedObjectToWorld3x4(), unpackNormal(v.w));
         }
     }
+    s.corners.pos = p;
+    s.corners.normal = n;
+    s.corners.bary = c.bary;
     s.geoNormal = normalize(cross(p[1] - p[0], p[2] - p[0]));
     if (dot(s.geoNormal, dir) > 0) {
         s.geoNormal = -s.geoNormal;
@@ -183,6 +195,7 @@ bool closestHit(float3 origin, float3 dir, float maxT, bool asRaster, uint mask,
     const float4 color = baseColor(g, c, clamp(log2(max(t, 1) * 0.01) + 2, 0, 8));
     s.albedo = min(toLinear(color.rgb), 0.85);
     s.alpha = color.a;
+    s.selfLit = (g.flags & GEOM_SELF_LIT) != 0;
     s.geom = q.CommittedInstanceID() + q.CommittedGeometryIndex();
     s.primitive = q.CommittedPrimitiveIndex();
     return true;
@@ -202,4 +215,39 @@ float3 lightIrradiance(Light l, float3 pos, float3 n, out float3 dir, out float 
     const float fade = saturate(l.cone.x + (l.cone.y + l.cone.z * c) * c) / (1 + r * r);
     // The game fades display brightness, which takes the same power as its colors to become light.
     return l.color * (saturate(dot(n, dir)) * pow(fade, 2.2));
+}
+
+// The game lights rooms at triangle corners only, often meters apart. Lamps placed between them
+// hardly show on screen, however strong they are, so keeps their light near what the corners get.
+// Lights with a visible source are left alone. Returns irradiance like lightIrradiance.
+float3 lampIrradiance(Light l, float3 pos, float3 n, Triangle corners, out float3 dir, out float dist) {
+    const float3 light = lightIrradiance(l, pos, n, dir, dist);
+    const float level = luma(light);
+    if (level <= 0 || l.shadowRange >= 1e5 || !any(corners.bary > 0)) {
+        return light;
+    }
+    float known = 0;
+    [unroll]
+    for (uint i = 0; i < 3; ++i) {
+        // Plants have no normals of their own.
+        float3 cn = corners.normal[i];
+        cn = dot(cn, cn) < 0.25 ? n : dot(cn, n) < 0 ? -cn : cn;
+        float3 d;
+        float r;
+        const float at = luma(lightIrradiance(l, corners.pos[i], cn, d, r));
+        // Blended as display brightness.
+        known += corners.bary[i] * pow(at, 1 / 2.2);
+    }
+    known = pow(known, 2.2) + 0.02;
+    const float headroom = 0.5 * known;
+    const float over = level - known;
+    return over <= 0 ? light : light * ((known + headroom * (1 - exp(-over / headroom))) / level);
+}
+
+// Levels off what is left of the glare right next to lamps. Returns a factor.
+float lampShoulder(float level) {
+    const float knee = 0.5;
+    const float excess = 0.8;
+    const float over = level - knee;
+    return over <= 0 ? 1 : (knee + excess * (1 - exp(-over / excess))) / level;
 }

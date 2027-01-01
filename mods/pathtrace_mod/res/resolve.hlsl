@@ -48,7 +48,9 @@ void main(uint3 id : SV_DispatchThreadID) {
         result = Img[IMG_RAW_DIRECT][id.xy].rgb;
         break;
     default: {
-        result = toGamma(tonemap(albedo * (direct + indirect) * exposure));
+        result = Img[IMG_RAW_DIRECT][id.xy].w == SELF_LIT_PIXEL
+                     ? color.rgb
+                     : toGamma(tonemap(albedo * (direct + indirect) * exposure));
         if (FogEnd > FogStart) {
             const float4 clip = mul(ProjFromWorld,
                 float4(worldAt((id.xy + 0.5) / Size, InDepth[id.xy]), 1));
