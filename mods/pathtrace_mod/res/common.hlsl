@@ -32,6 +32,10 @@ cbuffer Frame : register(b0) {
     uint FramePad;
     float3 SunShadeDir;
     uint FramePad2;
+    float3 SkyShown;  // as on screen, not as light
+    float Time;       // seconds
+    float3 HorizonShown;
+    uint FramePad3;
 };
 
 cbuffer Pass : register(b1) {
@@ -95,6 +99,7 @@ SamplerState LinearWrap : register(s0);
 #define IMG_FILTER_DIRECT 10  // +ping: rgb, variance
 #define IMG_FILTER_INDIRECT 12
 #define IMG_EXPOSURE 14       // one pixel
+#define IMG_REFLECTION 15     // water only: display color, how much of it to show
 
 // Keeps far away depths inside the range of a 16-bit float.
 #define DEPTH_SCALE (1.0 / 16.0)
@@ -104,6 +109,11 @@ static const float PI = 3.14159265;
 float luma(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
 float3 toLinear(float3 c) { return pow(max(c, 0), 2.2); }
 float3 toGamma(float3 c) { return pow(max(c, 0), 1.0 / 2.2); }
+
+float3 tonemap(float3 c) {
+    // Narkowicz ACES fit.
+    return saturate(c * (2.51 * c + 0.03) / (c * (2.43 * c + 0.59) + 0.14));
+}
 
 float3 worldAt(float2 uv, float depth) {
     float4 p = mul(WorldFromProj, float4(uv.x * 2 - 1, 1 - uv.y * 2, depth, 1));

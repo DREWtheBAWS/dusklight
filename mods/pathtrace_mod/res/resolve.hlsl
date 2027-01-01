@@ -3,11 +3,6 @@
 // Surface color times traced light, tone mapped, with the game's distance fog on top.
 // PassA = which filter image holds the final lighting.
 
-float3 tonemap(float3 c) {
-    // Narkowicz ACES fit.
-    return saturate(c * (2.51 * c + 0.03) / (c * (2.43 * c + 0.59) + 0.14));
-}
-
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
     if (any(id.xy >= Size)) {

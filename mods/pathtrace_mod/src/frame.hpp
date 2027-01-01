@@ -60,6 +60,7 @@ struct Instance {
     uint32_t firstMatrix;
     uint32_t matrixCount;  // 1 = rigid, more = skinned on the GPU
     bool actor = false;    // characters and objects, as opposed to the room
+    bool water = false;    // only reflects; no other ray sees it
 };
 
 struct Light {
@@ -104,6 +105,10 @@ struct FrameConstants {
     uint32_t pad;
     float sunShadeDir[3];  // decides how much a surface catches
     uint32_t pad2;
+    float skyShown[3];  // as on screen, not as light
+    float time;         // seconds
+    float horizonShown[3];
+    uint32_t pad3;
 };
 static_assert(sizeof(FrameConstants) % 16 == 0);
 
@@ -118,6 +123,7 @@ struct FrameData {
     std::vector<Geometry> geometries;
     std::vector<Matrix34> matrices;
     std::vector<Light> lights;
+    bool hasWater = false;
 };
 
 }  // namespace pt

@@ -174,6 +174,8 @@ typedef enum GfxStage {
     GFX_STAGE_FRAME_AFTER_HUD = 2,
     GFX_STAGE_SCENE_BEGIN = 3,
     GFX_STAGE_SCENE_AFTER_OPAQUE = 4,
+    /* Minor version 5: after water and other surfaces that refract the scene behind them */
+    GFX_STAGE_SCENE_AFTER_REFRACTION = 5,
 } GfxStage;
 
 typedef struct GfxStageContext {

@@ -2474,6 +2474,10 @@ int mDoGph_Painter() {
                     if (g_env_light.is_blure == 0) {
                         GX_DEBUG_GROUP(dComIfGd_drawOpaListInvisible);
                         GX_DEBUG_GROUP(dComIfGd_drawXluListInvisible);
+#if TARGET_PC
+                        dusk::mods::gfx_run_stage(
+                            GFX_STAGE_SCENE_AFTER_REFRACTION, &camera_p->view, view_port);
+#endif
                     }
                 }
 
@@ -2558,6 +2562,10 @@ int mDoGph_Painter() {
                     if (g_env_light.is_blure == 1) {
                         GX_DEBUG_GROUP(dComIfGd_drawOpaListInvisible);
                         GX_DEBUG_GROUP(dComIfGd_drawXluListInvisible);
+#if TARGET_PC
+                        dusk::mods::gfx_run_stage(
+                            GFX_STAGE_SCENE_AFTER_REFRACTION, &camera_p->view, view_port);
+#endif
                     }
                 }
 

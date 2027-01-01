@@ -34,6 +34,7 @@ constexpr uint64_t kUploadSize = 48ull << 20;
 // Instance masks, same as in trace.hlsl.
 constexpr uint32_t kMaskAll = 1;
 constexpr uint32_t kMaskActor = 2;
+constexpr uint32_t kMaskWater = 4;
 constexpr uint32_t kTimestamps = 16;
 constexpr uint32_t kGeomAlphaTest = GeomAlphaTest;
 
@@ -103,7 +104,15 @@ struct SharedTexture {
     bool open = false;
 };
 
-enum PassId { PassTrace, PassTemporal, PassAtrous, PassExposure, PassResolve, PassCount };
+enum PassId {
+    PassTrace,
+    PassTemporal,
+    PassAtrous,
+    PassExposure,
+    PassResolve,
+    PassReflect,
+    PassCount
+};
 
 }  // namespace
 
@@ -140,6 +149,8 @@ struct Renderer::Impl {
     SharedTexture normal;
     SharedTexture output;
     wgpu::TextureView outputView;
+    SharedTexture reflection;  // also the last internal image
+    wgpu::TextureView reflectionView;
     WGPUTextureFormat colorFormat = WGPUTextureFormat_Undefined;
     uint32_t width = 0;
     uint32_t height = 0;
@@ -366,6 +377,7 @@ struct Renderer::Impl {
             !compile("atrous.hlsl", mainRoot.Get(), next[PassAtrous], error) ||
             !compile("exposure.hlsl", mainRoot.Get(), next[PassExposure], error) ||
             !compile("resolve.hlsl", mainRoot.Get(), next[PassResolve], error) ||
+            !compile("reflect.hlsl", mainRoot.Get(), next[PassReflect], error) ||
             !compile("skin.hlsl", skinRoot.Get(), nextSkin, error))
         {
             return false;
@@ -536,14 +548,17 @@ struct Renderer::Impl {
         colorFormat = format;
         historyValid = false;
         outputView = nullptr;
+        reflectionView = nullptr;
         if (!create_shared(color, dxgi, false) ||
             !create_shared(depth, DXGI_FORMAT_R32_FLOAT, false) ||
             !create_shared(normal, DXGI_FORMAT_R10G10B10A2_UNORM, false) ||
-            !create_shared(output, DXGI_FORMAT_R16G16B16A16_FLOAT, true))
+            !create_shared(output, DXGI_FORMAT_R16G16B16A16_FLOAT, true) ||
+            !create_shared(reflection, DXGI_FORMAT_R16G16B16A16_FLOAT, true))
         {
             return false;
         }
         outputView = output.texture.CreateView();
+        reflectionView = reflection.texture.CreateView();
         device->CreateShaderResourceView(
             color.resource.Get(), nullptr, cpu_descriptor(kInputBase + 0));
         device->CreateShaderResourceView(
@@ -573,8 +588,9 @@ struct Renderer::Impl {
                     return false;
                 }
             }
-            device->CreateUnorderedAccessView(images[std::min(i, kImageCount - 1)].Get(), nullptr,
-                nullptr, cpu_descriptor(kOutputBase + 1 + i));
+            device->CreateUnorderedAccessView(
+                i < kImageCount ? images[i].Get() : reflection.resource.Get(), nullptr, nullptr,
+                cpu_descriptor(kOutputBase + 1 + i));
         }
         log(false, fmt::format("render targets: {}x{}", width, height));
         return true;
@@ -746,6 +762,7 @@ struct Renderer::Impl {
                     latest.atrousMs[i] = ms(4 + i, 5 + i);
                 }
                 latest.resolveMs = ms(9, 10);
+                latest.reflectMs = ms(10, 11);
             }
             const D3D12_RANGE none{0, 0};
             slot->readback->Unmap(0, &none);
@@ -851,7 +868,9 @@ struct Renderer::Impl {
 
             D3D12_RAYTRACING_INSTANCE_DESC out{};
             out.InstanceID = instance.firstGeometry;
-            out.InstanceMask = instance.actor ? kMaskAll | kMaskActor : kMaskAll;
+            out.InstanceMask = instance.water ? kMaskWater :
+                               instance.actor ? kMaskAll | kMaskActor :
+                                                kMaskAll;
             if (isSkinned) {
                 out.Transform[0][0] = out.Transform[1][1] = out.Transform[2][2] = 1.0f;
             } else {
@@ -983,8 +1002,12 @@ struct Renderer::Impl {
         dispatch(PassExposure, ping);
         dispatch(PassResolve, ping);
         timestamp(10);
+        if (frame.hasWater) {
+            dispatch(PassReflect, ping);
+        }
+        timestamp(11);
         list->ResolveQueryData(queries.Get(), D3D12_QUERY_TYPE_TIMESTAMP,
-            static_cast<UINT>(slot - slots.data()) * kTimestamps, 11, slot->readback.Get(), 0);
+            static_cast<UINT>(slot - slots.data()) * kTimestamps, 12, slot->readback.Get(), 0);
         slot->timed = true;
         historyValid = true;
 
@@ -1076,7 +1099,8 @@ void Renderer::shutdown() {
         m->wait_for(m->fenceNext);
     }
     m->outputView = nullptr;
-    for (SharedTexture* shared : {&m->color, &m->depth, &m->normal, &m->output}) {
+    m->reflectionView = nullptr;
+    for (SharedTexture* shared : {&m->color, &m->depth, &m->normal, &m->output, &m->reflection}) {
         m->release_shared(*shared);
     }
     if (m->fenceEvent != nullptr) {
@@ -1135,7 +1159,7 @@ void Renderer::render(FrameData& frame) {
         return;
     }
 
-    SharedTexture* shared[] = {&r.color, &r.depth, &r.normal, &r.output};
+    SharedTexture* shared[] = {&r.color, &r.depth, &r.normal, &r.output, &r.reflection};
     for (SharedTexture* texture : shared) {
         r.end_access(*texture);
     }
@@ -1164,6 +1188,10 @@ void Renderer::render(FrameData& frame) {
 
 WGPUTextureView Renderer::output() const {
     return m->failed ? nullptr : m->outputView.Get();
+}
+
+WGPUTextureView Renderer::reflection() const {
+    return m->failed ? nullptr : m->reflectionView.Get();
 }
 
 RendererStats Renderer::stats() const {

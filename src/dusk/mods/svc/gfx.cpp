@@ -1344,7 +1344,7 @@ ModResult gfx_push_storage_impl(
 bool valid_stage(GfxStage stage) {
     return stage == GFX_STAGE_SCENE_AFTER_TERRAIN || stage == GFX_STAGE_FRAME_BEFORE_HUD ||
            stage == GFX_STAGE_FRAME_AFTER_HUD || stage == GFX_STAGE_SCENE_BEGIN ||
-           stage == GFX_STAGE_SCENE_AFTER_OPAQUE;
+           stage == GFX_STAGE_SCENE_AFTER_OPAQUE || stage == GFX_STAGE_SCENE_AFTER_REFRACTION;
 }
 
 ModResult gfx_register_stage_hook_impl(ModContext* context, GfxStage stage,

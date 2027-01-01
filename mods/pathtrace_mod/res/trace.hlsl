@@ -1,4 +1,4 @@
-#include "common.hlsl"
+#include "scene.hlsli"
 
 // Primary visibility comes from the raster depth buffer; everything after it is traced.
 // Outputs irradiance without surface color, split into direct and indirect light.
@@ -36,172 +36,6 @@ float3 coneDirection(float3 d, float angle, float2 u) {
     const float r = angle * sqrt(u.x);
     const float a = 2 * PI * u.y;
     return normalize(d + t * (r * cos(a)) + b * (r * sin(a)));
-}
-
-float3 skyRadiance(float3 d) {
-    const float h = saturate(d.y);
-    float3 c = lerp(HorizonColor, SkyColor, pow(h, 0.5));
-    // Below the horizon there is ground that was never loaded, not more sky.
-    return d.y < 0 ? HorizonColor * lerp(1, 0.25, saturate(-d.y * 4)) : c;
-}
-
-struct Surface {
-    float3 pos;
-    float3 normal;
-    float3 geoNormal;
-    float3 albedo;
-    float alpha;
-    uint geom;
-    uint primitive;
-};
-
-struct Corner {
-    uint3 index;
-    float3 bary;
-};
-
-Corner cornerOf(Geom g, uint primitive, float2 bary) {
-    Corner c;
-    c.index = Buffers[NonUniformResourceIndex(g.buffer)].Load3(g.indexOffset + primitive * 12);
-    c.bary = float3(1 - bary.x - bary.y, bary);
-    return c;
-}
-
-// The sampler repeats; the other modes are folded into the coordinate.
-float wrapCoord(float v, uint mode, float texel) {
-    if (mode == 2) {
-        v = 1 - abs(frac(v * 0.5) * 2 - 1);
-    }
-    return mode == 1 ? v : clamp(v, 0.5 * texel, 1 - 0.5 * texel);
-}
-
-float4 baseColor(Geom g, Corner c, float lod) {
-    const ByteAddressBuffer b = Buffers[NonUniformResourceIndex(g.buffer)];
-    float4 color = unpackColor(g.matColor);
-    if (g.flags & GEOM_VERTEX_COLOR) {
-        color = unpackColor(b.Load(c.index.x * 32 + 24)) * c.bary.x +
-                unpackColor(b.Load(c.index.y * 32 + 24)) * c.bary.y +
-                unpackColor(b.Load(c.index.z * 32 + 24)) * c.bary.z;
-    }
-    if (g.texture != ~0u) {
-        float2 uv = asfloat(b.Load2(c.index.x * 32 + 16)) * c.bary.x +
-                          asfloat(b.Load2(c.index.y * 32 + 16)) * c.bary.y +
-                          asfloat(b.Load2(c.index.z * 32 + 16)) * c.bary.z;
-        const Texture2D<float4> texture = Textures[NonUniformResourceIndex(g.texture)];
-        float2 size;
-        texture.GetDimensions(size.x, size.y);
-        const float2 texel = min(exp2(lod) / size, 1);
-        uv.x = wrapCoord(uv.x, g.flags >> GEOM_WRAP_SHIFT_S & 3, texel.x);
-        uv.y = wrapCoord(uv.y, g.flags >> GEOM_WRAP_SHIFT_T & 3, texel.y);
-        color *= texture.SampleLevel(LinearWrap, uv, lod);
-    }
-    return color;
-}
-
-// asRaster leaves out the faces the game culls, to compare with the raster image.
-bool accepts(uint geom, uint primitive, float2 bary, bool frontFace, bool asRaster) {
-    const Geom g = Geoms[geom];
-    // GX front faces wind the other way around from D3D's.
-    const uint culled = frontFace ? GEOM_CULL_BACK : GEOM_CULL_FRONT;
-    if (asRaster && (g.flags & culled) != 0) {
-        return false;
-    }
-    return (g.flags & GEOM_ALPHA_TEST) == 0 ||
-           baseColor(g, cornerOf(g, primitive, bary), 0).a * 255.0 >= max(g.alphaRef, 1);
-}
-
-template<uint Flags>
-bool proceed(inout RayQuery<Flags> q, bool asRaster) {
-    while (q.Proceed()) {
-        if (accepts(q.CandidateInstanceID() + q.CandidateGeometryIndex(),
-                q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(),
-                q.CandidateTriangleFrontFace(), asRaster))
-        {
-            q.CommitNonOpaqueTriangleHit();
-        }
-    }
-    return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
-}
-
-#define MASK_ALL 1
-#define MASK_ACTOR 2  // characters and objects, not the room
-
-bool occluded(float3 origin, float3 dir, float maxT, uint mask = MASK_ALL) {
-    RayDesc ray;
-    ray.Origin = origin;
-    ray.Direction = dir;
-    ray.TMin = 0.05;
-    ray.TMax = maxT;
-    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
-    q.TraceRayInline(Scene, 0, mask, ray);
-    return proceed(q, false);
-}
-
-bool closestHit(float3 origin, float3 dir, float maxT, bool asRaster, out Surface s, out float t) {
-    RayDesc ray;
-    ray.Origin = origin;
-    ray.Direction = dir;
-    ray.TMin = 0.05;
-    ray.TMax = maxT;
-    RayQuery<RAY_FLAG_NONE> q;
-    q.TraceRayInline(Scene, asRaster ? RAY_FLAG_FORCE_NON_OPAQUE : RAY_FLAG_NONE, MASK_ALL, ray);
-    s = (Surface)0;
-    t = maxT;
-    if (!proceed(q, asRaster)) {
-        return false;
-    }
-    t = q.CommittedRayT();
-
-    const Geom g = Geoms[q.CommittedInstanceID() + q.CommittedGeometryIndex()];
-    const Corner c = cornerOf(g, q.CommittedPrimitiveIndex(), q.CommittedTriangleBarycentrics());
-    float3 p[3];
-    float3 n[3];
-    [unroll]
-    for (uint i = 0; i < 3; ++i) {
-        if (g.skinOffset != ~0u) {
-            const uint4 v = Skinned.Load4(g.skinOffset + c.index[i] * 16);
-            p[i] = asfloat(v.xyz);
-            n[i] = unpackNormal(v.w);
-        } else {
-            const uint4 v = Buffers[NonUniformResourceIndex(g.buffer)].Load4(c.index[i] * 32);
-            p[i] = mul(q.CommittedObjectToWorld3x4(), float4(asfloat(v.xyz), 1));
-            n[i] = mul((float3x3)q.CommittedObjectToWorld3x4(), unpackNormal(v.w));
-        }
-    }
-    s.geoNormal = normalize(cross(p[1] - p[0], p[2] - p[0]));
-    if (dot(s.geoNormal, dir) > 0) {
-        s.geoNormal = -s.geoNormal;
-    }
-    float3 smooth = n[0] * c.bary.x + n[1] * c.bary.y + n[2] * c.bary.z;
-    s.normal = dot(smooth, smooth) > 1e-4 ? normalize(smooth) : s.geoNormal;
-    if (dot(s.normal, s.geoNormal) < 0) {
-        s.normal = -s.normal;
-    }
-    s.pos = origin + dir * t;
-    // Rough texel footprint: bounced light only needs the broad color.
-    const float4 color = baseColor(g, c, clamp(log2(max(t, 1) * 0.01) + 2, 0, 8));
-    s.albedo = min(toLinear(color.rgb), 0.85);
-    s.alpha = color.a;
-    s.geom = q.CommittedInstanceID() + q.CommittedGeometryIndex();
-    s.primitive = q.CommittedPrimitiveIndex();
-    return true;
-}
-
-float3 offsetOrigin(float3 pos, float3 n) {
-    return pos + n * (0.5 + 0.0008 * distance(pos, Eye));
-}
-
-float3 lightIrradiance(Light l, float3 pos, float3 n, out float3 dir, out float dist) {
-    const float3 d = l.pos - pos;
-    const float d2 = dot(d, d);
-    dist = sqrt(d2);
-    dir = d / max(dist, 1e-3);
-    const float r = dist / l.halfDistance;
-    float e = saturate(dot(n, dir)) / (1 + r * r);
-    if (l.cosCutoff > -1) {
-        e *= saturate((dot(-dir, l.dir) - l.cosCutoff) / (1 - l.cosCutoff));
-    }
-    return l.color * e;
 }
 
 // Direct light arriving at a point, as irradiance / pi.
@@ -303,18 +137,17 @@ void main(uint3 id : SV_DispatchThreadID) {
         n = geoN;
     } else {
         n = normalize(mul((float3x3)WorldFromView, n));
-        if (dot(n, geoN) < 0) {
-            // Two-sided foliage and cloth.
+        if (facesAway(n, geoN)) {
             n = -n;
         }
     }
     Img[geo][id.xy] = float4(n, mul(ProjFromWorld, float4(pos, 1)).w * DEPTH_SCALE);
 
-    if (DebugView == 5 || DebugView == 6 || DebugView >= 8) {
+    if (DebugView == 5 || DebugView == 6 || DebugView == 8 || DebugView == 9) {
         // What the rays see, to compare against the raster image.
         Surface s;
         float t;
-        const bool hit = closestHit(Eye, view, 1e6, true, s, t);
+        const bool hit = closestHit(Eye, view, 1e6, true, MASK_ALL, s, t);
         const float error = hit ? abs(t - dist) / dist : 1;
         if (DebugView >= 8) {
             // Shape (8) or triangle (9) number, three bits per channel, to read back from a capture.
@@ -354,7 +187,7 @@ void main(uint3 id : SV_DispatchThreadID) {
             }
             Surface s;
             float t;
-            const bool hit = closestHit(o, d, 1e6, false, s, t);
+            const bool hit = closestHit(o, d, 1e6, false, MASK_ALL, s, t);
             if (bounce == 0) {
                 // The artists' flat ambient level, dimmed where something is close by.
                 sum += ambient * (hit ? 1 - exp(-t / 250) : 1);

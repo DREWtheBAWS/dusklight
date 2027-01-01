@@ -14,3 +14,8 @@ fn fs_main(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     }
     return vec4f(color.rgb, 1.0);
 }
+
+@fragment
+fn fs_blend(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+    return textureLoad(lit, vec2u(pos.xy), 0);
+}

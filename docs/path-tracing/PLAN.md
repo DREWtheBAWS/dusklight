@@ -12,6 +12,11 @@ All opaque models, tall grass and flowers are lit by traced sun, moon, sky, room
 two bounces, a denoiser and eye adaptation. Outdoor twilight areas get a soft light from where the game places Link's
 shadow light, because their own lights are too far away to cast a readable shadow.
 
+Water mirrors the scene and the sky, drawn over the game's own water right after it (`reflect.hlsl`). Water surfaces are
+the materials named `MA02`; only the reflection pass sees them, so they never block light. The result has no noise and
+needs no filter. What a ray hits is lit by the finished lighting where that spot is on screen, and by a simpler estimate
+elsewhere.
+
 Two things follow the game rather than physics. The sun lights surfaces from its true height but casts shadows from at
 least 53 degrees up, or valleys would be dark all morning and evening. Characters get a brighter ambient than the room.
 
@@ -24,10 +29,12 @@ Time per frame on the RTX 3080, vsync off, standing still, Ordon unless noted:
 | 3040x2240 | 4.2 ms | 13.0 ms |
 
 At the largest size the denoiser takes 6.2 ms (it was 16.5) and tracing 4.5 ms. The denoiser is limited by texture reads,
-so fewer or smaller reads are what make it faster. The mod logs the time of every pass.
+so fewer or smaller reads are what make it faster. Water reflections add 0.15 ms at the
+smallest size and 0.8 ms at the largest (Lake Hylia). The mod logs the time of every pass.
 
 Known gaps:
-- Water, particles and other transparent things keep the original look.
+- Particles, glass, foam and waterfalls keep the original look. Water reflects, but its own color and the light below the
+  surface are the game's. The fishing pond also has painted tree reflections, which show when looking down.
 - Link's shadow in the twilight castle (`F_SP116`) is softer than in the original: several strong lamps fill it in.
 - Bounced light uses only the first texture of a material.
 - Checked with captures but not played: one boss intro (`D_MN05A`), two cutscenes, wolf form in three places. No boss fight.

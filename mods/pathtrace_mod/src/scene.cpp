@@ -72,6 +72,7 @@ struct DrawnShape {
 std::unordered_map<J3DModelData*, CachedMesh> g_meshes;
 std::unordered_map<const void*, CachedTexture> g_textures;
 std::vector<DrawnShape> g_drawn;
+std::vector<DrawnShape> g_drawnWater;
 uint32_t g_nextMeshId = 1;
 uint32_t g_nextTextureId = 1;
 uint32_t g_unreadableLists = 0;
@@ -449,7 +450,11 @@ bool model_matrix(J3DModel* model, uint16_t drawMtx, const Mtx* base, Matrix34& 
     return std::isfinite(sum) && sum < 1e8f;
 }
 
-void collect_buffer(J3DDrawBuffer* buffer, bool actor) {
+constexpr int kTranslucentLists[] = {dDlst_list_c::DB_XLU_LIST_BG,
+    dDlst_list_c::DB_XLU_LIST_DARK_BG, dDlst_list_c::DB_XLU_LIST, dDlst_list_c::DB_XLU_LIST_DARK,
+    dDlst_list_c::DB_OPA_LIST_INVISIBLE, dDlst_list_c::DB_XLU_LIST_INVISIBLE};
+
+void collect_buffer(J3DDrawBuffer* buffer, bool actor, std::vector<DrawnShape>& out) {
     if (buffer == nullptr || buffer->mpBuffer == nullptr) {
         return;
     }
@@ -465,7 +470,7 @@ void collect_buffer(J3DDrawBuffer* buffer, bool actor) {
                 sp = static_cast<J3DShapePacket*>(sp->getNextPacket()))
             {
                 if (sp->getModel() != nullptr && sp->getShape() != nullptr) {
-                    g_drawn.push_back({sp->getModel(), sp->getShape(), mat->getMaterial(),
+                    out.push_back({sp->getModel(), sp->getShape(), mat->getMaterial(),
                         mat->mpTexture, sp->checkFlag(J3DShpFlag_Hidden), actor});
                 }
             }
@@ -480,6 +485,19 @@ bool is_decal(J3DMaterial* material) {
         return false;
     }
     return pe->getZMode()->getUpdateEnable() == 0 && pe->getBlend()->getBlendMode() == GX_BM_BLEND;
+}
+
+// Water is several layers: refraction (MA02), glitter (MA09), murk (MA06) and foam (MA03). The
+// first is on every body of water and covers its whole surface.
+bool is_water(const DrawnShape& drawn) {
+    JUTNameTab* names = drawn.model->getModelData() != nullptr ?
+                            drawn.model->getModelData()->getMaterialName() :
+                            nullptr;
+    if (names == nullptr || drawn.material == nullptr) {
+        return false;
+    }
+    const char* name = names->getName(static_cast<int>(drawn.material->getIndex()));
+    return name != nullptr && std::string_view{name}.substr(0, 7).ends_with("MA02");
 }
 
 Geometry make_geometry(const DrawnShape& drawn, const CachedShape& shape, FrameData& frame) {
@@ -692,56 +710,15 @@ void capture_plants(FrameData& frame, SceneStats& stats) {
     }
 }
 
-void evict_unused(FrameData& frame) {
-    for (auto it = g_meshes.begin(); it != g_meshes.end();) {
-        if (g_frame - it->second.lastUsed > kEvictAfterFrames) {
-            frame.removedMeshes.push_back(it->second.id);
-            it = g_meshes.erase(it);
-        } else {
-            ++it;
-        }
-    }
-    for (auto it = g_textures.begin(); it != g_textures.end();) {
-        if (g_frame - it->second.lastUsed > kEvictAfterFrames) {
-            if (it->second.id != 0) {
-                frame.removedTextures.push_back(it->second.id);
-            }
-            it = g_textures.erase(it);
-        } else {
-            ++it;
-        }
-    }
-}
-
-}  // namespace
-
-void reset_scene() {
-    g_meshes.clear();
-    g_textures.clear();
-    g_drawn.clear();
-    g_plants = {};
-}
-
-void capture_scene(FrameData& frame, SceneStats& stats) {
-    ++g_frame;
-    g_drawn.clear();
-    auto& lists = g_dComIfG_gameInfo.drawlist;
-    for (const int room : {dDlst_list_c::DB_OPA_LIST_BG, dDlst_list_c::DB_OPA_LIST_DARK_BG}) {
-        collect_buffer(lists.mDrawBuffers[room], false);
-    }
-    for (const int actor : {dDlst_list_c::DB_LIST_MIDDLE, dDlst_list_c::DB_OPA_LIST,
-             dDlst_list_c::DB_OPA_LIST_DARK, dDlst_list_c::DB_OPA_LIST_PACKET})
-    {
-        collect_buffer(lists.mDrawBuffers[actor], true);
-    }
-    std::stable_sort(g_drawn.begin(), g_drawn.end(), [](const DrawnShape& a, const DrawnShape& b) {
+void add_models(std::vector<DrawnShape>& drawn, bool water, FrameData& frame, SceneStats& stats) {
+    std::stable_sort(drawn.begin(), drawn.end(), [](const DrawnShape& a, const DrawnShape& b) {
         return a.model != b.model ? a.model < b.model : a.shape->getIndex() < b.shape->getIndex();
     });
 
-    for (size_t i = 0; i < g_drawn.size();) {
-        J3DModel* model = g_drawn[i].model;
+    for (size_t i = 0; i < drawn.size();) {
+        J3DModel* model = drawn[i].model;
         size_t end = i;
-        while (end < g_drawn.size() && g_drawn[end].model == model) {
+        while (end < drawn.size() && drawn[end].model == model) {
             ++end;
         }
         const size_t begin = std::exchange(i, end);
@@ -776,11 +753,12 @@ void capture_scene(FrameData& frame, SceneStats& stats) {
 
         Instance instance{};
         instance.mesh = mesh.id;
-        instance.actor = g_drawn[begin].actor;
+        instance.actor = drawn[begin].actor;
+        instance.water = water;
         instance.firstGeometry = static_cast<uint32_t>(frame.geometries.size());
         uint32_t lastShape = kNoShape;
         for (size_t k = begin; k < end; ++k) {
-            const uint16_t index = g_drawn[k].shape->getIndex();
+            const uint16_t index = drawn[k].shape->getIndex();
             if (index >= mesh.shapes.size() || index == lastShape) {
                 continue;
             }
@@ -793,12 +771,13 @@ void capture_scene(FrameData& frame, SceneStats& stats) {
             if (shape.indexCount == 0) {
                 continue;
             }
-            if (is_decal(g_drawn[k].material)) {
+            if (!water && is_decal(drawn[k].material)) {
                 ++stats.skippedDecals;
                 continue;
             }
-            g_drawn[k].geometry = static_cast<int>(frame.geometries.size());
-            frame.geometries.push_back(make_geometry(g_drawn[k], shape, frame));
+            drawn[k].geometry = static_cast<int>(frame.geometries.size());
+            frame.geometries.push_back(water ? Geometry{shape.firstIndex, shape.indexCount} :
+                                               make_geometry(drawn[k], shape, frame));
             stats.triangles += shape.indexCount / 3;
             ++stats.shapes;
         }
@@ -823,11 +802,65 @@ void capture_scene(FrameData& frame, SceneStats& stats) {
             continue;
         }
         frame.instances.push_back(instance);
+        frame.hasWater |= water;
         ++stats.models;
         if (instance.matrixCount > 1) {
             ++stats.skinned;
         }
     }
+}
+
+void evict_unused(FrameData& frame) {
+    for (auto it = g_meshes.begin(); it != g_meshes.end();) {
+        if (g_frame - it->second.lastUsed > kEvictAfterFrames) {
+            frame.removedMeshes.push_back(it->second.id);
+            it = g_meshes.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    for (auto it = g_textures.begin(); it != g_textures.end();) {
+        if (g_frame - it->second.lastUsed > kEvictAfterFrames) {
+            if (it->second.id != 0) {
+                frame.removedTextures.push_back(it->second.id);
+            }
+            it = g_textures.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+}  // namespace
+
+void reset_scene() {
+    g_meshes.clear();
+    g_textures.clear();
+    g_drawn.clear();
+    g_drawnWater.clear();
+    g_plants = {};
+}
+
+void capture_scene(FrameData& frame, SceneStats& stats) {
+    ++g_frame;
+    g_drawn.clear();
+    auto& lists = g_dComIfG_gameInfo.drawlist;
+    for (const int room : {dDlst_list_c::DB_OPA_LIST_BG, dDlst_list_c::DB_OPA_LIST_DARK_BG}) {
+        collect_buffer(lists.mDrawBuffers[room], false, g_drawn);
+    }
+    for (const int actor : {dDlst_list_c::DB_LIST_MIDDLE, dDlst_list_c::DB_OPA_LIST,
+             dDlst_list_c::DB_OPA_LIST_DARK, dDlst_list_c::DB_OPA_LIST_PACKET})
+    {
+        collect_buffer(lists.mDrawBuffers[actor], true, g_drawn);
+    }
+    add_models(g_drawn, false, frame, stats);
+
+    g_drawnWater.clear();
+    for (const int list : kTranslucentLists) {
+        collect_buffer(lists.mDrawBuffers[list], false, g_drawnWater);
+    }
+    std::erase_if(g_drawnWater, [](const DrawnShape& d) { return !is_water(d); });
+    add_models(g_drawnWater, true, frame, stats);
 
     capture_plants(frame, stats);
     evict_unused(frame);
@@ -837,7 +870,15 @@ void capture_scene(FrameData& frame, SceneStats& stats) {
 }
 
 void dump_scene(const float eye[3], void (*print)(const std::string&)) {
-    for (const DrawnShape& d : g_drawn) {
+    std::vector<DrawnShape> all = g_drawn;
+    for (const int list : kTranslucentLists) {
+        const size_t first = all.size();
+        collect_buffer(g_dComIfG_gameInfo.drawlist.mDrawBuffers[list], false, all);
+        for (size_t i = first; i < all.size(); ++i) {
+            all[i].geometry = -100 - list;
+        }
+    }
+    for (const DrawnShape& d : all) {
         const Vec& lo = *d.shape->getMin();
         const Vec& hi = *d.shape->getMax();
         Vec center{(lo.x + hi.x) / 2, (lo.y + hi.y) / 2, (lo.z + hi.z) / 2};

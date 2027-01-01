@@ -17,6 +17,7 @@ struct RendererStats {
     float temporalMs = 0;
     float atrousMs[5] = {};
     float resolveMs = 0;
+    float reflectMs = 0;
     uint32_t triangles = 0;
     uint32_t blasBuilds = 0;
     uint32_t width = 0;
@@ -47,6 +48,8 @@ public:
     void render(FrameData& frame);
     // The lit image, valid once encode_inputs has succeeded.
     [[nodiscard]] WGPUTextureView output() const;
+    // Water reflections, alpha = how much of them to show.
+    [[nodiscard]] WGPUTextureView reflection() const;
 
     [[nodiscard]] RendererStats stats() const;
 

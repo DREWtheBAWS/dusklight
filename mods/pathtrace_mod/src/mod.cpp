@@ -77,6 +77,7 @@ struct Options {
     Option sky{"sky"};
     Option exposure{"exposure"};
     Option autoExposure{"autoExposure"};
+    Option reflections{"reflections"};
     Option debugView{"debugView"};
 };
 
@@ -100,14 +101,32 @@ bool g_normalsAvailable = false;
 GfxDeviceInfo g_deviceInfo = GFX_DEVICE_INFO_INIT;
 GfxComputeTypeHandle g_traceType = 0;
 GfxDrawTypeHandle g_compositeType = 0;
+GfxDrawTypeHandle g_reflectionType = 0;
 GfxStageHookHandle g_sceneBeginHook = 0;
 GfxStageHookHandle g_afterOpaqueHook = 0;
+GfxStageHookHandle g_afterRefractionHook = 0;
 UiWindowHandle g_controlsWindow = 0;
 
 std::string g_compositeSource;
-WGPURenderPipeline g_compositePipeline = nullptr;
-WGPUBindGroupLayout g_compositeLayout = nullptr;
-uint64_t g_compositeKey = 0;
+
+// Draws one of the renderer's images over the scene.
+struct Composite {
+    bool blend;
+    WGPURenderPipeline pipeline = nullptr;
+    WGPUBindGroupLayout layout = nullptr;
+    uint64_t key = 0;
+
+    void release() {
+        if (pipeline != nullptr) {
+            wgpuRenderPipelineRelease(pipeline);
+            wgpuBindGroupLayoutRelease(layout);
+            pipeline = nullptr;
+            layout = nullptr;
+        }
+    }
+};
+Composite g_litComposite{false};
+Composite g_reflectionComposite{true};
 
 std::mutex g_pendingMutex;
 std::deque<std::unique_ptr<pt::FrameData>> g_pending;
@@ -115,6 +134,7 @@ std::unique_ptr<pt::FrameData> g_building;
 uint64_t g_frameId = 0;
 CameraInfo g_previousCamera = CAMERA_INFO_INIT;
 bool g_havePreviousCamera = false;
+bool g_drawReflection = false;
 pt::SceneStats g_stats;
 
 bool get_bool(const Option& option, bool fallback) {
@@ -150,6 +170,13 @@ struct Color {
 Color to_linear(const GXColorS10& c, float scale) {
     const auto channel = [&](int v) {
         return std::pow(std::clamp(static_cast<float>(v) / 255.0f, 0.0f, 4.0f), 2.2f) * scale;
+    };
+    return {channel(c.r), channel(c.g), channel(c.b)};
+}
+
+Color shown(const GXColorS10& c) {
+    const auto channel = [](int v) {
+        return std::clamp(static_cast<float>(v) / 255.0f, 0.0f, 1.0f);
     };
     return {channel(c.r), channel(c.g), channel(c.b)};
 }
@@ -406,6 +433,14 @@ void fill_lighting(pt::FrameData& frame) {
     c.fogColor[0] = std::clamp(env->fog_col.r / 255.0f, 0.0f, 1.0f);
     c.fogColor[1] = std::clamp(env->fog_col.g / 255.0f, 0.0f, 1.0f);
     c.fogColor[2] = std::clamp(env->fog_col.b / 255.0f, 0.0f, 1.0f);
+    // What reflections show where they miss everything.
+    if (dKy_Outdoor_check()) {
+        store(c.skyShown, shown(env->vrbox_sky_col));
+        store(c.horizonShown, shown(env->vrbox_kasumi_outer_col));
+    } else {
+        std::memcpy(c.skyShown, c.fogColor, sizeof(c.skyShown));
+        std::memcpy(c.horizonShown, c.fogColor, sizeof(c.horizonShown));
+    }
     c.fogStart = env->mFogNear;
     c.fogEnd = env->mFogFar;
 }
@@ -468,15 +503,11 @@ void on_trace_native(ModContext*, const void* payload, size_t, void*) {
     }
 }
 
-bool ensure_composite_pipeline(const GfxRenderTargetLayout& layout) {
-    if (g_compositePipeline != nullptr && g_compositeKey == layout.key) {
+bool ensure_composite_pipeline(Composite& composite, const GfxRenderTargetLayout& layout) {
+    if (composite.pipeline != nullptr && composite.key == layout.key) {
         return true;
     }
-    if (g_compositePipeline != nullptr) {
-        wgpuRenderPipelineRelease(g_compositePipeline);
-        wgpuBindGroupLayoutRelease(g_compositeLayout);
-        g_compositePipeline = nullptr;
-    }
+    composite.release();
     WGPUShaderSourceWGSL wgsl = WGPU_SHADER_SOURCE_WGSL_INIT;
     wgsl.code = {g_compositeSource.data(), g_compositeSource.size()};
     WGPUShaderModuleDescriptor moduleDesc = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
@@ -488,9 +519,13 @@ bool ensure_composite_pipeline(const GfxRenderTargetLayout& layout) {
     WGPUColorTargetState targets[GFX_MAX_COLOR_ATTACHMENTS];
     WGPUFragmentState fragment = WGPU_FRAGMENT_STATE_INIT;
     fragment.module = module;
-    fragment.entryPoint = {"fs_main", WGPU_STRLEN};
-    fragment.targetCount =
-        gfx_init_color_target_states(&layout, targets, nullptr, WGPUColorWriteMask_All);
+    WGPUBlendState blend = WGPU_BLEND_STATE_INIT;
+    blend.color = {
+        WGPUBlendOperation_Add, WGPUBlendFactor_SrcAlpha, WGPUBlendFactor_OneMinusSrcAlpha};
+    blend.alpha = {WGPUBlendOperation_Add, WGPUBlendFactor_Zero, WGPUBlendFactor_One};
+    fragment.entryPoint = {composite.blend ? "fs_blend" : "fs_main", WGPU_STRLEN};
+    fragment.targetCount = gfx_init_color_target_states(
+        &layout, targets, composite.blend ? &blend : nullptr, WGPUColorWriteMask_All);
     fragment.targets = targets;
     WGPUDepthStencilState depth = WGPU_DEPTH_STENCIL_STATE_INIT;
     depth.format = layout.depth_stencil_format;
@@ -504,33 +539,34 @@ bool ensure_composite_pipeline(const GfxRenderTargetLayout& layout) {
     desc.depthStencil = &depth;
     desc.multisample.count = layout.sample_count;
     desc.fragment = &fragment;
-    g_compositePipeline = wgpuDeviceCreateRenderPipeline(g_deviceInfo.device, &desc);
+    composite.pipeline = wgpuDeviceCreateRenderPipeline(g_deviceInfo.device, &desc);
     wgpuShaderModuleRelease(module);
-    if (g_compositePipeline == nullptr) {
+    if (composite.pipeline == nullptr) {
         return false;
     }
-    g_compositeLayout = wgpuRenderPipelineGetBindGroupLayout(g_compositePipeline, 0);
-    g_compositeKey = layout.key;
+    composite.layout = wgpuRenderPipelineGetBindGroupLayout(composite.pipeline, 0);
+    composite.key = layout.key;
     return true;
 }
 
-void on_composite(ModContext*, const GfxDrawContext* ctx, const void*, size_t, void*) {
-    WGPUTextureView view = g_renderer.output();
-    if (view == nullptr || !ensure_composite_pipeline(ctx->layout)) {
+void on_composite(ModContext*, const GfxDrawContext* ctx, const void*, size_t, void* userData) {
+    Composite& composite = *static_cast<Composite*>(userData);
+    WGPUTextureView view = composite.blend ? g_renderer.reflection() : g_renderer.output();
+    if (view == nullptr || !ensure_composite_pipeline(composite, ctx->layout)) {
         return;
     }
     WGPUBindGroupEntry entry = WGPU_BIND_GROUP_ENTRY_INIT;
     entry.binding = 0;
     entry.textureView = view;
     WGPUBindGroupDescriptor desc = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
-    desc.layout = g_compositeLayout;
+    desc.layout = composite.layout;
     desc.entryCount = 1;
     desc.entries = &entry;
     WGPUBindGroup group = wgpuDeviceCreateBindGroup(ctx->device, &desc);
     if (group == nullptr) {
         return;
     }
-    wgpuRenderPassEncoderSetPipeline(ctx->pass, g_compositePipeline);
+    wgpuRenderPassEncoderSetPipeline(ctx->pass, composite.pipeline);
     wgpuRenderPassEncoderSetBindGroup(ctx->pass, 0, group, 0, nullptr);
     wgpuRenderPassEncoderDraw(ctx->pass, 3, 1, 0, 0);
     wgpuBindGroupRelease(group);
@@ -592,9 +628,9 @@ void log_stats() {
             .c_str());
     svc_log->info(
         mod_ctx, fmt::format("denoise: temporal {:.2f}, filter {:.2f} {:.2f} {:.2f} {:.2f} {:.2f}, "
-                             "resolve {:.2f}",
+                             "resolve {:.2f}, reflect {:.2f}",
                      gpu.temporalMs, gpu.atrousMs[0], gpu.atrousMs[1], gpu.atrousMs[2],
-                     gpu.atrousMs[3], gpu.atrousMs[4], gpu.resolveMs)
+                     gpu.atrousMs[3], gpu.atrousMs[4], gpu.resolveMs, gpu.reflectMs)
                      .c_str());
 }
 
@@ -616,6 +652,7 @@ void log_pace() {
 
 void on_scene_begin(ModContext*, const GfxStageContext* stage, void*) {
     g_building.reset();
+    g_drawReflection = false;
     if (pt::dev::enabled()) {
         log_pace();
     }
@@ -636,16 +673,20 @@ void on_scene_begin(ModContext*, const GfxStageContext* stage, void*) {
     frame->id = ++g_frameId;
     pt::FrameConstants& c = frame->constants;
     c.frame = static_cast<uint32_t>(g_frameId);
+    static const auto start = std::chrono::steady_clock::now();
+    c.time = std::fmod(
+        std::chrono::duration<float>(std::chrono::steady_clock::now() - start).count(), 3600.0f);
     c.bounces = static_cast<uint32_t>(get_int(g_options.bounces, 2, 0, 8));
     c.samples = static_cast<uint32_t>(get_int(g_options.samples, 1, 1, 64));
     c.denoise = get_bool(g_options.denoise, true) ? 1 : 0;
     c.exposure = static_cast<float>(get_int(g_options.exposure, 100, 10, 1000)) / 100.0f;
     c.autoExposure = get_bool(g_options.autoExposure, true) ? 1 : 0;
-    c.debugView = static_cast<uint32_t>(get_int(g_options.debugView, 0, 0, 9));
+    c.debugView = static_cast<uint32_t>(get_int(g_options.debugView, 0, 0, 10));
     fill_camera(*frame, camera);
     fill_lighting(*frame);
     g_stats = {};
     pt::capture_scene(*frame, g_stats);
+    frame->hasWater = frame->hasWater && get_bool(g_options.reflections, true);
     g_building = std::move(frame);
 
     // From here to the end of the opaque passes the game draws surface color only.
@@ -678,6 +719,7 @@ void on_scene_after_opaque(ModContext*, const GfxStageContext*, void*) {
     if (g_frameId == 30 || g_frameId % (pt::dev::enabled() ? 120 : 1800) == 0) {
         log_stats();
     }
+    const bool hasWater = g_building->hasWater;
     const TracePayload payload{g_building->id, resolved.colorTexture, resolved.depthTexture,
         resolved.normalTexture, resolved.color_format, resolved.width, resolved.height};
     {
@@ -686,6 +728,13 @@ void on_scene_after_opaque(ModContext*, const GfxStageContext*, void*) {
     }
     if (svc_gfx->push_compute(mod_ctx, g_traceType, &payload, sizeof(payload)) == MOD_OK) {
         svc_gfx->push_draw(mod_ctx, g_compositeType, nullptr, 0);
+        g_drawReflection = hasWater;
+    }
+}
+
+void on_scene_after_refraction(ModContext*, const GfxStageContext*, void*) {
+    if (std::exchange(g_drawReflection, false)) {
+        svc_gfx->push_draw(mod_ctx, g_reflectionType, nullptr, 0);
     }
 }
 
@@ -748,6 +797,8 @@ ModResult build_controls_tab(
     add_number(left, "Exposure", g_options.exposure, 10, 1000, 10, "%", "Overall brightness.");
     add_toggle(left, "Eye Adaptation", g_options.autoExposure,
         "Brightens dark places and dims bright ones a little.");
+
+    add_toggle(left, "Water Reflections", g_options.reflections, "Traces reflections on water.");
 
     static const char* kViews[] = {"Off", "Surface color", "Normals", "Direct light",
         "Indirect light", "Traced scene", "Traced scene error", "Noisy light"};
@@ -830,7 +881,7 @@ MOD_EXPORT ModResult mod_initialize(ModError* error) {
         !register_int(g_options.samples, 1) || !register_bool(g_options.denoise, true) ||
         !register_int(g_options.sun, 100) || !register_int(g_options.sky, 100) ||
         !register_int(g_options.exposure, 100) || !register_bool(g_options.autoExposure, true) ||
-        !register_int(g_options.debugView, 0))
+        !register_bool(g_options.reflections, true) || !register_int(g_options.debugView, 0))
     {
         return mods::set_error(error, MOD_ERROR, "failed to register options");
     }
@@ -864,16 +915,25 @@ MOD_EXPORT ModResult mod_initialize(ModError* error) {
     GfxDrawTypeDesc drawDesc = GFX_DRAW_TYPE_DESC_INIT;
     drawDesc.label = "Path tracing composite";
     drawDesc.draw = on_composite;
+    drawDesc.user_data = &g_litComposite;
+    GfxDrawTypeDesc reflectionDesc = drawDesc;
+    reflectionDesc.label = "Water reflections";
+    reflectionDesc.user_data = &g_reflectionComposite;
     GfxStageHookDesc beginDesc = GFX_STAGE_HOOK_DESC_INIT;
     beginDesc.callback = on_scene_begin;
     GfxStageHookDesc opaqueDesc = GFX_STAGE_HOOK_DESC_INIT;
     opaqueDesc.callback = on_scene_after_opaque;
+    GfxStageHookDesc refractionDesc = GFX_STAGE_HOOK_DESC_INIT;
+    refractionDesc.callback = on_scene_after_refraction;
     if (svc_gfx->register_compute_type(mod_ctx, &traceDesc, &g_traceType) != MOD_OK ||
         svc_gfx->register_draw_type(mod_ctx, &drawDesc, &g_compositeType) != MOD_OK ||
+        svc_gfx->register_draw_type(mod_ctx, &reflectionDesc, &g_reflectionType) != MOD_OK ||
         svc_gfx->register_stage_hook(
             mod_ctx, GFX_STAGE_SCENE_BEGIN, &beginDesc, &g_sceneBeginHook) != MOD_OK ||
         svc_gfx->register_stage_hook(
-            mod_ctx, GFX_STAGE_SCENE_AFTER_OPAQUE, &opaqueDesc, &g_afterOpaqueHook) != MOD_OK)
+            mod_ctx, GFX_STAGE_SCENE_AFTER_OPAQUE, &opaqueDesc, &g_afterOpaqueHook) != MOD_OK ||
+        svc_gfx->register_stage_hook(mod_ctx, GFX_STAGE_SCENE_AFTER_REFRACTION, &refractionDesc,
+            &g_afterRefractionHook) != MOD_OK)
     {
         return mods::set_error(error, MOD_ERROR, "failed to register render hooks");
     }
@@ -917,16 +977,12 @@ MOD_EXPORT ModResult mod_shutdown(ModError*) {
     }
     pt::reset_scene();
     g_renderer.shutdown();
-    if (g_compositePipeline != nullptr) {
-        wgpuRenderPipelineRelease(g_compositePipeline);
-        wgpuBindGroupLayoutRelease(g_compositeLayout);
-        g_compositePipeline = nullptr;
-        g_compositeLayout = nullptr;
-    }
+    g_litComposite.release();
+    g_reflectionComposite.release();
     g_options = {};
     g_traceType = 0;
-    g_compositeType = 0;
-    g_sceneBeginHook = g_afterOpaqueHook = 0;
+    g_compositeType = g_reflectionType = 0;
+    g_sceneBeginHook = g_afterOpaqueHook = g_afterRefractionHook = 0;
     g_controlsWindow = 0;
     return MOD_OK;
 }
