@@ -35,6 +35,18 @@ lamps together level off (`lampShoulder`). Lamps with a visible source are exemp
 Materials whose color does not depend on light (`is_self_lit`: lava, ice, glowing eyes, lantern glass) show the game's own
 color, and bounced rays pick up their glow.
 
+Rays see a material as its first texture times a color per material (`tint`). That color comes from running the material's
+TEV stages on the CPU with the average colors of its textures (`average_color`). Layers the game paints over other shapes
+(decals, like the sandy road in Kakariko) are instances of their own with `MASK_PAINT`. Only shapes that touch one look
+for it (`applyPaint`). Debug view 5 shows the colors rays see, to hold against view 1.
+
+Bounced light has its own pass (`bounce.hlsl`). Above three million pixels it traces half of them per frame, in a
+checkerboard that alternates, and the denoiser fills in the rest.
+
+Eye adaptation stops brightening where lit areas would wash out. The limit is lower in twilight, where the game adds a
+strong glow afterwards. The blue light that hangs above the camera in twilight casts its shadows in the direction of
+Link's shadow light. Straight down it would fill up every other shadow.
+
 Objects the game draws by hand are traced too: flags, Ganondorf's cape, ropes and ribbons, clawshot and ball-and-chain
 links, floor and hanging chains, and models many objects share (`capture_hand_drawn`).
 
@@ -44,20 +56,20 @@ Time per frame on the RTX 3080, vsync off, standing still, Ordon unless noted:
 |---|---|---|
 | 1216x896 (Kakariko, twilight) | 2.5 ms | 3.0 ms |
 | 1824x1344 | 3.6 ms | 5.4 ms |
-| 3040x2240 | 4.2 ms | 13.0 ms |
+| 3040x2240 | 4.2 ms | 11.5 ms |
 
-At the largest size the denoiser takes 6.2 ms (it was 16.5) and tracing 4.5 ms. The denoiser is limited by texture reads,
+At the largest size the denoiser takes 6.0 ms (it was 16.5) and tracing 3.7 ms, or 6.6 ms in Goron Mines room 9 (it was 10.1). The denoiser is limited by texture reads,
 so fewer or smaller reads are what make it faster. Water reflections add 0.15 ms at the
 smallest size and 0.8 ms at the largest (Lake Hylia). The mod logs the time of every pass.
 
 Known gaps:
 - Particles, glass, foam and waterfalls keep the original look. Water reflects, but its own color and the light below the
   surface are the game's. The fishing pond also has painted tree reflections, which show when looking down.
-- Link's shadow in the twilight castle (`F_SP116`) is softer than in the original: several strong lamps fill it in.
-- Bounced light uses only the first texture of a material.
-- The glow of self-lit surfaces uses their first texture, so its hue can differ from what is on screen (ice looks greyer to
-  the rays than it is).
-- A few hand-drawn things are still left out: the packets of `dBgp_c`, mirror packets (`dMirror_packet_c`) and weather.
+- Link's shadow in the twilight castle (`F_SP116`) is a little softer than in the original, because bounced light reaches it.
+- Zora's Domain in twilight (`F_SP113`) is still brighter than the original.
+- Torches light the floor around them far more than in the original (Arbiter's Grounds, `D_MN10` room 2).
+- Weather is not traced. Neither are the packets of `dBgp_c`, which only debug builds fill, nor `dMirror_packet_c`, which
+  redraws models that are traced already.
 - Nobody has played it. Checked with captures, original against traced against debug view 6: rooms of all dungeons, the towns,
   houses, fields and caves, the boss rooms, wolf form, and a few cutscenes.
 

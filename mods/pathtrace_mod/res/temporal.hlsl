@@ -16,10 +16,11 @@ struct Sums {
     float3 indirect;
     float3 indirect2;
     float count;
+    float countIndirect;
 };
 
 groupshared float4 gsDirect[TILE * TILE];  // w = 0 for sky
-groupshared float3 gsIndirect[TILE * TILE];
+groupshared float4 gsIndirect[TILE * TILE];  // w = 0 where nothing was traced this frame
 groupshared Sums gsRows[TILE * 8];
 
 void loadTile(int2 group, uint index) {
@@ -27,7 +28,7 @@ void loadTile(int2 group, uint index) {
         const int2 q = group * 8 - RADIUS + int2(i % TILE, i / TILE);
         const int2 c = clamp(q, 0, int2(Size) - 1);
         gsDirect[i] = Img[IMG_RAW_DIRECT][c];
-        gsIndirect[i] = Img[IMG_RAW_INDIRECT][c].rgb;
+        gsIndirect[i] = Img[IMG_RAW_INDIRECT][c];
     }
 }
 
@@ -38,12 +39,15 @@ void sumRows(uint index) {
         for (uint x = 0; x <= 2 * RADIUS; ++x) {
             const float4 d = gsDirect[first + x];
             if (d.w > 0) {
-                const float3 s = gsIndirect[first + x];
                 sums.direct += d.rgb;
                 sums.direct2 += d.rgb * d.rgb;
-                sums.indirect += s;
-                sums.indirect2 += s * s;
                 sums.count += 1;
+            }
+            const float4 s = gsIndirect[first + x];
+            if (s.w > 0) {
+                sums.indirect += s.rgb;
+                sums.indirect2 += s.rgb * s.rgb;
+                sums.countIndirect += 1;
             }
         }
         gsRows[i] = sums;
@@ -70,7 +74,15 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID,
     const uint prev = cur ^ 1;
     const float4 geo = Img[IMG_GEO + cur][id.xy];
     const float3 direct = Img[IMG_RAW_DIRECT][id.xy].rgb;
-    const float3 indirect = Img[IMG_RAW_INDIRECT][id.xy].rgb;
+    // Pixels without a sample of their own wait for the next frame, or borrow one to begin with.
+    const uint center = (local.y + RADIUS) * TILE + local.x + RADIUS;
+    float4 sampled = gsIndirect[center];
+    const bool traced = sampled.w > 0;
+    if (!traced) {
+        sampled = gsIndirect[center - 1] + gsIndirect[center + 1] + gsIndirect[center - TILE] +
+                  gsIndirect[center + TILE];
+    }
+    const float3 indirect = sampled.rgb / max(sampled.w, 1);
 
     float4 histDirect = 0;
     float4 histIndirect = 0;
@@ -109,11 +121,13 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID,
     }
 
     float length = 1;
+    float lengthIndirect = 1;
     if (weightSum > 1e-3) {
         histDirect /= weightSum;
         histIndirect /= weightSum;
         moments /= weightSum;
-        length = min(histIndirect.w + 1, kMaxHistory);
+        length = min(histDirect.w + 1, kMaxHistory);
+        lengthIndirect = min(histIndirect.w + (traced ? 1 : 0), kMaxHistory / BounceStride);
         Sums sums = (Sums)0;
         for (uint y = 0; y <= 2 * RADIUS; ++y) {
             const Sums row = gsRows[(local.y + y) * 8 + local.x];
@@ -122,16 +136,19 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID,
             sums.indirect += row.indirect;
             sums.indirect2 += row.indirect2;
             sums.count += row.count;
+            sums.countIndirect += row.countIndirect;
         }
         histDirect.rgb = clampToRange(histDirect.rgb, sums.direct, sums.direct2, sums.count, 1.0);
-        histIndirect.rgb =
-            clampToRange(histIndirect.rgb, sums.indirect, sums.indirect2, sums.count, 1.5);
+        if (sums.countIndirect > 0) {
+            histIndirect.rgb = clampToRange(
+                histIndirect.rgb, sums.indirect, sums.indirect2, sums.countIndirect, 1.5);
+        }
     }
     const float2 l = float2(luma(direct), luma(indirect));
     const float4 newMoments = float4(l.x, l.x * l.x, l.y, l.y * l.y);
     // Shadows move, so direct light forgets faster than bounced light.
     const float alphaDirect = max(1 / length, 0.08);
-    const float alphaIndirect = 1 / length;
+    const float alphaIndirect = traced || weightSum <= 1e-3 ? 1 / lengthIndirect : 0;
 
     const float3 outDirect = lerp(histDirect.rgb, direct, alphaDirect);
     const float3 outIndirect = lerp(histIndirect.rgb, indirect, alphaIndirect);
@@ -140,12 +157,11 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID,
     float2 variance = max(float2(moments.y - moments.x * moments.x,
                               moments.w - moments.z * moments.z), 0);
     // Too little history to trust: assume it is noisy so the filter does the work.
-    if (length < 4) {
-        variance = max(variance, (l * l + 0.05) * (4 / length));
-    }
+    const float2 lengths = float2(length, lengthIndirect);
+    variance = select(lengths < 4, max(variance, (l * l + 0.05) * (4 / lengths)), variance);
 
     Img[IMG_HIST_DIRECT + cur][id.xy] = float4(outDirect, length);
-    Img[IMG_HIST_INDIRECT + cur][id.xy] = float4(outIndirect, length);
+    Img[IMG_HIST_INDIRECT + cur][id.xy] = float4(outIndirect, lengthIndirect);
     Img[IMG_MOMENTS + cur][id.xy] = moments;
     Img[IMG_FILTER_DIRECT][id.xy] = float4(outDirect, variance.x);
     Img[IMG_FILTER_INDIRECT][id.xy] = float4(outIndirect, variance.y);

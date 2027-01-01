@@ -444,9 +444,13 @@ void fill_lighting(pt::FrameData& frame) {
             const size_t before = frame.lights.size();
             add_placed_light(frame, light, light.mPos, sunScale);
             // These alpha values mark the light that hangs above the camera in twilight. Roofs
-            // would always block it.
+            // would always block it. It has no visible source and is often the brightest, so its
+            // shadows follow those of the key light: straight down it would fill them up.
             if (frame.lights.size() > before && (light.mColor.a == 253 || light.mColor.a == 254)) {
-                frame.lights.back().shadowRange = kCameraLightShadow;
+                const bool key = dKy_darkworld_check() &&
+                                 luminance({c.sunColor[0], c.sunColor[1], c.sunColor[2]}) > 0.0f;
+                frame.lights.back().shadowRange = key ? kIndoorFillShadow : kCameraLightShadow;
+                frame.lights.back().sunShadow = key ? 1.0f : 0.0f;
             }
         }
     }
@@ -647,12 +651,12 @@ void log_stats() {
     }
     svc_log->info(mod_ctx,
         fmt::format(
-            "scene: {} models ({} skinned), {} plants, {} shapes, {} tris, {} lights | skipped: {} "
-            "decal, {} "
-            "billboard, {} cpu-skinned, {} other; {} morphed, {} unreadable lists | cache: {} "
+            "scene: {} models ({} skinned), {} plants, {} shapes, {} tris, {} lights, {} painted "
+            "layers | skipped: {} billboard, {} cpu-skinned, {} other; {} morphed, {} unreadable "
+            "lists | cache: {} "
             "meshes, {} textures",
             g_stats.models, g_stats.skinned, g_stats.plants, g_stats.shapes, g_stats.triangles,
-            g_building != nullptr ? g_building->lights.size() : 0, g_stats.skippedDecals,
+            g_building != nullptr ? g_building->lights.size() : 0, g_stats.decals,
             g_stats.skippedBillboards, g_stats.skippedCpuSkinned, g_stats.skippedOther,
             g_stats.morphed, g_stats.unreadableLists, g_stats.meshesCached, g_stats.texturesCached)
             .c_str());
@@ -716,7 +720,7 @@ void on_scene_begin(ModContext*, const GfxStageContext* stage, void*) {
     c.samples = static_cast<uint32_t>(get_int(g_options.samples, 1, 1, 64));
     c.denoise = get_bool(g_options.denoise, true) ? 1 : 0;
     c.exposure = static_cast<float>(get_int(g_options.exposure, 100, 10, 1000)) / 100.0f;
-    c.autoExposure = get_bool(g_options.autoExposure, true) ? 1 : 0;
+    c.autoExposure = !get_bool(g_options.autoExposure, true) ? 0 : (dKy_darkworld_check() ? 2 : 1);
     c.debugView = static_cast<uint32_t>(get_int(g_options.debugView, 0, 0, 10));
     fill_camera(*frame, camera);
     fill_lighting(*frame);

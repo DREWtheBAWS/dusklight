@@ -2,7 +2,7 @@
 
 // Edge-aware a-trous wavelet filter (SVGF). PassA = source ping, PassB = step in pixels.
 
-// Taps of the 5x5 kernel farther than this (in steps, along x plus along y) are left out. They hold an
+// Taps of the 5x5 kernel farther than this (in steps, along x plus along y) are left out. They hold a
 // seventh of the weight but are half of the cost, and the picture doesn't change visibly without them.
 #define MAX_REACH 2
 

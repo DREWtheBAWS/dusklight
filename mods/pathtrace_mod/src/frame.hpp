@@ -54,10 +54,17 @@ struct Geometry {
     uint32_t alphaRef;
     uint32_t matColor;      // RGBA8
     uint32_t alphaTexture;  // cuts the holes when that is not the color texture, 0 = none
+    float tint[4] = {1.0f, 1.0f, 1.0f, 1.0f};  // what the rest of the material does to the color
 };
 
 struct Matrix34 {
     float m[3][4];  // row-major, object -> world
+};
+
+enum class Layer : uint8_t {
+    Solid,
+    Water,  // only reflects; no other ray sees it
+    Paint,  // blended onto the solid surface behind it, which takes its color
 };
 
 struct Instance {
@@ -67,7 +74,7 @@ struct Instance {
     uint32_t firstMatrix;
     uint32_t matrixCount;  // 1 = rigid, more = skinned on the GPU
     bool actor = false;    // characters and objects, as opposed to the room
-    bool water = false;    // only reflects; no other ray sees it
+    Layer layer = Layer::Solid;
 };
 
 struct Light {
@@ -76,7 +83,7 @@ struct Light {
     float color[3];
     float shadowRange;  // occluders farther than this are ignored
     float dir[3];
-    float pad;
+    float sunShadow;  // not 0: shadows fall the way those of the sun do
     float cone[3];  // brightness by cosine off the axis: x + y * cos + z * cos^2
     float pad2;
 };
@@ -108,16 +115,16 @@ struct FrameConstants {
     uint32_t size[2];
     uint32_t denoise;
     uint32_t samples;
-    uint32_t autoExposure;
+    uint32_t autoExposure;  // 0 off, 1 on, 2 on in twilight
     float sunRange;  // occluders farther than this don't block the sun
     float actorAmbient[3];
     float roomLight;       // how strongly lamps act on the room, next to characters
     float sunShadeDir[3];  // decides how much a surface catches
-    uint32_t pad2;
-    float skyShown[3];  // as on screen, not as light
-    float time;         // seconds
+    uint32_t hasPaint;     // whether there are instances of Layer::Paint
+    float skyShown[3];     // as on screen, not as light
+    float time;            // seconds
     float horizonShown[3];
-    uint32_t pad3;
+    uint32_t bounceStride;  // bounced light is traced for one in this many pixels per frame, 1 or 2
 };
 static_assert(sizeof(FrameConstants) % 16 == 0);
 

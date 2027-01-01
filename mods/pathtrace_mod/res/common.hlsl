@@ -26,16 +26,16 @@ cbuffer Frame : register(b0) {
     uint2 Size;
     uint Denoise;
     uint Samples;
-    uint AutoExposure;
+    uint AutoExposure;  // 0 off, 1 on, or EXPOSURE_TWILIGHT
     float SunRange;
     float3 ActorAmbient;
     float RoomLight;  // how strongly lamps act on the room, next to characters
     float3 SunShadeDir;
-    uint FramePad2;
+    uint HasPaint;  // whether any instance has MASK_PAINT
     float3 SkyShown;  // as on screen, not as light
     float Time;       // seconds
     float3 HorizonShown;
-    uint FramePad3;
+    uint BounceStride;  // bounced light is traced for one in this many pixels per frame, 1 or 2
 };
 
 cbuffer Pass : register(b1) {
@@ -54,6 +54,7 @@ struct Geom {
     uint alphaRef;
     uint matColor;
     uint alphaTexture;  // cuts the holes when that is not the color texture, ~0 = none
+    float4 tint;        // what the rest of the material does to the color
 };
 
 struct Light {
@@ -62,7 +63,7 @@ struct Light {
     float3 color;
     float shadowRange;  // occluders farther than this are ignored
     float3 dir;
-    float pad;
+    float sunShadow;  // not 0: shadows fall the way those of the sun do
     float3 cone;  // brightness by cosine off the axis: x + y * cos + z * cos^2
     float pad2;
 };
@@ -78,7 +79,13 @@ struct Light {
 #define GEOM_ALPHA_WRAP_SHIFT_T 11
 #define GEOM_SELF_LIT 8192
 
-#define SELF_LIT_PIXEL 2  // alpha of IMG_RAW_DIRECT
+#define EXPOSURE_TWILIGHT 2
+
+// Alpha of IMG_RAW_DIRECT
+#define PIXEL_SKY 0
+#define PIXEL_ROOM 1
+#define PIXEL_SELF_LIT 2
+#define PIXEL_ACTOR 3  // with the ambient of characters
 
 RaytracingAccelerationStructure Scene : register(t0);
 StructuredBuffer<Geom> Geoms : register(t1);

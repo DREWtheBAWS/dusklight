@@ -120,6 +120,7 @@ bool proceed(inout RayQuery<Flags> q, bool asRaster) {
 #define MASK_ALL 1
 #define MASK_ACTOR 2  // characters and objects, not the room
 #define MASK_WATER 4  // water surfaces, which no other ray sees
+#define MASK_PAINT 8  // layers blended onto a solid surface, like a path on grass
 
 bool occluded(float3 origin, float3 dir, float maxT, uint mask = MASK_ALL) {
     RayDesc ray;
@@ -144,6 +145,24 @@ bool objectAt(float3 origin, float3 dir, float maxT, out uint flags) {
     const bool hit = proceed(q, false);
     flags = hit ? Geoms[q.CommittedInstanceID() + q.CommittedGeometryIndex()].flags : 0;
     return hit;
+}
+
+// Blends the painted layer on a solid surface into its color, if there is one.
+void applyPaint(float3 pos, float3 n, float lod, inout float3 albedo) {
+    RayDesc ray;
+    ray.Origin = pos + n * 12;
+    ray.Direction = -n;
+    ray.TMin = 0;
+    ray.TMax = 16;
+    RayQuery<RAY_FLAG_NONE> q;
+    q.TraceRayInline(Scene, 0, MASK_PAINT, ray);
+    if (!proceed(q, false)) {
+        return;
+    }
+    const Geom g = Geoms[q.CommittedInstanceID() + q.CommittedGeometryIndex()];
+    const Corner c = cornerOf(g, q.CommittedPrimitiveIndex(), q.CommittedTriangleBarycentrics());
+    const float4 color = saturate(baseColor(g, c, lod) * g.tint);
+    albedo = toLinear(lerp(toGamma(albedo), color.rgb, color.a));
 }
 
 bool closestHit(float3 origin, float3 dir, float maxT, bool asRaster, uint mask, out Surface s,
@@ -192,8 +211,13 @@ bool closestHit(float3 origin, float3 dir, float maxT, bool asRaster, uint mask,
     }
     s.pos = origin + dir * t;
     // Rough texel footprint: bounced light only needs the broad color.
-    const float4 color = baseColor(g, c, clamp(log2(max(t, 1) * 0.01) + 2, 0, 8));
-    s.albedo = min(toLinear(color.rgb), 0.85);
+    const float lod = clamp(log2(max(t, 1) * 0.01) + 2, 0, 8);
+    const float4 color = baseColor(g, c, lod);
+    s.albedo = toLinear(color.rgb * g.tint.rgb);
+    if (HasPaint && mask == MASK_ALL && (!asRaster || DebugView == 5)) {
+        applyPaint(s.pos, s.geoNormal, lod, s.albedo);
+    }
+    s.albedo = min(s.albedo, 0.85);
     s.alpha = color.a;
     s.selfLit = (g.flags & GEOM_SELF_LIT) != 0;
     s.geom = q.CommittedInstanceID() + q.CommittedGeometryIndex();

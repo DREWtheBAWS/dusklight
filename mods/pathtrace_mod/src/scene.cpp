@@ -36,6 +36,7 @@
 #include <cmath>
 #include <cstring>
 #include <map>
+#include <optional>
 #include <span>
 #include <typeinfo>
 #include <unordered_map>
@@ -53,6 +54,7 @@ struct CachedShape {
     uint32_t firstIndex = 0;
     uint32_t indexCount = 0;
     bool billboard = false;
+    float vertexAlpha = 1.0f;  // average
 };
 
 struct CachedMesh {
@@ -69,6 +71,7 @@ struct CachedTexture {
     uint64_t signature = 0;
     uint64_t lastUsed = 0;
     bool hasAlpha = false;
+    std::array<float, 4> average{1.0f, 1.0f, 1.0f, 1.0f};
 };
 
 struct DrawnShape {
@@ -351,6 +354,14 @@ void build_mesh(J3DModelData* modelData, CachedMesh& cached, MeshUpload& upload)
             }
         }
         out.indexCount = static_cast<uint32_t>(upload.indices.size()) - out.firstIndex;
+        if (out.indexCount != 0) {
+            uint64_t alpha = 0;
+            for (size_t i = out.firstIndex; i < upload.indices.size(); ++i) {
+                alpha += upload.vertices[upload.indices[i]].color >> 24;
+            }
+            out.vertexAlpha =
+                static_cast<float>(alpha) / 255.0f / static_cast<float>(out.indexCount);
+        }
     }
 }
 
@@ -414,6 +425,21 @@ const CachedTexture* get_image(const uint8_t* image, uint32_t format, uint32_t w
                 break;
             }
         }
+        // Transparent texels are never seen and can hold any color.
+        std::array<double, 4> sums{};
+        for (size_t i = 0; i < upload.rgba.size(); i += 4) {
+            const double alpha = upload.rgba[i + 3] + 0.01;
+            for (size_t c = 0; c < 3; ++c) {
+                sums[c] += upload.rgba[i + c] * alpha;
+            }
+            sums[3] += alpha;
+        }
+        for (size_t c = 0; c < 3; ++c) {
+            cached.average[c] = static_cast<float>(sums[c] / sums[3] / 255.0);
+        }
+        cached.average[3] = std::min(
+            static_cast<float>(sums[3] / static_cast<double>(upload.rgba.size() / 4) / 255.0),
+            1.0f);
         cached.id = upload.id = g_nextTextureId++;
         upload.width = width;
         upload.height = height;
@@ -588,6 +614,131 @@ bool texture_cuts_holes(J3DTevBlock* tev, uint32_t texMap, uint8_t alphaRef) {
     return regs[0] * 255.0f <= static_cast<float>(alphaRef);
 }
 
+using Color = std::array<float, 4>;
+
+// The color a material comes out with when every texture is replaced by its average and the light
+// is neutral, as in the unlit picture. Empty when it can't be told.
+std::optional<Color> average_color(
+    const DrawnShape& drawn, J3DTevBlock* tev, const Color& vertex, FrameData& frame) {
+    constexpr float kScales[4] = {1.0f, 2.0f, 4.0f, 0.5f};
+    const u32 count = tev->getTevStageNum();
+    // Games keep light low and multiply it back up. Neutral light is one over that factor, the same
+    // rule as lit_color_gain in Aurora.
+    std::array<float, 4> gain{};
+    for (u32 i = 0; i < count; ++i) {
+        const J3DTevStage* stage = tev->getTevStage(i);
+        if (stage == nullptr || tev->getTevOrder(i) == nullptr || (stage->mTevColorOp & 3) == 3) {
+            return std::nullopt;  // 3 is a comparison
+        }
+        float value = 0.0f;
+        for (const int arg : {stage->mTevColorAB >> 4, stage->mTevColorAB & 15,
+                 stage->mTevColorCD >> 4, stage->mTevColorCD & 15})
+        {
+            if (arg == GX_CC_RASC) {
+                value = std::max(value, 1.0f);
+            } else if (arg < 8 && (arg & 1) == 0) {
+                value = std::max(value, gain[arg >> 1]);
+            }
+        }
+        gain[stage->mTevColorOp >> 6 & 3] = value * kScales[stage->mTevColorOp >> 4 & 3];
+    }
+    const float light = 1.0f / std::max(gain[0], 1.0f);
+
+    std::array<Color, 4> regs{};  // previous stage, then the three registers
+    for (u32 i = 0; i < 3; ++i) {
+        if (const J3DGXColorS10* c = tev->getTevColor(i)) {
+            regs[i + 1] = {c->r / 255.0f, c->g / 255.0f, c->b / 255.0f, c->a / 255.0f};
+        }
+    }
+    const auto konst = [&](u32 stage, u32 channel) {
+        const u32 sel = channel == 3 ? tev->getTevKAlphaSel(stage) : tev->getTevKColorSel(stage);
+        if (sel < 8) {
+            return static_cast<float>(8 - sel) / 8.0f;
+        }
+        const J3DGXColor* k = sel >= 12 && sel < 32 ? tev->getTevKColor(sel & 3) : nullptr;
+        if (k == nullptr) {
+            return 1.0f;
+        }
+        const u8 channels[4] = {k->r, k->g, k->b, k->a};
+        return static_cast<float>(channels[sel < 16 ? channel : (sel - 16) >> 2]) / 255.0f;
+    };
+    const auto combine = [&](float a, float b, float c, float d, u32 op) {
+        const float mixed = a + (b - a) * c;
+        float out = (op & 4) != 0 ? d - mixed : d + mixed;
+        out += (op & 3) == 1 ? 0.5f : (op & 3) == 2 ? -0.5f : 0.0f;
+        out *= kScales[op >> 4 & 3];
+        return (op & 8) != 0 ? std::clamp(out, 0.0f, 1.0f) : std::clamp(out, -4.0f, 4.0f);
+    };
+    for (u32 i = 0; i < count; ++i) {
+        const J3DTevStage* stage = tev->getTevStage(i);
+        const u8 map = tev->getTevOrder(i)->getTexMap();
+        Color texture{1.0f, 1.0f, 1.0f, 1.0f};
+        if (const u16 texNo = map < 8 ? static_cast<u16>(tev->getTexNo(map)) : 0xFFFF;
+            texNo != 0xFFFF)
+        {
+            if (const CachedTexture* cached = get_texture(drawn.texture, texNo, frame)) {
+                texture = cached->average;
+            }
+        }
+        const auto colorInput = [&](u32 arg, u32 channel) {
+            switch (arg) {
+            case GX_CC_TEXC:
+                return texture[channel];
+            case GX_CC_TEXA:
+                return texture[3];
+            case GX_CC_RASC:
+                return vertex[channel] * light;
+            case GX_CC_RASA:
+                return vertex[3];
+            case GX_CC_ONE:
+                return 1.0f;
+            case GX_CC_HALF:
+                return 0.5f;
+            case GX_CC_KONST:
+                return konst(i, channel);
+            case GX_CC_ZERO:
+                return 0.0f;
+            default:
+                return regs[arg >> 1][(arg & 1) != 0 ? 3 : channel];
+            }
+        };
+        const auto alphaInput = [&](u32 arg) {
+            switch (arg) {
+            case GX_CA_TEXA:
+                return texture[3];
+            case GX_CA_RASA:
+                return vertex[3];
+            case GX_CA_KONST:
+                return konst(i, 3);
+            case GX_CA_ZERO:
+                return 0.0f;
+            default:
+                return regs[arg][3];
+            }
+        };
+        const u32 ab = stage->mTevColorAB;
+        const u32 cd = stage->mTevColorCD;
+        Color out;
+        for (u32 c = 0; c < 3; ++c) {
+            out[c] = combine(colorInput(ab >> 4, c), colorInput(ab & 15, c), colorInput(cd >> 4, c),
+                colorInput(cd & 15, c), stage->mTevColorOp);
+        }
+        const u32 alphaAB = stage->mTevAlphaAB;
+        const u32 swap = stage->mTevSwapModeInfo;
+        const u32 alphaOp = stage->mTevAlphaOp;
+        // An alpha comparison is all or nothing; take it as passed.
+        out[3] =
+            (alphaOp & 3) == 3 ?
+                1.0f :
+                combine(alphaInput(alphaAB >> 5), alphaInput(alphaAB >> 2 & 7),
+                    alphaInput((alphaAB & 3) << 1 | swap >> 7), alphaInput(swap >> 4 & 7), alphaOp);
+        // Color and alpha each have their own target.
+        std::copy_n(out.begin(), 3, regs[stage->mTevColorOp >> 6 & 3].begin());
+        regs[alphaOp >> 6 & 3][3] = out[3];
+    }
+    return regs[0];
+}
+
 // Whether the light on a material has no effect on its color.
 bool is_self_lit(J3DMaterial* material) {
     const auto lit = [&](u32 channel) {
@@ -667,6 +818,36 @@ Geometry make_geometry(const DrawnShape& drawn, const CachedShape& shape, FrameD
     }
     if (texture != nullptr) {
         geometry.texture = texture->id;
+    }
+    if (tev != nullptr) {
+        // Rays see the vertex or material color times the first texture. The tint makes that come
+        // out at the color of the whole material on average.
+        Color vertex{1.0f, 1.0f, 1.0f, 1.0f};
+        if ((geometry.flags & GeomVertexColor) == 0) {
+            for (u32 c = 0; c < 4; ++c) {
+                vertex[c] = static_cast<float>(geometry.matColor >> (c * 8) & 255) / 255.0f;
+            }
+        }
+        // Often the blend between two textures.
+        if (J3DColorChan* chan = material->getColorChan(1)) {
+            if (chan->getMatSrc() != 0) {
+                vertex[3] = shape.vertexAlpha;
+            } else if (const J3DGXColor* color = material->getMatColor(0)) {
+                vertex[3] = static_cast<float>(color->a) / 255.0f;
+            }
+        }
+        const Color first = texture != nullptr ? texture->average : Color{1.0f, 1.0f, 1.0f, 1.0f};
+        if (const auto whole = average_color(drawn, tev, vertex, frame)) {
+            for (u32 c = 0; c < 3; ++c) {
+                const float seen = std::max(first[c] * vertex[c], 0.02f);
+                geometry.tint[c] = std::clamp((*whole)[c] / seen, 0.0f, 8.0f);
+            }
+            const float alpha = (geometry.flags & GeomVertexColor) != 0 ?
+                                    shape.vertexAlpha :
+                                    static_cast<float>(geometry.matColor >> 24) / 255.0f;
+            geometry.tint[3] =
+                std::clamp((*whole)[3] / std::max(first[3] * alpha, 0.02f), 0.0f, 8.0f);
+        }
     }
 
     J3DPEBlock* pe = material->getPEBlock();
@@ -1397,7 +1578,7 @@ Lighting lighting_of(J3DMaterial* material) {
     return lighting_of(settings);
 }
 
-void add_models(std::vector<DrawnShape>& drawn, bool water, FrameData& frame, SceneStats& stats) {
+void add_models(std::vector<DrawnShape>& drawn, Layer layer, FrameData& frame, SceneStats& stats) {
     std::stable_sort(drawn.begin(), drawn.end(), [](const DrawnShape& a, const DrawnShape& b) {
         return a.model != b.model ? a.model < b.model : a.shape->getIndex() < b.shape->getIndex();
     });
@@ -1443,7 +1624,7 @@ void add_models(std::vector<DrawnShape>& drawn, bool water, FrameData& frame, Sc
         const Lighting lighting =
             drawn[begin].actor ? lighting_of(drawn[begin].material) : Lighting::Room;
         instance.actor = lighting != Lighting::Room;
-        instance.water = water;
+        instance.layer = layer;
         instance.firstGeometry = static_cast<uint32_t>(frame.geometries.size());
         uint32_t lastShape = kNoShape;
         for (size_t k = begin; k < end; ++k) {
@@ -1460,18 +1641,19 @@ void add_models(std::vector<DrawnShape>& drawn, bool water, FrameData& frame, Sc
             if (shape.indexCount == 0) {
                 continue;
             }
-            if (!water && is_decal(drawn[k].material)) {
-                ++stats.skippedDecals;
+            if (layer != Layer::Water && is_decal(drawn[k].material) != (layer == Layer::Paint)) {
                 continue;
             }
             drawn[k].geometry = static_cast<int>(frame.geometries.size());
-            frame.geometries.push_back(water ? Geometry{shape.firstIndex, shape.indexCount} :
-                                               make_geometry(drawn[k], shape, frame));
+            frame.geometries.push_back(layer == Layer::Water ?
+                                           Geometry{shape.firstIndex, shape.indexCount} :
+                                           make_geometry(drawn[k], shape, frame));
             if (lighting == Lighting::RoomAmbient) {
                 frame.geometries.back().flags |= GeomRoomAmbient;
             }
             stats.triangles += shape.indexCount / 3;
             ++stats.shapes;
+            stats.decals += layer == Layer::Paint ? 1 : 0;
         }
         instance.geometryCount =
             static_cast<uint32_t>(frame.geometries.size()) - instance.firstGeometry;
@@ -1494,7 +1676,8 @@ void add_models(std::vector<DrawnShape>& drawn, bool water, FrameData& frame, Sc
             continue;
         }
         frame.instances.push_back(instance);
-        frame.hasWater |= water;
+        frame.hasWater |= layer == Layer::Water;
+        frame.constants.hasPaint |= layer == Layer::Paint ? 1 : 0;
         ++stats.models;
         if (instance.matrixCount > 1) {
             ++stats.skinned;
@@ -1556,14 +1739,15 @@ void capture_scene(FrameData& frame, SceneStats& stats) {
     {
         collect_buffer(lists.mDrawBuffers[actor], true, g_drawn);
     }
-    add_models(g_drawn, false, frame, stats);
+    add_models(g_drawn, Layer::Solid, frame, stats);
+    add_models(g_drawn, Layer::Paint, frame, stats);
 
     g_drawnWater.clear();
     for (const int list : kTranslucentLists) {
         collect_buffer(lists.mDrawBuffers[list], false, g_drawnWater);
     }
     std::erase_if(g_drawnWater, [](const DrawnShape& d) { return !is_water(d); });
-    add_models(g_drawnWater, true, frame, stats);
+    add_models(g_drawnWater, Layer::Water, frame, stats);
 
     capture_plants(frame, stats);
     evict_unused(frame);
@@ -1649,6 +1833,27 @@ void dump_scene(const float eye[3], void (*print)(const std::string&)) {
                         ab >> 2 & 7, (ab & 3) << 1 | sw >> 7, sw >> 4 & 7,
                         static_cast<int>(v->mTevAlphaOp), static_cast<int>(v->mTevColorAB),
                         static_cast<int>(v->mTevColorCD));
+                }
+            }
+            if (J3DTevBlock* t = m->getTevBlock()) {
+                for (u32 k = 0; k < 4; ++k) {
+                    if (const J3DGXColor* c = t->getTevKColor(k)) {
+                        line += fmt::format(" K{}:{},{},{},{}", k, c->r, c->g, c->b, c->a);
+                    }
+                    if (const J3DGXColorS10* c = k < 3 ? t->getTevColor(k) : nullptr) {
+                        line += fmt::format(" C{}:{},{},{},{}", k, static_cast<int>(c->r),
+                            static_cast<int>(c->g), static_cast<int>(c->b), static_cast<int>(c->a));
+                    }
+                }
+                for (u32 s = 0; s < t->getTevStageNum(); ++s) {
+                    if (const J3DTevStage* v = t->getTevStage(s)) {
+                        line += fmt::format(" cop{:x} kcsel{:x}", static_cast<int>(v->mTevColorOp),
+                            static_cast<int>(t->getTevKColorSel(s)));
+                    }
+                }
+                FrameData unused;
+                if (const auto c = average_color(d, t, {1.0f, 1.0f, 1.0f, 1.0f}, unused)) {
+                    line += fmt::format(" average {:.2f},{:.2f},{:.2f}", (*c)[0], (*c)[1], (*c)[2]);
                 }
             }
             if (J3DTevBlock* t = m->getTevBlock()) {

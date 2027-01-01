@@ -48,7 +48,7 @@ void main(uint3 id : SV_DispatchThreadID) {
         result = Img[IMG_RAW_DIRECT][id.xy].rgb;
         break;
     default: {
-        result = Img[IMG_RAW_DIRECT][id.xy].w == SELF_LIT_PIXEL
+        result = Img[IMG_RAW_DIRECT][id.xy].w == PIXEL_SELF_LIT
                      ? color.rgb
                      : toGamma(tonemap(albedo * (direct + indirect) * exposure));
         if (FogEnd > FogStart) {

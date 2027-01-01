@@ -16,7 +16,7 @@ struct SceneStats {
     uint32_t triangles = 0;
     uint32_t plants = 0;
     uint32_t skippedBillboards = 0;
-    uint32_t skippedDecals = 0;
+    uint32_t decals = 0;
     uint32_t skippedCpuSkinned = 0;
     uint32_t skippedOther = 0;
     uint32_t morphed = 0;

@@ -35,7 +35,9 @@ constexpr uint64_t kUploadSize = 48ull << 20;
 constexpr uint32_t kMaskAll = 1;
 constexpr uint32_t kMaskActor = 2;
 constexpr uint32_t kMaskWater = 4;
+constexpr uint32_t kMaskPaint = 8;
 constexpr uint32_t kTimestamps = 16;
+constexpr uint64_t kFullBounceMaxPixels = 3'000'000;
 constexpr uint32_t kGeomAlphaTest = GeomAlphaTest;
 
 constexpr uint64_t align_up(uint64_t value, uint64_t alignment) {
@@ -52,8 +54,9 @@ struct GpuGeom {
     uint32_t alphaRef;
     uint32_t matColor;
     uint32_t alphaTexture;
+    float tint[4];
 };
-static_assert(sizeof(GpuGeom) == 32);
+static_assert(sizeof(GpuGeom) == 48);
 
 struct Buffer {
     ComPtr<ID3D12Resource> resource;
@@ -106,6 +109,7 @@ struct SharedTexture {
 
 enum PassId {
     PassTrace,
+    PassBounce,
     PassTemporal,
     PassAtrous,
     PassExposure,
@@ -373,6 +377,7 @@ struct Renderer::Impl {
         std::array<ComPtr<ID3D12PipelineState>, PassCount> next;
         ComPtr<ID3D12PipelineState> nextSkin;
         if (!compile("trace.hlsl", mainRoot.Get(), next[PassTrace], error) ||
+            !compile("bounce.hlsl", mainRoot.Get(), next[PassBounce], error) ||
             !compile("temporal.hlsl", mainRoot.Get(), next[PassTemporal], error) ||
             !compile("atrous.hlsl", mainRoot.Get(), next[PassAtrous], error) ||
             !compile("exposure.hlsl", mainRoot.Get(), next[PassExposure], error) ||
@@ -847,6 +852,7 @@ struct Renderer::Impl {
                     .alphaRef = source.alphaRef,
                     .matColor = source.matColor,
                     .alphaTexture = alphaTex != textures.end() ? alphaTex->second.descriptor : ~0u,
+                    .tint = {source.tint[0], source.tint[1], source.tint[2], source.tint[3]},
                 };
 
                 D3D12_RAYTRACING_GEOMETRY_DESC desc{};
@@ -870,9 +876,10 @@ struct Renderer::Impl {
 
             D3D12_RAYTRACING_INSTANCE_DESC out{};
             out.InstanceID = instance.firstGeometry;
-            out.InstanceMask = instance.water ? kMaskWater :
-                               instance.actor ? kMaskAll | kMaskActor :
-                                                kMaskAll;
+            out.InstanceMask = instance.layer == Layer::Water ? kMaskWater :
+                               instance.layer == Layer::Paint ? kMaskPaint :
+                               instance.actor                 ? kMaskAll | kMaskActor :
+                                                                kMaskAll;
             if (isSkinned) {
                 out.Transform[0][0] = out.Transform[1][1] = out.Transform[2][2] = 1.0f;
             } else {
@@ -964,6 +971,11 @@ struct Renderer::Impl {
         frame.constants.historyValid = frame.constants.historyValid != 0 && historyValid ? 1 : 0;
         frame.constants.size[0] = width;
         frame.constants.size[1] = height;
+        // Bounced light is smooth. At high resolution half of the pixels do, and take half the
+        // time.
+        const uint32_t stride =
+            static_cast<uint64_t>(width) * height > kFullBounceMaxPixels ? 2 : 1;
+        frame.constants.bounceStride = stride;
         frame.constants.lightCount = static_cast<uint32_t>(frame.lights.size());
         ID3D12DescriptorHeap* heaps[] = {heap.Get()};
         list->SetDescriptorHeaps(1, heaps);
@@ -984,12 +996,15 @@ struct Renderer::Impl {
             list->SetComputeRoot32BitConstants(1, 4, constants, 0);
             if (pass == PassExposure) {
                 list->Dispatch(1, 1, 1);
+            } else if (pass == PassBounce) {
+                list->Dispatch((width / stride + 8) / 8, (height + 7) / 8, 1);
             } else {
                 list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
             }
             uav_barrier();
         };
         dispatch(PassTrace);
+        dispatch(PassBounce);
         timestamp(3);
         dispatch(PassTemporal);
         timestamp(4);
