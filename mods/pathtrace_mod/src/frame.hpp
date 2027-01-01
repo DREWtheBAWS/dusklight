@@ -136,9 +136,16 @@ struct FrameConstants {
     uint32_t shaftScale;    // screen pixels per pixel of them, across and down
     float wetness;          // of ground under the open sky, 0 to 1
     uint32_t gloss;         // whether metal, polished and wet surfaces reflect
-    uint32_t pad;
+    uint32_t hasWater;      // whether there are instances of Layer::Water
 };
 static_assert(sizeof(FrameConstants) % 16 == 0);
+
+// A point whose light is wanted on the CPU, see probes.hlsl.
+struct Probe {
+    uint64_t key;
+    float pos[3];
+};
+constexpr uint32_t kMaxProbes = 256;
 
 struct FrameData {
     uint64_t id = 0;
@@ -151,6 +158,7 @@ struct FrameData {
     std::vector<Geometry> geometries;
     std::vector<Matrix34> matrices;
     std::vector<Light> lights;
+    std::vector<Probe> probes;  // at most kMaxProbes
     bool hasWater = false;
     // Bounced light is traced for one in this many pixels per frame, 1 or 2. 0 = by resolution.
     uint32_t bounceStride = 0;

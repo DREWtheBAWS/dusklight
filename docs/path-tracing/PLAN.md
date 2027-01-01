@@ -63,6 +63,14 @@ is metal: it paints the shine into textures. So `shine_flags` goes by the names 
 ground and fills puddles (`wetAt`), by the game's own number of rain drops; the dev file takes `wetness 0` to `100`. Debug view 12
 shows metal in yellow and polished surfaces in blue.
 
+Smoke, dust and splashes take on the light around them. `particles.cpp` notes where each emitter's particles are,
+`probes.hlsl` traces the light there, the CPU reads it back a few frames later and tints the emitter's colors. Flames and
+sparkles add their color to the picture and stay as they are. Where the game already tinted dust by its own estimate, the
+traced light replaces that.
+
+Below water (`water.hlsli`), direct light ripples and fades a little with depth. This happens in the last pass, because the
+denoiser would smear the moving pattern. Refraction is the game's own: it bends the finished, traced picture behind the water.
+
 Light shafts (`shafts.hlsl`) show sun and moonlight in the air outdoors, except in twilight areas, whose key light is not
 a real sun. They add about 0.6 ms at that size. Low, Medium and High above were measured without them. Lamps make none.
 
@@ -93,11 +101,11 @@ so fewer or smaller reads are what make it faster. Water reflections add 0.15 ms
 smallest size and 0.8 ms at the largest (Lake Hylia). The mod logs the time of every pass.
 
 Still missing from the milestones below: a material's further texture layers in bounced light, which are averaged (M4), ReSTIR
-(M5), NRD or DLSS (M6), lit particles and glass, refraction (M7) and the slider of M8.
+(M5), NRD or DLSS (M6), glass and foam lit by traced light (M7) and the slider of M8.
 
 Known gaps:
-- Particles, glass, foam and waterfalls keep the original look (the pond's waterfall fits in by day and night). Water reflects, but its own color and the light below the
-  surface are the game's. The fishing pond also has painted tree reflections, which show when looking down.
+- Glass, foam, waterfalls and the water's own color keep the game's lighting. It follows the time of day and the room, so they fit in, but
+  they don't notice traced shadows. The fishing pond also has painted tree reflections, which show when looking down.
 - Link's shadow in the twilight castle (`F_SP116`) is a little softer than in the original, because bounced light reaches it.
 - Zora's Domain in twilight (`F_SP113`) is about 40 % brighter than the original, and the twilight field at `F_SP122` room 16
   about a quarter darker.

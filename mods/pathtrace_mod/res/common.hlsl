@@ -44,7 +44,7 @@ cbuffer Frame : register(b0) {
     uint ShaftScale;  // screen pixels per pixel of them, across and down
     float Wetness;    // of ground under the open sky, 0 to 1
     uint Gloss;       // whether metal, polished and wet surfaces reflect
-    uint FramePad;
+    uint HasWater;    // whether there are instances in MASK_WATER
 };
 
 cbuffer Pass : register(b1) {

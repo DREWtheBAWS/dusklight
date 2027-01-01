@@ -12,6 +12,8 @@
 
 #include "JSystem/J3DGraphBase/J3DDrawBuffer.h"
 #include "JSystem/J3DU/J3DUClipper.h"
+#include "JSystem/JParticle/JPABaseShape.h"
+#include "JSystem/JParticle/JPAResource.h"
 #include "d/d_com_inf_game.h"
 #include "d/d_kankyo.h"
 #include "d/d_kankyo_rain.h"
@@ -27,6 +29,7 @@
 #include "mods/svc/ui.h"
 
 #include "dev.hpp"
+#include "particles.hpp"
 #include "renderer.hpp"
 #include "scene.hpp"
 
@@ -62,6 +65,8 @@ DEFINE_HOOK(&dDlst_shadowControl_c::draw, GameShadowDraw);
 DEFINE_HOOK(&drawCloudShadow, CloudShadowDraw);
 DEFINE_HOOK(&J3DDrawBuffer::entryImm, DrawBufferEntryImm);
 DEFINE_HOOK(&PADRead, PadRead);
+DEFINE_HOOK(&JPAResource::draw, ParticleDraw);
+DEFINE_HOOK(&JPABaseShape::setGX, ParticleSetup);
 DEFINE_HOOK(static_cast<int (J3DUClipper::*)(f32 const (*)[4], Vec, f32) const>(&J3DUClipper::clip),
     ClipperSphereClip);
 DEFINE_HOOK(
@@ -85,6 +90,7 @@ struct Options {
     Option autoExposure{"autoExposure"};
     Option reflections{"reflections"};
     Option shafts{"shafts"};
+    Option particles{"particles"};
     Option debugView{"debugView"};
 };
 
@@ -675,6 +681,8 @@ void log_stats() {
         long long dump = 0;
         pt::dev::override_option("dump", dump);
         if (dump != 0) {
+            pt::describe_particles(
+                [](const std::string& line) { svc_log->info(mod_ctx, line.c_str()); });
             pt::dump_scene(
                 c.eye, [](const std::string& line) { svc_log->info(mod_ctx, line.c_str()); });
         }
@@ -794,6 +802,13 @@ void on_scene_begin(ModContext*, const GfxStageContext* stage, void*) {
     g_stats = {};
     pt::capture_scene(*frame, g_stats);
     frame->hasWater = frame->hasWater && get_bool(g_options.reflections, true);
+    c.hasWater = frame->hasWater ? 1 : 0;
+    if (get_bool(g_options.particles, true)) {
+        pt::take_particle_probes(frame->probes);
+        for (const auto& probe : g_renderer.take_probes()) {
+            pt::light_particles(probe.key, probe.color);
+        }
+    }
     g_building = std::move(frame);
 
     // From here to the end of the opaque passes the game draws surface color only.
@@ -854,6 +869,23 @@ void on_entry_imm_post(ModContext*, void* args, void*, void*) {
     if (active()) {
         pt::record_hand_drawn(mods::arg<J3DPacket*>(args, 1));
     }
+}
+
+HookAction on_particle_draw_pre(ModContext*, void* args, void*, void*) {
+    if (active() && get_bool(g_options.particles, true)) {
+        pt::begin_particles(mods::arg<JPAResource*>(args, 0), mods::arg<JPABaseEmitter*>(args, 2));
+    }
+    return HOOK_CONTINUE;
+}
+
+// The first thing a draw does, once the colors for this moment are known.
+HookAction on_particle_setup_pre(ModContext*, void*, void*, void*) {
+    pt::tint_particles();
+    return HOOK_CONTINUE;
+}
+
+void on_particle_draw_post(ModContext*, void*, void*, void*) {
+    pt::end_particles();
 }
 
 void on_pad_read_post(ModContext*, void* args, void*, void*) {
@@ -934,8 +966,11 @@ ModResult build_controls_tab(
 
     add_number(left, "Light Shafts", g_options.shafts, 0, 400, 10, "%",
         "Sun and moon beams in the air, outdoors.");
-    add_toggle(left, "Reflections", g_options.reflections,
-        "Traces reflections on water, metal, polished stone and wet ground.");
+    add_toggle(left, "Lit Particles", g_options.particles,
+        "Smoke, dust and splashes take on the light around them.");
+    add_toggle(left, "Reflections and Water", g_options.reflections,
+        "Traces reflections on water, metal, polished stone and wet ground, and lets light ripple "
+        "under water.");
 
     static const char* kViews[] = {"Off", "Surface color", "Normals", "Direct light",
         "Indirect light", "Traced scene", "Traced scene error", "Noisy light"};
@@ -1014,7 +1049,7 @@ MOD_EXPORT ModResult mod_initialize(ModError* error) {
         !register_int(g_options.sky, 100) || !register_int(g_options.exposure, 100) ||
         !register_bool(g_options.autoExposure, true) ||
         !register_bool(g_options.reflections, true) || !register_int(g_options.shafts, 100) ||
-        !register_int(g_options.debugView, 0))
+        !register_bool(g_options.particles, true) || !register_int(g_options.debugView, 0))
     {
         return mods::set_error(error, MOD_ERROR, "failed to register options");
     }
@@ -1075,7 +1110,10 @@ MOD_EXPORT ModResult mod_initialize(ModError* error) {
         mods::hook::add_pre<CloudShadowDraw>(on_game_shadow_pre) != MOD_OK ||
         mods::hook::add_pre<ClipperSphereClip>(on_frustum_clip_pre) != MOD_OK ||
         mods::hook::add_pre<ClipperBoxClip>(on_frustum_clip_pre) != MOD_OK ||
-        mods::hook::add_post<DrawBufferEntryImm>(on_entry_imm_post) != MOD_OK)
+        mods::hook::add_post<DrawBufferEntryImm>(on_entry_imm_post) != MOD_OK ||
+        mods::hook::add_pre<ParticleDraw>(on_particle_draw_pre) != MOD_OK ||
+        mods::hook::add_pre<ParticleSetup>(on_particle_setup_pre) != MOD_OK ||
+        mods::hook::add_post<ParticleDraw>(on_particle_draw_post) != MOD_OK)
     {
         return mods::set_error(error, MOD_ERROR, "failed to hook the game renderer");
     }

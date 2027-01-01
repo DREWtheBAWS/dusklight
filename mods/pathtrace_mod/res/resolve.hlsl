@@ -1,4 +1,5 @@
-#include "common.hlsl"
+#include "scene.hlsli"
+#include "water.hlsli"
 
 // Surface color times traced light, tone mapped, with the game's distance fog on top.
 // PassA = which filter image holds the final lighting.
@@ -110,8 +111,12 @@ void main(uint3 id : SV_DispatchThreadID) {
     }
     const float3 albedo = toLinear(color.rgb);
     const Lit lit = lightFor(id.xy);
-    const float3 direct = lit.direct;
+    float3 direct = lit.direct;
     const float3 indirect = lit.indirect;
+    if (HasWater && any(direct > 0)) {
+        // Here and not in the trace pass, or the denoiser would smear the moving pattern.
+        direct *= underWater(worldAt((id.xy + 0.5) / Size, InDepth[id.xy]));
+    }
 
     const float exposure = Exposure * (AutoExposure ? Img[IMG_EXPOSURE][uint2(0, 0)].x : 1);
 

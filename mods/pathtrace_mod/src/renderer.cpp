@@ -39,6 +39,7 @@ constexpr uint32_t kMaskWater = 4;
 constexpr uint32_t kMaskPaint = 8;
 constexpr uint32_t kMaskRoom = 16;
 constexpr uint32_t kTimestamps = 16;
+constexpr uint64_t kReadbackSize = kTimestamps * 8 + kMaxProbes * 16;
 constexpr uint64_t kFullBounceMaxPixels = 3'000'000;
 constexpr uint32_t kGeomAlphaTest = GeomAlphaTest;
 
@@ -117,6 +118,7 @@ struct FrameSlot {
     std::vector<uint32_t> freedDescriptors;
     ComPtr<ID3D12Resource> readback;
     bool timed = false;
+    std::vector<uint64_t> probes;  // keys of the results in readback, after the timings
 };
 
 struct SharedTexture {
@@ -135,6 +137,7 @@ enum PassId {
     PassResolve,
     PassReflect,
     PassShafts,
+    PassProbes,
     PassCount
 };
 
@@ -190,6 +193,8 @@ struct Renderer::Impl {
     Buffer dynamicBlas;
     Buffer scratch;
     Buffer tlas;
+    Buffer probeBuffer;
+    std::vector<ProbeResult> probeResults;
 
     ShaderLoader loader;
     LogFn log;
@@ -407,6 +412,7 @@ struct Renderer::Impl {
             !compile("resolve.hlsl", mainRoot.Get(), next[PassResolve], error) ||
             !compile("reflect.hlsl", mainRoot.Get(), next[PassReflect], error) ||
             !compile("shafts.hlsl", mainRoot.Get(), next[PassShafts], error) ||
+            !compile("probes.hlsl", mainRoot.Get(), next[PassProbes], error) ||
             !compile("skin.hlsl", skinRoot.Get(), nextSkin, error))
         {
             return false;
@@ -433,10 +439,10 @@ struct Renderer::Impl {
     }
 
     bool create_roots(std::string& error) {
-        const auto root_view = [](D3D12_ROOT_PARAMETER_TYPE type, UINT reg) {
+        const auto root_view = [](D3D12_ROOT_PARAMETER_TYPE type, UINT reg, UINT space = 0) {
             D3D12_ROOT_PARAMETER p{};
             p.ParameterType = type;
-            p.Descriptor = {reg, 0};
+            p.Descriptor = {reg, space};
             return p;
         };
         const auto constants = [](UINT reg, UINT count) {
@@ -470,6 +476,8 @@ struct Renderer::Impl {
             table(screen, 2),
             root_view(D3D12_ROOT_PARAMETER_TYPE_SRV, 4),
             root_view(D3D12_ROOT_PARAMETER_TYPE_SRV, 5),
+            root_view(D3D12_ROOT_PARAMETER_TYPE_SRV, 0, 4),
+            root_view(D3D12_ROOT_PARAMETER_TYPE_UAV, 0, 4),
         };
         D3D12_STATIC_SAMPLER_DESC sampler{};
         sampler.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
@@ -795,7 +803,7 @@ struct Renderer::Impl {
             return;
         }
         uint64_t* data = nullptr;
-        const D3D12_RANGE range{0, kTimestamps * 8};
+        const D3D12_RANGE range{0, kReadbackSize};
         if (SUCCEEDED(slot->readback->Map(0, &range, reinterpret_cast<void**>(&data)))) {
             const auto ms = [&](int a, int b) {
                 return static_cast<float>(
@@ -813,6 +821,12 @@ struct Renderer::Impl {
                 }
                 latest.resolveMs = ms(9, 10);
                 latest.reflectMs = ms(10, 11);
+                probeResults.clear();
+                const auto* light = reinterpret_cast<const float*>(data + kTimestamps);
+                for (const uint64_t key : slot->probes) {
+                    probeResults.push_back({key, {light[0], light[1], light[2]}});
+                    light += 4;
+                }
             }
             const D3D12_RANGE none{0, 0};
             slot->readback->Unmap(0, &none);
@@ -1072,6 +1086,15 @@ struct Renderer::Impl {
         list->SetComputeRootShaderResourceView(9, upload_array(motions.data(), motions.size()));
         list->SetComputeRootShaderResourceView(
             10, lastSkinned.resource ? lastSkinned.address() : skinned.address());
+        slot->probes.clear();
+        std::vector<std::array<float, 4>> points;
+        for (const Probe& probe : frame.probes) {
+            slot->probes.push_back(probe.key);
+            points.push_back({probe.pos[0], probe.pos[1], probe.pos[2], 0.0f});
+        }
+        ensure_buffer(probeBuffer, kMaxProbes * 16, D3D12_RESOURCE_STATE_COMMON);
+        list->SetComputeRootShaderResourceView(11, upload_array(points.data(), points.size()));
+        list->SetComputeRootUnorderedAccessView(12, probeBuffer.address());
 
         const auto dispatch = [&](PassId pass, uint32_t a = 0, uint32_t b = 0) {
             const uint32_t constants[4] = {a, b, 0, 0};
@@ -1079,6 +1102,8 @@ struct Renderer::Impl {
             list->SetComputeRoot32BitConstants(1, 4, constants, 0);
             if (pass == PassExposure) {
                 list->Dispatch(1, 1, 1);
+            } else if (pass == PassProbes) {
+                list->Dispatch((a + 7) / 8, 1, 1);
             } else if (pass == PassBounce) {
                 list->Dispatch((lightWidth / stride + 8) / 8, (lightHeight + 7) / 8, 1);
             } else if (pass == PassShafts) {
@@ -1095,6 +1120,17 @@ struct Renderer::Impl {
         dispatch(PassBounce);
         if (frame.constants.shafts > 0.0f) {
             dispatch(PassShafts);
+        }
+        if (const auto count = static_cast<uint32_t>(points.size()); count > 0) {
+            transition(probeBuffer.resource.Get(), D3D12_RESOURCE_STATE_COMMON,
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            dispatch(PassProbes, count);
+            transition(probeBuffer.resource.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                D3D12_RESOURCE_STATE_COPY_SOURCE);
+            list->CopyBufferRegion(slot->readback.Get(), kTimestamps * 8,
+                probeBuffer.resource.Get(), 0, static_cast<uint64_t>(count) * 16);
+            transition(probeBuffer.resource.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE,
+                D3D12_RESOURCE_STATE_COMMON);
         }
         timestamp(3);
         dispatch(PassTemporal);
@@ -1156,7 +1192,7 @@ bool Renderer::init(void* d3d12Device, void* d3d12Queue, WGPUDevice device, Shad
         slot.upload = m->create_buffer(
             kUploadSize, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
         slot.readback = m->create_buffer(
-            kTimestamps * 8, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
+            kReadbackSize, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
         if (!slot.upload || !slot.readback || FAILED(slot.upload->Map(0, nullptr, &cpu)) ||
             FAILED(m->device->CreateCommandAllocator(
                 D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&slot.allocator))))
@@ -1300,6 +1336,11 @@ WGPUTextureView Renderer::output() const {
 
 WGPUTextureView Renderer::reflection() const {
     return m->failed ? nullptr : m->reflectionView.Get();
+}
+
+std::vector<Renderer::ProbeResult> Renderer::take_probes() {
+    std::lock_guard lock{m->statsMutex};
+    return std::exchange(m->probeResults, {});
 }
 
 RendererStats Renderer::stats() const {
