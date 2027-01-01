@@ -1,0 +1,105 @@
+# Visual upgrade plan: a semi-realistic look
+
+Written 2027-01-01. Follows [PLAN.md](PLAN.md), which covers the path tracer itself.
+
+## Target
+
+The Zelda HD demo Nintendo showed for the Wii U at E3 2011: Twilight Princess proportions and colors, with real materials and
+light. Link fights a giant spider (Twilight Princess's own Armogohma) in a dark hall with torches, a blue marble floor and light from high windows.
+
+What makes that picture, in order of weight:
+1. Materials that differ: polished marble, rough stone, leather, metal and skin each catch light in their own way.
+2. Few, strong lights with deep but readable shadows, warm against cool.
+3. Fine surface detail that moves with the light, from normal maps.
+4. Characters with soft skin, hair and cloth.
+5. Smoother models.
+
+The path tracer gives us 2. This plan adds 1, 3 and 4 first. 5 is the most work per object and comes last.
+
+## Where we start
+
+| | |
+|---|---|
+| Distinct model textures on the disc | 5,686 (2,997 used in stages, 2,680 objects and characters, 9 other) |
+| Their size | mostly 128 to 256 pixels on the longest side, 124 megapixels in total |
+| Distinct material names | 4,869 |
+| Temple of Time (`D_MN06`) | 146 textures, about 65 of its own; its boss room has 9 |
+| Maps for bumps, roughness or metal | none |
+
+- The game loads replacement textures (`texture_replacements`, PNG or DDS) matched by a hash of the original, and mods can register
+  them too. That covers color only.
+- The ray tracing scene decodes the original textures itself (`get_image`), so it does not see replacements yet.
+- The trace pass already finds the surface behind each screen pixel. It can read more maps there, so the game's renderer needs no change.
+- Shine is one number per material today, guessed from its name (`shine_flags`), and metal and polished surfaces use a simple mirror cone.
+- The `Realism` setting alone mostly makes rooms darker. Materials and lights have to be designed together.
+
+## Decisions
+
+**Where new textures come from.** A mix:
+- *Scanned materials* for stone, marble, plaster, wood, bark, soil, moss and metal. ambientCG and Poly Haven publish under CC0, so these may be
+  shared. They are recolored to the average color of the texture they replace, which keeps the palette of each place.
+- *Made from the original* for anything drawn: faces, clothes, ornaments, carvings, signs. Upscaled, with the painted-in
+  shadows reduced, then normal and roughness maps. Candidate: PBRFusion, made for this job in RTX Remix mods; its version 4 states Apache 2.0 and 8 GB
+  of video memory. Roughness needs checking by hand, and sheets with many small pictures confuse it.
+- *By hand* for the few things always on screen: Link above all.
+
+**What may be shared.** Anything made from the game's textures stays on the player's PC: never in the repository or a release. The
+repository may hold the code, the recipes (which original gets which material, with which settings) and CC0 files.
+
+**Classic stays available.** The new look is a setting. Without the texture files everything works as now.
+
+**One place first.** The Temple of Time and Armogohma's room get finished completely before anything else is touched. If it does not look right there,
+the rest of the game would only multiply the problem.
+
+## Steps
+
+### V1. Real materials in the tracer
+- A material file per texture hash: color, normal, roughness, metal, height. Missing maps fall back to values by material type.
+- The ray tracing scene uses replacement colors too, so bounced light matches the picture.
+- Normal maps at the pixel and at ray hits, standard GGX reflection in place of the mirror cone, sampled by roughness.
+- Diffuse and reflected light kept apart up to DLSS, which wants roughness and both colors anyway.
+- Debug views for each map.
+- **Done when:** a test room with hand-set values shows marble, rough stone, gold and cloth that are told apart with the textures switched off, at
+  no more than 2 ms extra at 3040x2240.
+
+### V2. Pilot: Temple of Time
+- Materials for its own textures, and for Armogohma.
+- Color textures at four times the size, tiled scans where the surface is plain.
+- **Done when:** side by side with today's captures it reads as a different generation, and no texture looks out of place next to its neighbours.
+
+### V3. Light and color grading for the new look
+- Lights with a visible source do the work: windows, torches. Fill lights without one fade, ambient drops, and bounced light takes over.
+- Exposure and contrast per area, the game's blur glow replaced by one that follows real brightness.
+- Shafts from windows indoors, which today only exist outdoors and around lamps.
+- **Done when:** Armogohma's room holds up against the demo, and Link can still be read in the dark corners.
+
+### V4. Link and the creatures
+- Skin with light passing through, hair highlights, separate cloth, leather and metal.
+- Sharper eyes and face, made by hand from upscaled originals.
+- **Done when:** a close-up of Link in a cutscene holds up in torchlight and in daylight.
+
+### V5. Shape
+- Height maps as relief: stone joints and carvings get depth without new models.
+- Smoother outlines for characters by subdividing their models while loading. Hard parts such as swords need exceptions.
+- New models only for what still looks wrong after that.
+
+### V6. The rest of the game
+- Area by area, most shared textures first. Materials by name do a first pass for everything, then corrections.
+- Order: Ordon and Faron, Forest Temple, Kakariko and Goron Mines, Hyrule Field, the castle town, the other dungeons, twilight last.
+
+## Budget
+
+- Video memory: four times the size with color, normal and packed roughness maps, compressed (BC7), is about 8 GB for the whole game, but only around 250 MB
+  for an area like the Temple of Time. Fine on 10 GB when loaded per area.
+- Disk: 8 GB for all of it, plus the tools. Drive C: has 12 GB free now, so V6 needs space first. V1 and V2 do not.
+- Time per frame: 2 ms for V1, 1 ms for V3.
+
+## Risks
+
+| Risk | Handling |
+|---|---|
+| Light is traced at half size with DLSS, so normal map detail may blur | Test first thing in V1. Fallback: apply the fine normals when the light is fitted to the full picture |
+| Many materials mix several textures or animate them | The color stays the game's own. Extra maps follow the first texture, like the tint does now |
+| Painted-in shadows fight the traced ones | Reduce them where the color is replaced; measure on walls with strong painted light |
+| Realistic stone next to simple models looks worse than both old | Judge in the pilot, before V6. Hold detail back where the model is plain |
+| Thousands of textures | By material type and by name, hand work only where it shows |
