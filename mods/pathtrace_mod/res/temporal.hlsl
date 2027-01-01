@@ -6,29 +6,63 @@ static const float kMaxHistory = 48;
 
 // Pulls remembered light into the range of this frame's samples around the pixel, so that shadows of
 // moving things don't smear. Noisy surroundings have a wide range and keep their history.
-float3 clampHistory(float3 history, uint image, int2 p, int radius, float width) {
-    float3 m1 = 0;
-    float3 m2 = 0;
-    float count = 0;
-    for (int y = -radius; y <= radius; ++y) {
-        for (int x = -radius; x <= radius; ++x) {
-            const int2 q = clamp(p + int2(x, y), 0, int2(Size) - 1);
-            if (Img[IMG_GEO + (FrameIndex & 1)][q].w <= 0) {
-                continue;
-            }
-            const float3 c = Img[image][q].rgb;
-            m1 += c;
-            m2 += c * c;
-            count += 1;
-        }
+// A group loads its neighbourhood once and sums it along x, then each pixel sums along y.
+#define RADIUS 3
+#define TILE (8 + 2 * RADIUS)
+
+struct Sums {
+    float3 direct;
+    float3 direct2;
+    float3 indirect;
+    float3 indirect2;
+    float count;
+};
+
+groupshared float4 gsDirect[TILE * TILE];  // w = 0 for sky
+groupshared float3 gsIndirect[TILE * TILE];
+groupshared Sums gsRows[TILE * 8];
+
+void loadTile(int2 group, uint index) {
+    for (uint i = index; i < TILE * TILE; i += 64) {
+        const int2 q = group * 8 - RADIUS + int2(i % TILE, i / TILE);
+        const int2 c = clamp(q, 0, int2(Size) - 1);
+        gsDirect[i] = Img[IMG_RAW_DIRECT][c];
+        gsIndirect[i] = Img[IMG_RAW_INDIRECT][c].rgb;
     }
-    m1 /= max(count, 1);
-    const float3 sigma = sqrt(max(m2 / max(count, 1) - m1 * m1, 0));
-    return clamp(history, m1 - sigma * width, m1 + sigma * width);
+}
+
+void sumRows(uint index) {
+    for (uint i = index; i < TILE * 8; i += 64) {
+        Sums sums = (Sums)0;
+        const uint first = i / 8 * TILE + i % 8;
+        for (uint x = 0; x <= 2 * RADIUS; ++x) {
+            const float4 d = gsDirect[first + x];
+            if (d.w > 0) {
+                const float3 s = gsIndirect[first + x];
+                sums.direct += d.rgb;
+                sums.direct2 += d.rgb * d.rgb;
+                sums.indirect += s;
+                sums.indirect2 += s * s;
+                sums.count += 1;
+            }
+        }
+        gsRows[i] = sums;
+    }
+}
+
+float3 clampToRange(float3 history, float3 sum, float3 sum2, float count, float width) {
+    const float3 mean = sum / max(count, 1);
+    const float3 sigma = sqrt(max(sum2 / max(count, 1) - mean * mean, 0));
+    return clamp(history, mean - sigma * width, mean + sigma * width);
 }
 
 [numthreads(8, 8, 1)]
-void main(uint3 id : SV_DispatchThreadID) {
+void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID,
+    uint3 local : SV_GroupThreadID, uint index : SV_GroupIndex) {
+    loadTile(group.xy, index);
+    GroupMemoryBarrierWithGroupSync();
+    sumRows(index);
+    GroupMemoryBarrierWithGroupSync();
     if (any(id.xy >= Size)) {
         return;
     }
@@ -50,7 +84,7 @@ void main(uint3 id : SV_DispatchThreadID) {
         if (clip.w > 0) {
             const float2 prevPixel =
                 (float2(clip.x, -clip.y) / clip.w * 0.5 + 0.5) * Size - 0.5;
-            const float expected = distance(pos, PrevEye);
+            const float expected = clip.w * DEPTH_SCALE;
             const int2 base = int2(floor(prevPixel));
             const float2 f = prevPixel - base;
             for (int i = 0; i < 4; ++i) {
@@ -60,7 +94,7 @@ void main(uint3 id : SV_DispatchThreadID) {
                     continue;
                 }
                 const float4 old = Img[IMG_GEO + prev][q];
-                if (old.w <= 0 || abs(old.w - expected) > 0.02 * expected + 2 ||
+                if (old.w <= 0 || abs(old.w - expected) > 0.02 * expected + 2 * DEPTH_SCALE ||
                     dot(old.xyz, geo.xyz) < 0.85)
                 {
                     continue;
@@ -80,8 +114,18 @@ void main(uint3 id : SV_DispatchThreadID) {
         histIndirect /= weightSum;
         moments /= weightSum;
         length = min(histIndirect.w + 1, kMaxHistory);
-        histDirect.rgb = clampHistory(histDirect.rgb, IMG_RAW_DIRECT, id.xy, 3, 1.0);
-        histIndirect.rgb = clampHistory(histIndirect.rgb, IMG_RAW_INDIRECT, id.xy, 3, 1.5);
+        Sums sums = (Sums)0;
+        for (uint y = 0; y <= 2 * RADIUS; ++y) {
+            const Sums row = gsRows[(local.y + y) * 8 + local.x];
+            sums.direct += row.direct;
+            sums.direct2 += row.direct2;
+            sums.indirect += row.indirect;
+            sums.indirect2 += row.indirect2;
+            sums.count += row.count;
+        }
+        histDirect.rgb = clampToRange(histDirect.rgb, sums.direct, sums.direct2, sums.count, 1.0);
+        histIndirect.rgb =
+            clampToRange(histIndirect.rgb, sums.indirect, sums.indirect2, sums.count, 1.5);
     }
     const float2 l = float2(luma(direct), luma(indirect));
     const float4 newMoments = float4(l.x, l.x * l.x, l.y, l.y * l.y);

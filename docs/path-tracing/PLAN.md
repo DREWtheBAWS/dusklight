@@ -16,11 +16,12 @@ Time per frame on the RTX 3080, vsync off, standing still, Ordon unless noted:
 
 | Traced size | Original | Path traced |
 |---|---|---|
-| 1216x896 (Kakariko, twilight) | 2.5 ms | 5.0 ms |
-| 1824x1344 | 3.6 ms | 9.4 ms |
-| 3040x2240 | 4.2 ms | 23.7 ms |
+| 1216x896 (Kakariko, twilight) | 2.5 ms | 3.0 ms |
+| 1824x1344 | 3.6 ms | 5.4 ms |
+| 3040x2240 | 4.2 ms | 13.0 ms |
 
-Most of the added time is the denoiser (17 of 22 ms at the largest size), so that is the place to optimise.
+At the largest size the denoiser takes 6.2 ms (it was 16.5) and tracing 4.5 ms. The denoiser is limited by texture reads,
+so fewer or smaller reads are what make it faster. The mod logs the time of every pass.
 
 Known gaps:
 - Water, particles and other transparent things keep the original look.

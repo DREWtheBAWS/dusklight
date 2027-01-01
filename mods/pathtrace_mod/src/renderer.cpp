@@ -31,7 +31,7 @@ constexpr uint32_t kInputBase = 0;          // color, depth, normal SRVs
 constexpr uint32_t kOutputBase = 3;         // output UAV followed by the internal images
 constexpr uint32_t kImageCount = 15;
 constexpr uint64_t kUploadSize = 48ull << 20;
-constexpr uint32_t kTimestamps = 8;
+constexpr uint32_t kTimestamps = 16;
 constexpr uint32_t kGeomAlphaTest = GeomAlphaTest;
 
 constexpr uint64_t align_up(uint64_t value, uint64_t alignment) {
@@ -557,9 +557,7 @@ struct Renderer::Impl {
                 desc.Height = height;
                 desc.DepthOrArraySize = 1;
                 desc.MipLevels = 1;
-                // The two geometry images store a distance, which needs full precision.
-                desc.Format =
-                    i < 2 ? DXGI_FORMAT_R32G32B32A32_FLOAT : DXGI_FORMAT_R16G16B16A16_FLOAT;
+                desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
                 desc.SampleDesc.Count = 1;
                 desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
                 const D3D12_HEAP_PROPERTIES props{D3D12_HEAP_TYPE_DEFAULT};
@@ -739,7 +737,12 @@ struct Renderer::Impl {
                 latest.skinMs = ms(0, 1);
                 latest.buildMs = ms(1, 2);
                 latest.traceMs = ms(2, 3);
-                latest.denoiseMs = ms(3, 4);
+                latest.denoiseMs = ms(3, 10);
+                latest.temporalMs = ms(3, 4);
+                for (int i = 0; i < 5; ++i) {
+                    latest.atrousMs[i] = ms(4 + i, 5 + i);
+                }
+                latest.resolveMs = ms(9, 10);
             }
             const D3D12_RANGE none{0, 0};
             slot->readback->Unmap(0, &none);
@@ -965,18 +968,20 @@ struct Renderer::Impl {
         dispatch(PassTrace);
         timestamp(3);
         dispatch(PassTemporal);
+        timestamp(4);
         uint32_t ping = 0;
-        if (frame.constants.denoise != 0) {
-            for (uint32_t i = 0; i < 5; ++i) {
+        for (uint32_t i = 0; i < 5; ++i) {
+            if (frame.constants.denoise != 0) {
                 dispatch(PassAtrous, ping, 1u << i);
                 ping ^= 1;
             }
+            timestamp(5 + i);
         }
         dispatch(PassExposure, ping);
         dispatch(PassResolve, ping);
-        timestamp(4);
+        timestamp(10);
         list->ResolveQueryData(queries.Get(), D3D12_QUERY_TYPE_TIMESTAMP,
-            static_cast<UINT>(slot - slots.data()) * kTimestamps, 5, slot->readback.Get(), 0);
+            static_cast<UINT>(slot - slots.data()) * kTimestamps, 11, slot->readback.Get(), 0);
         slot->timed = true;
         historyValid = true;
 

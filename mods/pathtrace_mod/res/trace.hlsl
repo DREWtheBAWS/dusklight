@@ -304,7 +304,7 @@ void main(uint3 id : SV_DispatchThreadID) {
             n = -n;
         }
     }
-    Img[geo][id.xy] = float4(n, dist);
+    Img[geo][id.xy] = float4(n, mul(ProjFromWorld, float4(pos, 1)).w * DEPTH_SCALE);
 
     if (DebugView == 5 || DebugView == 6 || DebugView >= 8) {
         // What the rays see, to compare against the raster image.

@@ -14,6 +14,9 @@ struct RendererStats {
     float buildMs = 0;
     float traceMs = 0;
     float denoiseMs = 0;
+    float temporalMs = 0;
+    float atrousMs[5] = {};
+    float resolveMs = 0;
     uint32_t triangles = 0;
     uint32_t blasBuilds = 0;
     uint32_t width = 0;

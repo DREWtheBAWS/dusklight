@@ -72,7 +72,9 @@ switch ($Action) {
     "shot" {
         $game = Get-Game
         if (-not $game) { "game is not running"; Show-Log 10; exit 1 }
-        Set-Content $dev $Set -Encoding ascii
+        # Swapped in whole, or the game may read half of it.
+        Set-Content "$dev.new" $Set -Encoding ascii
+        Move-Item "$dev.new" $dev -Force
         Start-Sleep -Milliseconds ([int]($Wait * 1000))
         Add-Type -AssemblyName System.Drawing
         Add-Type @"

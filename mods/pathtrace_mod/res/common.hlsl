@@ -82,7 +82,7 @@ RWTexture2D<float4> Img[16] : register(u1);
 
 SamplerState LinearWrap : register(s0);
 
-#define IMG_GEO 0             // +frame parity: xyz normal, w view distance (0 = sky)
+#define IMG_GEO 0             // +frame parity: xyz normal, w view depth * DEPTH_SCALE (0 = sky)
 #define IMG_RAW_DIRECT 2
 #define IMG_RAW_INDIRECT 3
 #define IMG_HIST_DIRECT 4     // +parity: rgb, w history length
@@ -91,6 +91,9 @@ SamplerState LinearWrap : register(s0);
 #define IMG_FILTER_DIRECT 10  // +ping: rgb, variance
 #define IMG_FILTER_INDIRECT 12
 #define IMG_EXPOSURE 14       // one pixel
+
+// Keeps far away depths inside the range of a 16-bit float.
+#define DEPTH_SCALE (1.0 / 16.0)
 
 static const float PI = 3.14159265;
 

@@ -571,6 +571,12 @@ void log_stats() {
             gpu.skinMs, gpu.buildMs, gpu.blasBuilds, gpu.traceMs, gpu.denoiseMs, gpu.width,
             gpu.height)
             .c_str());
+    svc_log->info(
+        mod_ctx, fmt::format("denoise: temporal {:.2f}, filter {:.2f} {:.2f} {:.2f} {:.2f} {:.2f}, "
+                             "resolve {:.2f}",
+                     gpu.temporalMs, gpu.atrousMs[0], gpu.atrousMs[1], gpu.atrousMs[2],
+                     gpu.atrousMs[3], gpu.atrousMs[4], gpu.resolveMs)
+                     .c_str());
 }
 
 // Average time between frames, with the effect on or off.
