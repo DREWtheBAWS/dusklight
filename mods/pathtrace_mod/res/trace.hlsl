@@ -71,20 +71,28 @@ void main(uint3 id : SV_DispatchThreadID) {
     Surface under = (Surface)0;
     if (!actor) {
         float t;
-        closestHit(pos - view * reach, view, 2 * reach, true, MASK_ALL, under, t);
+        if (!closestHit(pos - view * reach, view, 2 * reach, true, MASK_ALL, under, t)) {
+            under.geom = ~0u;
+        }
     }
-    if (actor ? (flags & GEOM_SELF_LIT) != 0 : under.selfLit) {
+    if (!actor) {
+        flags = under.geom != ~0u ? Geoms[under.geom].flags : 0;
+    }
+    if ((flags & GEOM_SELF_LIT) != 0) {
         // Shown as the game drew it; w tells the last pass.
         Img[IMG_RAW_DIRECT][id.xy] = float4(1, 1, 1, PIXEL_SELF_LIT);
         Img[IMG_RAW_INDIRECT][id.xy] = float4(0, 0, 0, 1);
         return;
     }
 
+    const uint shine = (flags >> GEOM_SHINE_SHIFT & 15) * 4 + ((flags & GEOM_POLISHED) != 0 ? 64 : 0);
     float3 direct = 0;
     for (uint sampleIndex = 0; sampleIndex < Samples; ++sampleIndex) {
         direct += directLight(pos, n, geoN, lampScale, !actor, under.corners);
     }
-    Img[IMG_RAW_DIRECT][id.xy] = float4(
-        clampSample(direct / Samples), roomAmbient ? PIXEL_ROOM : PIXEL_ACTOR);
+    const uint kind = (roomAmbient ? PIXEL_ROOM : PIXEL_ACTOR) + shine;
+    // Wet ground is darker.
+    direct *= 1 - 0.45 * wetAt(pos, n, geoN, kind);
+    Img[IMG_RAW_DIRECT][id.xy] = float4(clampSample(direct / Samples), kind);
     Img[IMG_RAW_INDIRECT][id.xy] = 0;
 }

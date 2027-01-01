@@ -57,6 +57,12 @@ The Quality setting picks a row of `kQualities`. Low and Medium calculate light 
 | High (default) | 2 | full | 13.0 ms |
 | Ultra | 3 | full | 19.8 ms, light shafts included |
 
+Metal, polished stone, glass and wet ground mirror the scene (`addGloss` in `bounce.hlsl`). The game has no data that says what
+is metal: it paints the shine into textures. So `shine_flags` goes by the names of materials (`armor`, `gold`, `tetu` for iron,
+`mable` for marble). The result goes through the denoiser with the bounced light, so these mirrors are soft. Rain darkens open
+ground and fills puddles (`wetAt`), by the game's own number of rain drops; the dev file takes `wetness 0` to `100`. Debug view 12
+shows metal in yellow and polished surfaces in blue.
+
 Light shafts (`shafts.hlsl`) show sun and moonlight in the air outdoors, except in twilight areas, whose key light is not
 a real sun. They add about 0.6 ms at that size. Low, Medium and High above were measured without them. Lamps make none.
 
@@ -87,7 +93,7 @@ so fewer or smaller reads are what make it faster. Water reflections add 0.15 ms
 smallest size and 0.8 ms at the largest (Lake Hylia). The mod logs the time of every pass.
 
 Still missing from the milestones below: a material's further texture layers in bounced light, which are averaged (M4), ReSTIR
-(M5), NRD or DLSS (M6), lit particles and glass, refraction, metal and wet surfaces (M7) and the slider of M8.
+(M5), NRD or DLSS (M6), lit particles and glass, refraction (M7) and the slider of M8.
 
 Known gaps:
 - Particles, glass, foam and waterfalls keep the original look (the pond's waterfall fits in by day and night). Water reflects, but its own color and the light below the

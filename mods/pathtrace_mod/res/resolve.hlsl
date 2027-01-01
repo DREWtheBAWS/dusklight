@@ -39,7 +39,7 @@ Lit lightFor(uint2 p) {
         const float facing = hasNormal ? abs(dot(geo.xyz, n)) : 1;
         const float off = abs(dot(d, geo.xyz)) + 0.05 * length(d);
         pixels[i] = q;
-        selfLit[i] = Img[IMG_RAW_DIRECT][q].w == PIXEL_SELF_LIT;
+        selfLit[i] = PIXEL_KIND(Img[IMG_RAW_DIRECT][q].w) == PIXEL_SELF_LIT;
         weights[i] = geo.w <= 0 ? 0
                                 : ((o.x ? f.x : 1 - f.x) * (o.y ? f.y : 1 - f.y) + 0.01) *
                                       (pow(facing, 8) * exp(-off * scale) + 1e-4);
@@ -145,8 +145,15 @@ void main(uint3 id : SV_DispatchThreadID) {
         // How many frames of direct light the pixel has gathered.
         result = Img[IMG_HIST_DIRECT + (FrameIndex & 1)][lit.pixel].w / 48;
         break;
+    case 12: {
+        // Metal in yellow, polished surfaces in blue.
+        const float w = Img[IMG_RAW_DIRECT][lit.pixel].w;
+        result = color.rgb * 0.3 +
+                 PIXEL_SHINE(w) * (PIXEL_POLISHED(w) ? float3(0, 0.3, 0.7) : float3(0.7, 0.6, 0));
+        break;
+    }
     default: {
-        result = Img[IMG_RAW_DIRECT][lit.pixel].w == PIXEL_SELF_LIT
+        result = PIXEL_KIND(Img[IMG_RAW_DIRECT][lit.pixel].w) == PIXEL_SELF_LIT
                      ? color.rgb
                      : toGamma(tonemap(albedo * (direct + indirect) * exposure));
         if (FogEnd > FogStart) {

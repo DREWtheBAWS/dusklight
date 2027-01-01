@@ -105,6 +105,24 @@ float3 directLight(float3 pos, float3 n, float3 geoN, float lampScale, bool room
     return sum;
 }
 
+// How wet rain has made the ground at a point, 0 to 1. Above a half it is a puddle. Water gathers in
+// patches, and not under a roof.
+float wetAt(float3 pos, float3 n, float3 geoN, float w) {
+    if (Wetness <= 0 || !Gloss || PIXEL_KIND(w) != PIXEL_ROOM || n.y < 0.6) {
+        return 0;
+    }
+    if (occluded(offsetOrigin(pos, geoN), normalize(float3(0.05, 1, 0.03)), 1e5)) {
+        return 0;
+    }
+    const float2 q = pos.xz / 190;
+    const float2 r = pos.xz / 67;
+    const float patches = sin(q.x + sin(q.y * 1.7) * 1.3) * sin(q.y * 1.1 + sin(q.x * 0.9) * 1.7) +
+                          0.25 * sin(r.x + sin(r.y * 1.3)) * sin(r.y + sin(r.x * 1.6));
+    const float flat = saturate((n.y - 0.85) * 10);
+    return Wetness * saturate((n.y - 0.6) * 4) *
+           lerp(0.4, 1, flat * smoothstep(0.25, 0.6, patches + 0.3 * (Wetness - 1)));
+}
+
 float3 clampSample(float3 c) {
     if (any(isnan(c)) || any(isinf(c))) {
         return 0;

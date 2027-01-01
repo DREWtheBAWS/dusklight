@@ -416,6 +416,15 @@ void add_twilight_key(pt::FrameData& frame, const Color& ambient, const Color& a
     }
 }
 
+// The dev file can make it wet without waiting for rain.
+void override_wetness(pt::FrameConstants& c) {
+    long long percent = -1;
+    pt::dev::override_option("wetness", percent);
+    if (percent >= 0) {
+        c.wetness = static_cast<float>(percent) / 100.0f;
+    }
+}
+
 void fill_lighting(pt::FrameData& frame) {
     pt::FrameConstants& c = frame.constants;
     dScnKy_env_light_c* env = dKy_getEnvlight();
@@ -448,6 +457,9 @@ void fill_lighting(pt::FrameData& frame) {
         sun_direction(day ? daytime : daytime + 180.0f, c.sunShadeDir, c.sunDir);
         const Color key = soften_sun(day ? sun : moon);
         store(c.sunColor, key);
+        if (!dKy_darkworld_check() && dKy_Outdoor_check()) {
+            c.wetness = std::clamp(static_cast<float>(env->raincnt) / 120.0f, 0.0f, 1.0f);
+        }
         if (!dKy_darkworld_check()) {
             c.shafts = static_cast<float>(get_int(g_options.shafts, 100, 0, 400)) / 100.0f;
         }
@@ -774,9 +786,11 @@ void on_scene_begin(ModContext*, const GfxStageContext* stage, void*) {
     c.denoise = get_bool(g_options.denoise, true) ? 1 : 0;
     c.exposure = static_cast<float>(get_int(g_options.exposure, 100, 10, 1000)) / 100.0f;
     c.autoExposure = !get_bool(g_options.autoExposure, true) ? 0 : (dKy_darkworld_check() ? 2 : 1);
-    c.debugView = static_cast<uint32_t>(get_int(g_options.debugView, 0, 0, 11));
+    c.debugView = static_cast<uint32_t>(get_int(g_options.debugView, 0, 0, 12));
     fill_camera(*frame, camera);
     fill_lighting(*frame);
+    c.gloss = get_bool(g_options.reflections, true) ? 1 : 0;
+    override_wetness(c);
     g_stats = {};
     pt::capture_scene(*frame, g_stats);
     frame->hasWater = frame->hasWater && get_bool(g_options.reflections, true);
@@ -920,7 +934,8 @@ ModResult build_controls_tab(
 
     add_number(left, "Light Shafts", g_options.shafts, 0, 400, 10, "%",
         "Sun and moon beams in the air, outdoors.");
-    add_toggle(left, "Water Reflections", g_options.reflections, "Traces reflections on water.");
+    add_toggle(left, "Reflections", g_options.reflections,
+        "Traces reflections on water, metal, polished stone and wet ground.");
 
     static const char* kViews[] = {"Off", "Surface color", "Normals", "Direct light",
         "Indirect light", "Traced scene", "Traced scene error", "Noisy light"};

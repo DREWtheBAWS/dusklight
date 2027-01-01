@@ -42,7 +42,9 @@ cbuffer Frame : register(b0) {
     uint LightScale;
     float Shafts;     // how strongly sunbeams show in the air, 0 = not at all
     uint ShaftScale;  // screen pixels per pixel of them, across and down
-    uint3 FramePad;
+    float Wetness;    // of ground under the open sky, 0 to 1
+    uint Gloss;       // whether metal, polished and wet surfaces reflect
+    uint FramePad;
 };
 
 cbuffer Pass : register(b1) {
@@ -97,14 +99,19 @@ struct Light {
 #define GEOM_ALPHA_WRAP_SHIFT_S 9
 #define GEOM_ALPHA_WRAP_SHIFT_T 11
 #define GEOM_SELF_LIT 8192
+#define GEOM_SHINE_SHIFT 14  // four bits: how much like bare metal, or how polished
+#define GEOM_POLISHED 262144
 
 #define EXPOSURE_TWILIGHT 2
 
-// Alpha of IMG_RAW_DIRECT
+// Alpha of IMG_RAW_DIRECT holds one of these, plus 4 * shine (0 to 15), plus 64 when polished
 #define PIXEL_SKY 0
 #define PIXEL_ROOM 1
 #define PIXEL_SELF_LIT 2
 #define PIXEL_ACTOR 3  // with the ambient of characters
+#define PIXEL_KIND(w) (uint(w) & 3)
+#define PIXEL_SHINE(w) ((uint(w) >> 2 & 15) / 15.0)
+#define PIXEL_POLISHED(w) ((uint(w) & 64) != 0)
 
 RaytracingAccelerationStructure Scene : register(t0);
 StructuredBuffer<Geom> Geoms : register(t1);

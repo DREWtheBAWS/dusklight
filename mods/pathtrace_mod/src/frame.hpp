@@ -44,6 +44,9 @@ enum GeomFlags : uint32_t {
     GeomAlphaWrapShiftT = 11,
     // The game never lights it: lava, ice, glowing eyes. Shows its own color and gives off light.
     GeomSelfLit = 1 << 13,
+    // Four bits: how much like bare metal it is, or how polished with GeomPolished.
+    GeomShineShift = 14,
+    GeomPolished = 1 << 18,  // stone or glass: reflects white, mostly at flat angles
 };
 
 struct Geometry {
@@ -131,7 +134,9 @@ struct FrameConstants {
     uint32_t lightScale;    // screen pixels per light pixel, across and down
     float shafts;           // how strongly sunbeams show in the air, 0 = not at all
     uint32_t shaftScale;    // screen pixels per pixel of them, across and down
-    uint32_t pad[3];
+    float wetness;          // of ground under the open sky, 0 to 1
+    uint32_t gloss;         // whether metal, polished and wet surfaces reflect
+    uint32_t pad;
 };
 static_assert(sizeof(FrameConstants) % 16 == 0);
 

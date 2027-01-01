@@ -618,8 +618,14 @@ using Color = std::array<float, 4>;
 
 // The color a material comes out with when every texture is replaced by its average and the light
 // is neutral, as in the unlit picture. Empty when it can't be told.
-std::optional<Color> average_color(
-    const DrawnShape& drawn, J3DTevBlock* tev, const Color& vertex, FrameData& frame) {
+// Texture coordinates in the mask are taken to read a texture of one even value instead. The
+// replacement is also the strength of highlights.
+std::optional<Color> average_color(const DrawnShape& drawn, J3DTevBlock* tev, const Color& vertex,
+    FrameData& frame, uint32_t replacedCoords = 0, float replacement = 0.0f) {
+    // The second color channel holds the game's highlights, which the unlit picture leaves out.
+    const auto is_highlight = [&](u32 stage) {
+        return (tev->getTevOrder(stage)->mColorChan & 1) != 0;
+    };
     constexpr float kScales[4] = {1.0f, 2.0f, 4.0f, 0.5f};
     const u32 count = tev->getTevStageNum();
     // Games keep light low and multiply it back up. Neutral light is one over that factor, the same
@@ -634,7 +640,7 @@ std::optional<Color> average_color(
         for (const int arg : {stage->mTevColorAB >> 4, stage->mTevColorAB & 15,
                  stage->mTevColorCD >> 4, stage->mTevColorCD & 15})
         {
-            if (arg == GX_CC_RASC) {
+            if (arg == GX_CC_RASC && !is_highlight(i)) {
                 value = std::max(value, 1.0f);
             } else if (arg < 8 && (arg & 1) == 0) {
                 value = std::max(value, gain[arg >> 1]);
@@ -680,6 +686,11 @@ std::optional<Color> average_color(
                 texture = cached->average;
             }
         }
+        if (const u8 coord = tev->getTevOrder(i)->mTexCoord;
+            coord < 8 && (replacedCoords >> coord & 1) != 0)
+        {
+            texture = {replacement, replacement, replacement, texture[3]};
+        }
         const auto colorInput = [&](u32 arg, u32 channel) {
             switch (arg) {
             case GX_CC_TEXC:
@@ -687,7 +698,7 @@ std::optional<Color> average_color(
             case GX_CC_TEXA:
                 return texture[3];
             case GX_CC_RASC:
-                return vertex[channel] * light;
+                return is_highlight(i) ? replacement : vertex[channel] * light;
             case GX_CC_RASA:
                 return vertex[3];
             case GX_CC_ONE:
@@ -737,6 +748,91 @@ std::optional<Color> average_color(
         regs[alphaOp >> 6 & 3][3] = out[3];
     }
     return regs[0];
+}
+
+// The texture coordinates that follow the surface normal: a picture of made-up surroundings.
+uint32_t mirror_coords(J3DMaterial* material) {
+    J3DTexGenBlock* gen = material->getTexGenBlock();
+    uint32_t coords = 0;
+    for (u32 i = 0; gen != nullptr && i < gen->getTexGenNum() && i < 8; ++i) {
+        const J3DTexCoord* coord = gen->getTexCoord(i);
+        if (coord == nullptr || coord->mTexGenSrc != GX_TG_NRM || coord->mTexGenMtx >= GX_IDENTITY)
+        {
+            continue;
+        }
+        J3DTexMtx* matrix = gen->getTexMtx((coord->mTexGenMtx - GX_TEXMTX0) / 3);
+        if (matrix == nullptr) {
+            continue;
+        }
+        switch (matrix->getTexMtxInfo().mInfo & 0x3F) {
+        case J3DTexMtxMode_EnvmapBasic:
+        case J3DTexMtxMode_Unknown5:
+        case J3DTexMtxMode_EnvmapOld:
+        case J3DTexMtxMode_Envmap:
+        case J3DTexMtxMode_EnvmapOldEffectMtx:
+        case J3DTexMtxMode_EnvmapEffectMtx:
+            coords |= 1u << i;
+            break;
+        default:
+            break;
+        }
+    }
+    return coords;
+}
+
+// How much brighter that picture and the game's highlights can make the material.
+float shine_of(const DrawnShape& drawn, J3DTevBlock* tev, const Color& vertex, FrameData& frame) {
+    const uint32_t coords = mirror_coords(drawn.material);
+    const auto dark = average_color(drawn, tev, vertex, frame, coords, 0.0f);
+    const auto bright = average_color(drawn, tev, vertex, frame, coords, 1.0f);
+    if (!dark || !bright) {
+        return 0.0f;
+    }
+    float most = 0.0f;
+    for (u32 c = 0; c < 3; ++c) {
+        most = std::max(most, (*bright)[c] - (*dark)[c]);
+    }
+    return std::clamp(most, 0.0f, 1.0f);
+}
+
+// The game paints metal into textures and nothing else sets it apart, but the names tell. Tetu and
+// teppan are iron, kanagu is metalwork, yari is a spear, mable is marble.
+uint32_t shine_flags(const DrawnShape& drawn, float measured) {
+    struct Word {
+        std::string_view text;
+        float shine;
+        bool polished;
+    };
+    static constexpr Word kWords[] = {{"mirror", 1.0f, false}, {"sword", 1.0f, false},
+        {"gold", 0.8f, false}, {"armor", 0.7f, false}, {"shield", 0.7f, false},
+        {"gauntlet", 0.7f, false}, {"tiara", 0.7f, false}, {"mace", 0.6f, false},
+        {"metal", 0.6f, false}, {"silver", 0.6f, false}, {"yari", 0.5f, false},
+        {"spear", 0.5f, false}, {"magne", 0.5f, false}, {"pipe", 0.4f, false},
+        {"chain", 0.4f, false}, {"iron", 0.4f, false}, {"tetu", 0.4f, false},
+        {"teppan", 0.4f, false}, {"kanagu", 0.4f, false}, {"mable", 1.0f, true},
+        {"glass", 1.0f, true}};
+    float shine = measured;
+    bool polished = false;
+    JUTNameTab* names = drawn.model != nullptr && drawn.model->getModelData() != nullptr ?
+                            drawn.model->getModelData()->getMaterialName() :
+                            nullptr;
+    const char* name =
+        names != nullptr ? names->getName(static_cast<int>(drawn.material->getIndex())) : nullptr;
+    if (name != nullptr) {
+        std::string lower{name};
+        for (char& c : lower) {
+            c = c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c;
+        }
+        for (const Word& word : kWords) {
+            if (word.shine > shine && lower.find(word.text) != std::string::npos) {
+                shine = word.shine;
+                polished = word.polished;
+                break;
+            }
+        }
+    }
+    const auto level = static_cast<uint32_t>(std::lround(shine * 15.0f));
+    return level == 0 ? 0 : level << GeomShineShift | (polished ? GeomPolished : 0);
 }
 
 // Whether the light on a material has no effect on its color.
@@ -836,6 +932,7 @@ Geometry make_geometry(const DrawnShape& drawn, const CachedShape& shape, FrameD
                 vertex[3] = static_cast<float>(color->a) / 255.0f;
             }
         }
+        geometry.flags |= shine_flags(drawn, shine_of(drawn, tev, vertex, frame));
         const Color first = texture != nullptr ? texture->average : Color{1.0f, 1.0f, 1.0f, 1.0f};
         if (const auto whole = average_color(drawn, tev, vertex, frame)) {
             for (u32 c = 0; c < 3; ++c) {
@@ -1810,6 +1907,13 @@ void dump_scene(const float eye[3], void (*print)(const std::string&)) {
                     c->getEnable(), c->getLightMask(), c->getAmbSrc());
             if (J3DColorChan* c = m->getColorChan(1))
                 line += fmt::format(" alphaSrc {}", c->getMatSrc());
+            for (u32 k = 0; k < 4; ++k) {
+                if (J3DColorChan* c = m->getColorChan(k)) {
+                    line +=
+                        fmt::format(" ch{}:en{}attn{}diff{}", k, static_cast<int>(c->getEnable()),
+                            static_cast<int>(c->getAttnFn()), static_cast<int>(c->getDiffuseFn()));
+                }
+            }
             if (J3DGXColor* c = m->getMatColor(0))
                 line += fmt::format(" matAlpha {}", c->a);
             if (J3DPEBlock* pe = m->getPEBlock()) {
@@ -1859,6 +1963,8 @@ void dump_scene(const float eye[3], void (*print)(const std::string&)) {
                 if (const auto c = average_color(d, t, {1.0f, 1.0f, 1.0f, 1.0f}, unused)) {
                     line += fmt::format(" average {:.2f},{:.2f},{:.2f}", (*c)[0], (*c)[1], (*c)[2]);
                 }
+                line += fmt::format(" mirror {:x} shine {:.2f}", mirror_coords(m),
+                    shine_of(d, t, {1.0f, 1.0f, 1.0f, 1.0f}, unused));
             }
             if (J3DTevBlock* t = m->getTevBlock()) {
                 for (u32 s = 0; s < t->getTevStageNum(); ++s)
