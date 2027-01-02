@@ -148,7 +148,7 @@ void read_files() {
 }
 
 const char* suffix(MaterialFile file) {
-    return file == MaterialFile::Color ? "_color" : "_material";
+    return file == MaterialFile::Color ? "_color" : file == MaterialFile::Map ? "_material" : "_height";
 }
 
 }  // namespace

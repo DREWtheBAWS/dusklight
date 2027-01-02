@@ -30,6 +30,7 @@ struct TextureUpload {
     uint32_t height = 0;
     std::vector<uint8_t> rgba;
     bool relief = false;  // slopes in red and green, roughness in blue
+    bool onlyRed = false;
 };
 
 enum GeomFlags : uint32_t {
@@ -71,6 +72,7 @@ struct Geometry {
     float fadeTint[3] = {1.0f, 1.0f, 1.0f};
     float fadeMatrix[2][3] = {{1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}};
     uint32_t materialMap = 0;  // texture id of the relief and roughness, 0 = none
+    uint32_t heightMap = 0;    // texture id, 0 = flat
     uint32_t surface = 255;    // from pack_surface
     uint32_t modelTexture = ~0u;  // number of the texture in its model
 };
@@ -193,7 +195,8 @@ struct FrameConstants {
     float movers[2 * kMaxMistMovers][4];  // position and radius, speed and height
     float motes[5];  // how much dust, pollen, embers, fireflies and ash is in the air, 1 = usual
     float damp;      // wetness of the ground even where no rain falls, 0 to 1
-    float unused[2];
+    float relief;    // depth of walls and floors, 1 = as the height maps say, 0 = flat
+    float unused;
 };
 static_assert(sizeof(FrameConstants) % 16 == 0);
 

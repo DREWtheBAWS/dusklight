@@ -108,6 +108,9 @@ float paintedShade(Geom g, Corner c, Material m) {
     return pow(clamp((around + 0.01) / (here + 0.01), 0.4, 2.5), 0.5 * soft) * lerp(1, 0.86, soft);
 }
 
+// From a point to the spot that shows there, see relief.hlsli.
+static float2 ReliefUv = 0;
+
 // How steep the relief of a surface is at a point, as a new normal, and what it is made of. pixelSize is how wide a pixel
 // is there, slant how much of the surface faces the viewer: at flat angles a pixel covers a long strip of it.
 Material materialAt(Geom g, Corner c, Triangle corners, float3 pos, float3 view, float pixelSize, float slant, inout float3 n) {
@@ -149,7 +152,7 @@ Material materialAt(Geom g, Corner c, Triangle corners, float3 pos, float3 view,
     const float3 away = normalize(view - n * dot(n, view) + 1e-5) * strip;
     const float2 stretch = float2(dot(away, across) / max(dot(across, across), 1e-9),
                                   dot(away, down) / max(dot(down, down), 1e-9));
-    const float2 uv = uv0 + uv1 * c.bary.y + uv2 * c.bary.z;
+    const float2 uv = uv0 + uv1 * c.bary.y + uv2 * c.bary.z + ReliefUv;
     const uint wrapS = g.flags >> GEOM_WRAP_SHIFT_S & 3;
     const uint wrapT = g.flags >> GEOM_WRAP_SHIFT_T & 3;
     float4 map = 0;

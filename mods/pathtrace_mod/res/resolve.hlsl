@@ -194,7 +194,7 @@ void main(uint3 id : SV_DispatchThreadID) {
         Out[id.xy] = float4(graded ? grade(shown) : shown, graded || any(air > 0) || fog.a < 0.998 ? 1 : 0);
         return;
     }
-    const float3 albedo = toLinear(color.rgb);
+    const float3 albedo = toLinear(colorAt(id.xy));
     const Lit lit = lightFor(id.xy);
     float3 direct = lit.direct;
     const float3 indirect = lit.indirect;

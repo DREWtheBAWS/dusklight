@@ -85,6 +85,7 @@ struct CachedTexture {
     std::array<float, 4> average{1.0f, 1.0f, 1.0f, 1.0f};
     uint32_t map = 0;       // texture id of the relief and roughness
     bool fromFile = false;  // that map
+    uint32_t height = 0;    // texture id of the height map, 0 = none
 };
 
 struct DrawnShape {
@@ -435,7 +436,7 @@ CachedMesh& get_mesh(J3DModelData* modelData, FrameData& frame) {
 }
 
 void remove_texture(const CachedTexture& texture, FrameData& frame) {
-    for (const uint32_t id : {texture.id, texture.map}) {
+    for (const uint32_t id : {texture.id, texture.map, texture.height}) {
         if (id != 0) {
             frame.removedTextures.push_back(id);
             g_fileMaps.erase(id);
@@ -484,6 +485,10 @@ void add_material_map(CachedTexture& cached, const uint8_t* image, uint32_t form
         const std::string name = file_name(image, format, width, height, size, palette);
         cached.fromFile = request_material_file(name, MaterialFile::Map, cached.map);
         request_material_file(name, MaterialFile::Color, cached.id);
+        if (const uint32_t id = g_nextTextureId; request_material_file(name, MaterialFile::Height, id)) {
+            cached.height = id;
+            ++g_nextTextureId;
+        }
     }
     TextureUpload upload;
     upload.id = cached.map;
@@ -1116,6 +1121,7 @@ void find_surface(const DrawnShape& drawn, uint32_t textureIndex, const CachedTe
     if (texture != nullptr && (material.bump > 0.0f || material.variation > 0.0f)) {
         get_texture(drawn.texture, static_cast<uint16_t>(textureIndex), frame, true);
         geometry.materialMap = texture->map;
+        geometry.heightMap = drawn.actor ? 0 : texture->height;
         if (texture->fromFile && g_fileMaps.contains(texture->map)) {
             // The map says it all.
             geometry.surface = pack_surface({.roughness = 0.5f,
@@ -2372,7 +2378,8 @@ void capture_scene(FrameData& frame, SceneStats& stats) {
         // Its texture may be gone by now, or the file may be broken.
         const auto user = std::find_if(g_textures.begin(), g_textures.end(),
             [&](const auto& entry) {
-                return entry.second.id == image.id || entry.second.map == image.id;
+                return entry.second.id == image.id || entry.second.map == image.id ||
+                       entry.second.height == image.id;
             });
         if (user != g_textures.end() && !image.rgba.empty()) {
             const bool isMap = user->second.map == image.id;
@@ -2380,7 +2387,8 @@ void capture_scene(FrameData& frame, SceneStats& stats) {
                 g_fileMaps.insert(image.id);
             }
             frame.textures.push_back(
-                {image.id, image.width, image.height, std::move(image.rgba), isMap});
+                {image.id, image.width, image.height, std::move(image.rgba), isMap,
+                    user->second.height == image.id});
         }
     }
     auto& lists = g_dComIfG_gameInfo.drawlist;

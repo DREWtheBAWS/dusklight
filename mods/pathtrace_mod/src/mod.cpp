@@ -113,6 +113,7 @@ struct Options {
     Option fog{"fog"};
     Option groundFog{"groundFog"};
     Option motes{"motes"};
+    Option relief{"relief"};
     Option particles{"particles"};
     Option reuse{"reuse"};
     Option debugView{"debugView"};
@@ -959,6 +960,9 @@ void on_scene_begin(ModContext*, const GfxStageContext* stage, void*) {
     pt::fill_air(c, static_cast<float>(get_int(g_options.groundFog, 100, 0, 300)) / 100.0f,
         static_cast<float>(get_int(g_options.motes, 100, 0, 300)) / 100.0f);
     c.gloss = get_bool(g_options.reflections, true) ? 1 : 0;
+    c.relief = get_bool(g_options.materials, true) ?
+                   static_cast<float>(get_int(g_options.relief, 100, 0, 300)) / 50.0f :
+                   0.0f;
     c.reuse = get_bool(g_options.reuse, true) ? 1 : 0;
     apply_realism(*frame);
     override_wetness(c);
@@ -1219,6 +1223,8 @@ ModResult build_controls_tab(
     add_number(left, "Fog", g_options.fog, 0, 400, 10, "%",
         "Air that shows the light in it: sunbeams between leaves, halos around lamps, mist low over "
         "the ground. Thicker in the morning, in the evening and in rain.");
+    add_number(left, "Depth of Stone", g_options.relief, 0, 300, 10, "%",
+        "How deep joints and carvings of walls and floors are. Needs redrawn textures.");
     add_number(left, "Dust and Embers", g_options.motes, 0, 300, 10, "%",
         "Small things adrift in the air. res/air.txt says what there is in which area.");
     add_number(left, "Ground Fog", g_options.groundFog, 0, 300, 10, "%",
@@ -1304,6 +1310,7 @@ MOD_EXPORT ModResult mod_initialize(ModError* error) {
         !register_bool(g_options.reflections, true) ||
         !register_bool(g_options.materials, true) || !register_bool(g_options.fur, true) || !register_int(g_options.shafts, 100) || !register_int(g_options.fog, 100) ||
         !register_int(g_options.groundFog, 100) || !register_int(g_options.motes, 100) ||
+        !register_int(g_options.relief, 100) ||
         !register_bool(g_options.particles, true) || !register_bool(g_options.reuse, true) ||
         !register_int(g_options.debugView, 0))
     {

@@ -28,15 +28,15 @@ using Microsoft::WRL::ComPtr;
 
 constexpr uint32_t kFramesInFlight = 3;
 constexpr uint32_t kHeapSize = 32768;
-constexpr uint32_t kFixedDescriptors = 40;  // screen textures; bindless resources come after
+constexpr uint32_t kFixedDescriptors = 48;  // screen textures; bindless resources come after
 constexpr uint32_t kInputBase = 0;          // color, depth, normal SRVs
 constexpr uint32_t kOutputBase = 3;         // output UAV followed by the internal images
-constexpr uint32_t kImageCount = 35;
+constexpr uint32_t kImageCount = 36;
 constexpr uint32_t kMistImage = 25;        // two of them, and the ground
 constexpr uint32_t kMistCells = 512;       // as in mist.hlsli
 constexpr uint32_t kReflectionImage = 15;  // shared with the game's renderer
 // What DLSS reads and, last, writes. Only exist while it runs.
-constexpr uint32_t kDlssImages = 28;
+constexpr uint32_t kDlssImages = 29;
 constexpr DXGI_FORMAT kDlssFormats[] = {
     DXGI_FORMAT_R16G16B16A16_FLOAT,  // light
     DXGI_FORMAT_R16G16B16A16_FLOAT,  // normal and roughness
@@ -82,8 +82,10 @@ struct GpuGeom {
     float fadeOffset[2];
     uint32_t materialMap;
     uint32_t surface;
+    uint32_t heightMap;
+    uint32_t pad[3];
 };
-static_assert(sizeof(GpuGeom) == 96);
+static_assert(sizeof(GpuGeom) == 112);
 
 // Mirrors struct Motion in res/common.hlsl.
 enum MotionKind : uint32_t { MotionNone, MotionRigid, MotionSkinned };
@@ -165,6 +167,7 @@ enum PassId {
     PassProbes,
     PassGuides,
     PassMotes,
+    PassRelief,
     PassCount
 };
 
@@ -450,6 +453,7 @@ struct Renderer::Impl {
             !compile("probes.hlsl", mainRoot.Get(), next[PassProbes], error) ||
             !compile("guides.hlsl", mainRoot.Get(), next[PassGuides], error) ||
             !compile("motes.hlsl", mainRoot.Get(), next[PassMotes], error) ||
+            !compile("relief.hlsl", mainRoot.Get(), next[PassRelief], error) ||
             !compile("skin.hlsl", skinRoot.Get(), nextSkin, error))
         {
             return false;
@@ -841,7 +845,7 @@ struct Renderer::Impl {
         desc.Height = upload.height;
         desc.DepthOrArraySize = 1;
         desc.MipLevels = static_cast<UINT16>(mips);
-        desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        desc.Format = upload.onlyRed ? DXGI_FORMAT_R8_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM;
         desc.SampleDesc.Count = 1;
         const D3D12_HEAP_PROPERTIES props{D3D12_HEAP_TYPE_DEFAULT};
         Texture texture;
@@ -875,14 +879,22 @@ struct Renderer::Impl {
         uint32_t w = upload.width;
         uint32_t h = upload.height;
         for (uint32_t mip = 0; mip < mips; ++mip) {
-            const uint32_t pitch = static_cast<uint32_t>(align_up(w * 4, 256));
+            const uint32_t bytes = upload.onlyRed ? 1 : 4;
+            const uint32_t pitch = static_cast<uint32_t>(align_up(w * bytes, 256));
             const Allocation space = upload_space(static_cast<uint64_t>(pitch) * h, 512);
             if (space.cpu == nullptr) {
                 return;
             }
             for (uint32_t y = 0; y < h; ++y) {
-                std::memcpy(static_cast<uint8_t*>(space.cpu) + static_cast<size_t>(y) * pitch,
-                    &level[static_cast<size_t>(y) * w * 4], w * 4);
+                uint8_t* to = static_cast<uint8_t*>(space.cpu) + static_cast<size_t>(y) * pitch;
+                const uint8_t* from = &level[static_cast<size_t>(y) * w * 4];
+                if (upload.onlyRed) {
+                    for (uint32_t x = 0; x < w; ++x) {
+                        to[x] = from[x * 4];
+                    }
+                } else {
+                    std::memcpy(to, from, w * 4);
+                }
             }
             D3D12_TEXTURE_COPY_LOCATION dst{};
             dst.pResource = texture.resource.Get();
@@ -891,7 +903,7 @@ struct Renderer::Impl {
             D3D12_TEXTURE_COPY_LOCATION src{};
             src.pResource = space.resource;
             src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-            src.PlacedFootprint = {space.offset, {DXGI_FORMAT_R8G8B8A8_UNORM, w, h, 1, pitch}};
+            src.PlacedFootprint = {space.offset, {desc.Format, w, h, 1, pitch}};
             list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
 
             const uint32_t nw = std::max(w / 2, 1u);
@@ -1103,6 +1115,7 @@ struct Renderer::Impl {
                 const auto alphaTex = textures.find(source.alphaTexture);
                 const auto fadeTex = textures.find(source.fadeTexture);
                 const auto map = textures.find(source.materialMap);
+                const auto height = textures.find(source.heightMap);
                 const auto& fade = source.fadeMatrix;
                 geoms[instance.firstGeometry + g] = {
                     .buffer = mesh.descriptor,
@@ -1120,6 +1133,7 @@ struct Renderer::Impl {
                     .fadeOffset = {fade[0][2], fade[1][2]},
                     .materialMap = map != textures.end() ? map->second.descriptor : ~0u,
                     .surface = source.surface,
+                    .heightMap = height != textures.end() ? height->second.descriptor : ~0u,
                 };
 
                 D3D12_RAYTRACING_GEOMETRY_DESC desc{};
@@ -1340,13 +1354,16 @@ struct Renderer::Impl {
             } else if (pass == PassShafts) {
                 const uint32_t group = 8 * shaftScale;
                 list->Dispatch((width + group - 1) / group, (height + group - 1) / group, 1);
-            } else if (pass != PassResolve && pass != PassReflect) {
+            } else if (pass != PassResolve && pass != PassReflect && pass != PassRelief) {
                 list->Dispatch((lightWidth + 7) / 8, (lightHeight + 7) / 8, 1);
             } else {
                 list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
             }
             uav_barrier();
         };
+        if (frame.constants.relief > 0.0f) {
+            dispatch(PassRelief);
+        }
         dispatch(PassTrace);
         dispatch(PassBounce);
         if (frame.constants.mistHeight > 0.0f) {

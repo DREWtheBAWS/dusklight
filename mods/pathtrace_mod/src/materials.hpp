@@ -46,9 +46,11 @@ std::vector<uint8_t> make_material_map(
 // <name>_color.png     color, in place of the game's texture
 // <name>_material.png  red and green: normal map with green pointing down; blue: roughness; alpha:
 //                      metal
+// <name>_height.png    how far the surface lies above the deepest point; white is 5 % of the longer side higher
+//                      than black
 // where <name> is that of a texture replacement: tex1_256x256_0123456789abcdef_14
 
-enum class MaterialFile { Color, Map };
+enum class MaterialFile { Color, Map, Height };
 struct LoadedImage {
     uint32_t id = 0;  // as requested; empty when the file is broken
     uint32_t width = 0;

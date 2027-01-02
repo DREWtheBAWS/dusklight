@@ -66,7 +66,8 @@ cbuffer Frame : register(b0) {
     float4 Motes;  // how many of the first four kinds of motes.hlsl
     float MotesAsh;
     float Damp;  // wetness of the ground even where no rain falls, 0 to 1
-    float2 Unused;
+    float ReliefDepth;  // of walls and floors, 1 = as the height maps say, 0 = flat
+    float Unused;
 };
 
 cbuffer Pass : register(b1) {
@@ -92,6 +93,8 @@ struct Geom {
     float2 fadeOffset;  // then moves them
     uint materialMap;   // bindless slot: slope across and down, roughness, metal; ~0 = none
     uint surface;       // see materialAt in material.hlsli
+    uint heightMap;     // bindless slot, ~0 = flat: see relief.hlsli
+    uint3 pad;
 };
 
 // How an instance moved since the last frame, in the order of the acceleration structure.
@@ -171,7 +174,7 @@ Texture2D<float4> InNormal : register(t2, space3);
 
 RWTexture2D<float4> Out : register(u0);
 // Internal images. Indices match enum Image in renderer.cpp.
-RWTexture2D<float4> Img[35] : register(u1);
+RWTexture2D<float4> Img[36] : register(u1);
 
 SamplerState LinearWrap : register(s0);
 
@@ -193,14 +196,15 @@ SamplerState LinearWrap : register(s0);
 #define IMG_FOG 23            // +parity, size of IMG_SHAFTS: light the fog sends, how much it lets through
 #define IMG_MIST 25           // +one of two, a grid on the ground: see mist.hlsl
 #define IMG_GROUND 27         // same size: height of the ground, whether it is known
+#define IMG_RELIEF 28         // size of the screen: the way to the spot that shows, in pixels, how deep it is, and can be
 // Only there with DLSS, see guides.hlsl. All of LightSize but the last, which has Size.
-#define IMG_DLSS_COLOR 28
-#define IMG_DLSS_NORMAL 29    // and roughness
-#define IMG_DLSS_MOTION 30
-#define IMG_DLSS_DIFFUSE 31
-#define IMG_DLSS_SPECULAR 32
-#define IMG_DLSS_DEPTH 33
-#define IMG_DLSS_OUT 34
+#define IMG_DLSS_COLOR 29
+#define IMG_DLSS_NORMAL 30    // and roughness
+#define IMG_DLSS_MOTION 31
+#define IMG_DLSS_DIFFUSE 32
+#define IMG_DLSS_SPECULAR 33
+#define IMG_DLSS_DEPTH 34
+#define IMG_DLSS_OUT 35
 
 // Keeps far away depths inside the range of a 16-bit float.
 #define DEPTH_SCALE (1.0 / 16.0)
@@ -242,6 +246,12 @@ float3 worldAt(float2 uv, float depth) {
 // The screen pixel a light pixel stands for, and where that is on screen.
 int2 screenPixel(int2 p) { return min(p * int(LightScale) + int2(Jitter), int2(Size) - 1); }
 float2 lightUv(int2 p) { return (screenPixel(p) + 0.5) / Size; }
+
+// What the game has drawn for a pixel, or for the spot that shows there with relief.
+float3 colorAt(int2 p) {
+    const float2 shift = ReliefDepth > 0 ? Img[IMG_RELIEF][p].xy : 0;
+    return all(shift == 0) ? InColor[p].rgb : InColor.SampleLevel(LinearWrap, (p + 0.5 + shift) / Size, 0).rgb;
+}
 
 // Strands that fur.wgsl has drawn. They are much thinner than what the neighbours of a pixel can tell about.
 bool isHairPixel(int2 p) { return abs(InNormal[p].w - 0.333) < 0.16; }

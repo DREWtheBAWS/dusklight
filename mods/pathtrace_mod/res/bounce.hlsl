@@ -12,7 +12,7 @@ float3 addMirrored(float3 indirect, uint2 p, float3 pos, float3 n, float3 geoN, 
         return indirect;
     }
     const float3 view = normalize(pos - Eye);
-    const float3 albedo = toLinear(InColor[screenPixel(p)].rgb);
+    const float3 albedo = toLinear(colorAt(screenPixel(p)));
     float3 weight;
     float3 d = mirrorDirection(m, albedo, n, view, rnd2(), weight);
     if (dot(d, geoN) <= 0) {

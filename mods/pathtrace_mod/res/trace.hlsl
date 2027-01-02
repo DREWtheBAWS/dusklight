@@ -1,4 +1,5 @@
 #include "paths.hlsli"
+#include "relief.hlsli"
 
 // Primary visibility comes from the raster depth buffer; everything after it is traced.
 // Outputs irradiance without surface color, split into direct light (here) and indirect (bounce.hlsl).
@@ -189,9 +190,11 @@ void main(uint3 id : SV_DispatchThreadID) {
     }
 
     const float wet = roomAmbient ? wetAt(pos, n, geoN) : 0;
-    const float3 albedo = toLinear(InColor[screenPixel(id.xy)].rgb);
+    const float3 albedo = toLinear(colorAt(screenPixel(id.xy)));
     Material m = {1, 0, 0};
     float shade = 1;
+    float pitted = 1;  // sun that the relief lets through
+    float hollow = 1;  // lamplight that gets into it
     if (fur) {
         const bool hair = isHairPixel(screenPixel(id.xy));
         m.roughness = hair ? 0.34 : 0.5;
@@ -200,6 +203,13 @@ void main(uint3 id : SV_DispatchThreadID) {
         const Geom g = Geoms[under.geom];
         Corner c = cornerOf(g, under.primitive, under.corners.bary.yz);
         const float pixelSize = distance(worldAt(uv + float2(0, 1.0 / Size.y), depth), pos);
+        const float4 seen = ReliefDepth > 0 && !actor ? Img[IMG_RELIEF][screenPixel(id.xy)] : 0;
+        Relief relief;
+        if (seen.z > 0 && reliefOf(g, c, under.corners, view, min(pixelSize, 0.002 * dist), relief)) {
+            ReliefUv = uvAlong(relief, sideways(view, relief.n, 0.25)) * seen.z;
+            pitted = reliefSun(relief, relief.uv + ReliefUv, seen.z, SunShadeDir, rnd());
+            hollow = 1 - 0.3 * saturate(seen.z / relief.deepest);
+        }
         m = materialAt(g, c, under.corners, pos, view, pixelSize, max(abs(dot(geoN, view)), 0.05), n);
         shade = actor ? 1 : paintedShade(g, c, m);
         // The dark parts of painted textures are deep or matte: black fur, soot, joints. An even sheen would turn them
@@ -227,12 +237,12 @@ void main(uint3 id : SV_DispatchThreadID) {
     for (uint sampleIndex = 0; sampleIndex < Samples; ++sampleIndex) {
         direct += flesh ? sunLightOnFlesh(pos, n, geoN) : sunLight(pos, n, geoN);
     }
-    direct *= shade * response(m, albedo, share, n, view, SunShadeDir, 2 * SunAngle, true);
+    direct *= pitted * shade * response(m, albedo, share, n, view, SunShadeDir, 2 * SunAngle, true);
     const float leaf = Look > 0 && !fur && (flags & GEOM_LEAF) != 0 ? leafiness(albedo) : 0;
     if (leaf > 0) {
         direct += leaf * Samples * sunLightThroughLeaf(pos, geoN);
     }
-    direct += reusedLamps(id.xy, pos, n, geoN, view, viewDepth, motion, lampScale, !actor, flesh, under.corners, m,
+    direct += hollow * reusedLamps(id.xy, pos, n, geoN, view, viewDepth, motion, lampScale, !actor, flesh, under.corners, m,
         albedo, share);
     const uint kind = (roomAmbient ? PIXEL_ROOM : PIXEL_ACTOR) + 4 * uint(round(min(m.f0, 0.25) * 1000)) +
                       (leaf > 0.5 ? PIXEL_LEAF : 0);

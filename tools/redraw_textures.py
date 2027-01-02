@@ -3545,9 +3545,62 @@ def write_png(path, rgba):
     def chunk(kind, data):
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
 
+    color = {1: 0, 3: 2, 4: 6}[channels]
     with open(path, "wb") as f:
-        f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6 if channels == 4 else 2, 0, 0, 0)) +
+        f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, color, 0, 0, 0)) +
                 chunk(b"IDAT", zlib.compress(rows.tobytes(), 3)) + chunk(b"IEND", b""))
+
+
+def read_png(path):
+    """Only what write_png wrote."""
+    data = open(path, "rb").read()
+    w, h, _, kind = struct.unpack(">IIBB", data[16:26])
+    channels = {0: 1, 2: 3, 6: 4}[kind]
+    at, packed = 8, b""
+    while at < len(data):
+        size, = struct.unpack(">I", data[at:at + 4])
+        if data[at + 4:at + 8] == b"IDAT":
+            packed += data[at + 8:at + 8 + size]
+        at += size + 12
+    rows = np.frombuffer(zlib.decompress(packed), np.uint8).reshape(h, w * channels + 1)
+    return np.cumsum(rows[:, 1:], 0, dtype=np.uint8).reshape(h, w, channels)
+
+
+# Between black and white in the height files, next to the longer side.
+HEIGHT_RANGE = 0.05
+
+
+def write_height(path, height):
+    """How deep each place lies, for real depth in the game. False when it is all but flat."""
+    wide = max(height.shape)
+    # Broad swells are not relief, and would sink whole walls.
+    height = blur(height - blur(height, wide / 9), wide / 700)
+    deep = np.clip(np.percentile(height, 88) - height, 0, None) / (HEIGHT_RANGE * wide)
+    if np.percentile(deep, 97) < 0.05:
+        if os.path.exists(path):
+            os.remove(path)
+        return False
+    shown = (1 - np.clip(deep, 0, 1))[..., None]
+    while max(shown.shape) > 512:
+        shown = halve(shown)
+    write_png(path, to_bytes(shown))
+    return True
+
+
+def height_from_slopes(job):
+    """For files written before there were height maps: the height back from the normal map."""
+    material, color = job
+    path = material.replace("_material.png", "_height.png")
+    if read_png(color).shape[2] == 4 and read_png(color)[..., 3].min() < 250:
+        return False  # cut out
+    bent = read_png(material)[..., :2].astype(np.float32) / 127.5 - 1
+    up = np.sqrt(np.clip(1 - (bent ** 2).sum(-1), 0.02, 1))
+    fy, fx = frequencies(up.shape)
+    # Each slope is measured over two pixels.
+    wx, wy = np.sin(2 * np.pi * fx), np.sin(2 * np.pi * fy)
+    both = wx * wx + wy * wy + 1e-4
+    rise = -1j * (wx * np.fft.rfft2(-bent[..., 0] / up) + wy * np.fft.rfft2(-bent[..., 1] / up)) / both
+    return write_height(path, np.fft.irfft2(rise, up.shape).astype(np.float32))
 
 
 def halve(a):
@@ -3727,6 +3780,8 @@ def redraw(job):
                 os.remove(path)
         return about + ": LOST ITS SHAPES, original kept"
     rgba = np.concatenate([r.color, r.alpha[..., None]], -1)
+    if not s.cut_out:
+        write_height(files[1].replace("_material.png", "_height.png"), r.height)
     write_dds(files[0], rgba)
     write_png(files[1], to_bytes(
         np.stack([across * 0.5 + 0.5, down * 0.5 + 0.5, r.rough, r.metal], -1)))
@@ -3745,6 +3800,7 @@ def main():
     parser.add_argument("--archive", help="only textures from this archive, such as */Yelia.arc")
     parser.add_argument("--size", type=int, default=1024, help="longest side, default 1024")
     parser.add_argument("--copies", action="store_true", help="only small copies of larger textures")
+    parser.add_argument("--heights", action="store_true", help="only height maps, for what is already redrawn")
     parser.add_argument("--preview", help="folder for pictures of old, new, and new in a light from the top left")
     parser.add_argument("--jobs", type=int, default=max((os.cpu_count() or 2) - 3, 1))
     args = parser.parse_args()
@@ -3755,6 +3811,12 @@ def main():
     for path in (looks, maps, args.preview):
         if path:
             os.makedirs(path, exist_ok=True)
+    if args.heights:
+        files = [os.path.join(maps, f) for f in os.listdir(maps) if f.endswith("_material.png")]
+        files = [(f, f.replace("_material.png", "_color.png")) for f in files]
+        with concurrent.futures.ProcessPoolExecutor(args.jobs) as pool:
+            print("%d with depth, of %d" % (sum(pool.map(height_from_slopes, files, chunksize=8)), len(files)))
+        return 0
     jobs, seen, listed_all = [], set(), {}
     # What the mod wrote while playing, and what read_textures.py found on the disc.
     for listed in ("textures.tsv", "disc.tsv"):

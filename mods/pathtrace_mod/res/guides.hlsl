@@ -34,7 +34,7 @@ void main(uint3 id : SV_DispatchThreadID) {
         way = (float2(clip.x, -clip.y) / clip.w * 0.5 + 0.5 - uv) * LightSize;
     }
 
-    const float3 color = InColor[pixel].rgb;
+    const float3 color = colorAt(pixel);
     const float3 albedo = toLinear(color);
     const float4 geo = Img[IMG_GEO + (FrameIndex & 1)][p];
     float3 light = raw.rgb + Img[IMG_RAW_INDIRECT][p].rgb;
