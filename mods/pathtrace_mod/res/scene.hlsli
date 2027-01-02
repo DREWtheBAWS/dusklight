@@ -351,6 +351,9 @@ float3 lightIrradiance(Light l, float3 pos, float3 n, out float3 dir, out float 
     return l.color * (saturate(dot(n, dir)) * pow(fade, 2.2));
 }
 
+// Invisible lights are there for the characters. Walls and floors get less of them where the game's artists meant that.
+float roomShare(uint index) { return Lights[index].shadowRange < 1e5 ? RoomFill : 1; }
+
 // The game lights rooms at triangle corners only, often meters apart. Lamps placed between them
 // hardly show on screen, however strong they are, so keeps their light near what the corners get.
 // Lights with a visible source are left alone. Returns irradiance like lightIrradiance.
@@ -376,7 +379,7 @@ float3 lampIrradiance(Light l, float3 pos, float3 n, Triangle corners, out float
     const float headroom = 0.5 * known;
     const float over = level - known;
     const float kept = over <= 0 ? 1 : (known + headroom * (1 - exp(-over / headroom))) / level;
-    return light * lerp(kept, 1, Realism);
+    return light * lerp(kept, 1, 0.2 * Realism);
 }
 
 // Levels off what is left of the glare right next to lamps. Returns a factor.
@@ -384,5 +387,5 @@ float lampShoulder(float level) {
     const float knee = 0.5;
     const float excess = 0.8;
     const float over = level - knee;
-    return over <= 0 ? 1 : lerp((knee + excess * (1 - exp(-over / excess))) / level, 1, Realism);
+    return over <= 0 ? 1 : lerp((knee + excess * (1 - exp(-over / excess))) / level, 1, 0.6 * Realism);
 }

@@ -67,7 +67,7 @@ cbuffer Frame : register(b0) {
     float MotesAsh;
     float Damp;  // wetness of the ground even where no rain falls, 0 to 1
     float ReliefDepth;  // of walls and floors, 1 = as the height maps say, 0 = flat
-    float Unused;
+    float RoomFill;  // how much of RoomLight counts for lamps without a visible source
 };
 
 cbuffer Pass : register(b1) {

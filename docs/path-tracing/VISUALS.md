@@ -292,6 +292,17 @@ drawn on a surface: the bars of the jail in the castle's cellars are modelled.
 
 The sheets are `build/shots/dense_*.png`, on this PC only, and numbers stay the same from round to round (`numbers.txt`). 1 to 553 were shown before.
 
+## Next to the original (2027-01-02, checked with captures only)
+
+The same views with everything off and everything on showed what single captures had hidden: many places had become paler and flatter than the original.
+- Fog was the main cause. Haze is less than half as thick now, sunbeams about half as strong, and ground fog by day a third to a half. Shade had turned into
+  a grey veil in Faron.
+- Invisible lights, which the game uses to light characters, lit floors too. Snowpeak's carpet was pink. Rooms take them closer to how the game does (`roomFill`).
+- Low sun made every bump on ground and rock stand out. Relief gets weaker the flatter the light falls.
+- Shade outdoors gets more light from all sides, and is less blue.
+
+Compare with the original like this after every change to light or fog. Snowpeak's carpet is still brighter than in the original.
+
 ## Time per frame (2027-01-02)
 
 At 1216x896 with DLSS, quality 2, RTX 3080, standing still in 38 areas with everything on: 3.9 to 7.5 ms, usually 4.5 to 6. The slowest were Faron Woods room 6

@@ -63,7 +63,8 @@ Lamp pickLamp(float3 pos, float3 n, Triangle corners, out float total) {
     Lamp chosen = (Lamp)0;
     total = 0;
     for (uint i = 0; i < LightCount; ++i) {
-        const Lamp lamp = lampAt(i, pos, n, corners);
+        Lamp lamp = lampAt(i, pos, n, corners);
+        lamp.light *= roomShare(i);
         const float w = luma(lamp.light);
         total += w;
         if (w > 0 && rnd() * total < w) {

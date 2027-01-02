@@ -523,7 +523,10 @@ void apply_realism(pt::FrameData& frame) {
         v /= std::sqrt(std::max(length, 1e-6f));
     }
     // Light from nowhere. Some has to stay, or rooms without lamps are black.
-    constexpr float kAmbient = 0.3f;
+    // Under the open sky more of it is real: light that bounced more often than the rays do.
+    const bool daylight = dKy_Outdoor_check() && !dKy_darkworld_check() &&
+                          luminance({c.sunColor[0], c.sunColor[1], c.sunColor[2]}) > 0.5f;
+    const float kAmbient = daylight ? 0.45f : 0.3f;
     for (int i = 0; i < 3; ++i) {
         c.actorAmbient[i] += (c.ambient[i] * kAmbient - c.actorAmbient[i]) * actorAmount;
         c.ambient[i] *= mix(1.0f, kAmbient);
@@ -533,7 +536,7 @@ void apply_realism(pt::FrameData& frame) {
         const float least = 0.03f * pt::air_fill();
         const float level = luminance({c.ambient[0], c.ambient[1], c.ambient[2]});
         if (level < least) {
-            constexpr float kCool[3]{0.86f, 1.0f, 1.3f};
+            constexpr float kCool[3]{0.92f, 1.0f, 1.16f};
             for (int i = 0; i < 3; ++i) {
                 const float more = (least - level) * kCool[i];
                 c.ambient[i] += more;
@@ -541,7 +544,10 @@ void apply_realism(pt::FrameData& frame) {
             }
         }
     }
+    // Real lamps light everything around them. The invisible ones stay close to what the artists wanted.
+    const float before = c.roomLight;
     c.roomLight = mix(c.roomLight, 1.0f);
+    c.roomFill = before < c.roomLight ? (before + 0.25f * (c.roomLight - before)) / c.roomLight : 1.0f;
     for (pt::Light& light : frame.lights) {
         // Lamps without a visible source cast short shadows.
         const float scale = light.shadowRange >= 1e5f ? 1.5f : 0.5f;
@@ -576,6 +582,7 @@ void fill_lighting(pt::FrameData& frame) {
     store(c.ambient, ambient);
     store(c.actorAmbient, actorAmbient);
     c.roomLight = std::pow(std::max(env->bg_light_influence, 0.0f), 2.2f);
+    c.roomFill = 1.0f;
     c.sunAngle = 0.012f;
     c.sunRange = 3e6f;
     c.sunDir[1] = 1.0f;
@@ -849,10 +856,10 @@ void log_stats() {
         }
         svc_log->info(
             mod_ctx, fmt::format("sun {:.2f},{:.2f},{:.2f} sky {:.2f},{:.2f},{:.2f} ambient "
-                                 "{:.2f},{:.2f},{:.2f} eye {:.0f},{:.0f},{:.0f}",
+                                 "{:.2f},{:.2f},{:.2f} eye {:.0f},{:.0f},{:.0f} room {:.2f},{:.2f}",
                          c.sunColor[0], c.sunColor[1], c.sunColor[2], c.skyColor[0], c.skyColor[1],
                          c.skyColor[2], c.ambient[0], c.ambient[1], c.ambient[2], c.eye[0],
-                         c.eye[1], c.eye[2])
+                         c.eye[1], c.eye[2], c.roomLight, c.roomFill)
                          .c_str());
         if (const fopAc_ac_c* player = dComIfGp_getPlayer(0)) {
             const cXyz d = player->tevStr.mLightPosWorld - player->current.pos;

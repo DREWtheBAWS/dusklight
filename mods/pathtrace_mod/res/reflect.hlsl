@@ -43,7 +43,7 @@ float3 lightAt(Surface s) {
     for (uint i = 0; i < LightCount; ++i) {
         float3 d;
         float dist;
-        lamps += RoomLight * lampIrradiance(Lights[i], s.pos, s.normal, s.corners, d, dist);
+        lamps += RoomLight * roomShare(i) * lampIrradiance(Lights[i], s.pos, s.normal, s.corners, d, dist);
     }
     sum += lamps * lampShoulder(luma(lamps));
     // On screen the finished lighting is already there.

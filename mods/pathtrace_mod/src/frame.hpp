@@ -210,7 +210,7 @@ struct FrameConstants {
     float motes[5];  // how much dust, pollen, embers, fireflies and ash is in the air, 1 = usual
     float damp;      // wetness of the ground even where no rain falls, 0 to 1
     float relief;    // depth of walls and floors, 1 = as the height maps say, 0 = flat
-    float unused;
+    float roomFill;  // how much of roomLight counts for lamps without a visible source
 };
 static_assert(sizeof(FrameConstants) % 16 == 0);
 

@@ -8,7 +8,7 @@
 
 static const uint kSteps = 4;
 static const float kReach = 7000;         // air farther away than this stays clear
-static const float kDensity = 1 / 60000.0;  // part of the light scattered per unit of distance
+static const float kDensity = 1 / 110000.0;  // part of the light scattered per unit of distance
 static const float kMaxHistory = 24;
 static const uint kLampSteps = 2;
 static const float kGlow = 0.016;  // of a lamp's color, looking right past a large one
@@ -80,8 +80,8 @@ float3 lampGlow(float3 view, float reach) {
 // where it drifts. Shade stays dark, or it would only be a grey veil.
 static const uint kFogSteps = 8;
 static const float kFogReach = 9000;       // traced this far, a plain guess from there on
-static const float kHaze = 1 / 42000.0;    // part of the light lost per unit of distance
-static const float kMist = 1 / 6000.0;     // more, right above the ground
+static const float kHaze = 1 / 95000.0;    // part of the light lost per unit of distance
+static const float kMist = 1 / 14000.0;     // more, right above the ground
 static const float kMistHeight = 130;
 static const float kIndoors = 1.5;         // rooms are small, so their air is thicker
 static const float kSkyLayer = 2200;       // how high the haze reaches

@@ -61,6 +61,7 @@ float3 reusedLamps(uint2 p, float3 pos, float3 n, float3 geoN, float3 view, floa
                 const float3 whole = lampAt(l, pos, lamp.dir, corners).light;
                 lamp.light = whole * fleshCosine(dot(n, lamp.dir));
             }
+            lamp.light *= room ? roomShare(l) : 1;
             const float level = luma(lamp.light);
             if (level <= 0) {
                 continue;

@@ -169,7 +169,7 @@ float3 grade(float3 c) {
                                      : 1 - (1 - kMiddle) * pow(saturate(1 - l) / (1 - kMiddle), kHighlights);
     // Black stays readable.
     const float level = lerp(l, curved, smoothstep(0.02, 0.12, l));
-    const float3 cool = float3(0.93, 1.0, 1.10);
+    const float3 cool = float3(0.97, 1.0, 1.05);
     const float3 warm = float3(1.04, 1.0, 0.94);
     // Strong colors are left as they are: torchlight is warm enough.
     const float high = max(c.r, max(c.g, c.b));

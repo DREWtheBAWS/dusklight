@@ -168,7 +168,9 @@ Material materialAt(Geom g, Corner c, Triangle corners, float3 pos, float3 view,
     const float soft = Look * smoothstep(0.45, 0.75, m.roughness) * (1 - m.metal);
     if (soft > 0) {
         const float2 broad = sampleTexture(g.materialMap, uv, wrapS, wrapT, lod + 2.5).xy * 2 - 1;
-        slope = lerp(slope, broad * 0.95 + (slope - broad) * 0.35, soft);
+        // Light that falls nearly level makes every bump stand out, more than the eye would notice outdoors.
+        const float level = any(SunColor > 0) ? 1 - smoothstep(0.15, 0.7, abs(dot(n, SunDir))) : 0.3;
+        slope = lerp(slope, (broad * 0.75 + (slope - broad) * 0.22) * (1 - 0.6 * level), soft);
     }
     slope *= bump;
     // Where the texture is mirrored, so is its relief.
