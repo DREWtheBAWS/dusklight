@@ -73,18 +73,32 @@ Lamp pickLamp(float3 pos, float3 n, Triangle corners, out float total) {
     return chosen;
 }
 
-bool lampReaches(Lamp lamp, float3 origin, float3 geoN) {
+// Skin. Light that enters it comes out a little further on, red the furthest, so it goes on past the edge of a shadow.
+// cosine is that of the light's angle; the result takes its place.
+float3 fleshCosine(float cosine) {
+    const float3 reach = float3(0.34, 0.13, 0.07);
+    return pow(saturate((cosine + reach) / (1 + reach)), 1 + reach);
+}
+
+// Where that is beyond the horizon, the ray that looks for the light goes along the surface.
+float3 aboveHorizon(float3 d, float3 geoN) { return normalize(d + geoN * max(0.25 - dot(geoN, d), 0)); }
+
+bool lampReaches(Lamp lamp, float3 origin, float3 geoN, bool flesh = false) {
     const float reach = Lights[lamp.index].shadowRange;
     const bool sunShadow = Lights[lamp.index].sunShadow != 0;
-    const float3 d = coneDirection(lamp.dir, min(0.3, 8 / max(lamp.dist, 1)), rnd2());
+    float3 d = coneDirection(lamp.dir, min(0.3, 8 / max(lamp.dist, 1)), rnd2());
     // Stop short of the source: lamps sit inside their own model. A random range fades
     // the shadows of fill lights out instead of cutting them off.
     const float range = reach * (0.3 + 0.7 * rnd());
     // Side faces often carry the normals of the front, to be lit along with it. Fill lights
     // go by those: the true shape would shadow itself to black.
     const bool lent = reach < 1e5 && dot(geoN, d) <= 0;
+    if (flesh) {
+        d = aboveHorizon(d, geoN);
+    }
     bool blocked = !lent &&
-                   occluded(origin, d, clamp(lamp.dist - 40, 0.1, range), sunShadow ? MASK_ROOM : MASK_ALL);
+                   occluded(origin, d, clamp(lamp.dist - 40, 0.1, range), sunShadow ? MASK_ROOM : MASK_ALL,
+                       flesh ? 1 + 2.5 * rnd() : 0.05);
     if (sunShadow && !blocked) {
         const float3 s = coneDirection(SunDir, SunAngle, rnd2());
         blocked = dot(geoN, s) > 0 &&
@@ -107,6 +121,50 @@ float3 sunLight(float3 pos, float3 n, float3 geoN) {
         {
             sum += SunColor * nl;
         }
+    }
+    return sum;
+}
+
+// The same on skin.
+float3 sunLightOnFlesh(float3 pos, float3 n, float3 geoN) {
+    if (all(SunColor <= 0)) {
+        return 0;
+    }
+    const float3 d = coneDirection(SunDir, SunAngle, rnd2());
+    const float range = SunRange * (0.3 + 0.7 * rnd());
+    const float nl = dot(n, SunShadeDir);
+    const float3 near = fleshCosine(nl);
+    float3 sum = 0;
+    if (near.r > 0) {
+        // The true shape is flat between its corners, and faces away from the sun in triangles where it should still be
+        // lit. There the light is looked for above it, on the side towards the sun.
+        float3 along = d;
+        // It went in nearby, which softens shadows.
+        const float2 u = rnd2();
+        const float3 side = normalize(cross(geoN, abs(geoN.y) < 0.9 ? float3(0, 1, 0) : float3(1, 0, 0)));
+        float3 origin = offsetOrigin(pos, geoN) +
+                        (side * cos(2 * PI * u.x) + cross(geoN, side) * sin(2 * PI * u.x)) * (1.5 * u.y);
+        float skip = 0.3 + 2.5 * rnd();
+        if (rnd() > smoothstep(0, 0.3, dot(geoN, d))) {
+            const float dark = 1 - saturate(3 * min(nl, dot(geoN, d)));
+            along = aboveHorizon(d, geoN);
+            origin += geoN * 0.3 + n * dark;
+            skip = 0.3 + 1.5 * rnd();
+        }
+        if (!occluded(origin, along, range, MASK_ALL, skip) &&
+            (SunRange >= OBJECT_SHADOW ||
+                !occluded(origin, along, OBJECT_SHADOW * (0.3 + 0.7 * rnd()), MASK_ACTOR, skip)))
+        {
+            sum += SunColor * near;
+        }
+    }
+    // Ears shine when the sun is behind them: from a point beyond, the other side of something thin is in between.
+    // Starts well past the edge of the shadow, as edges and corners are thin everywhere.
+    const float thickness = 0.6 + 1.8 * rnd();
+    const float facing = saturate(-1.6 * (dot(n, d) + 0.25));
+    const float3 beyond = pos + d * thickness;
+    if (facing > 0 && occluded(beyond, -d, thickness - 0.2) && !occluded(beyond, d, range)) {
+        sum += SunColor * float3(0.34, 0.08, 0.04) * facing;
     }
     return sum;
 }

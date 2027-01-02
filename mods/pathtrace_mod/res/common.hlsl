@@ -117,6 +117,7 @@ struct Light {
 #define GEOM_FADE_WRAP_SHIFT_S 21
 #define GEOM_FADE_WRAP_SHIFT_T 23
 #define GEOM_FADE_UV2 (1 << 25)
+#define GEOM_FLESH (1 << 26)  // light goes into it and comes out nearby
 
 #define VERTEX_STRIDE 40
 #define VERTEX_UV 16
@@ -222,7 +223,8 @@ int2 screenPixel(int2 p) { return min(p * int(LightScale) + int2(Jitter), int2(S
 float2 lightUv(int2 p) { return (screenPixel(p) + 0.5) / Size; }
 
 // Strands that fur.wgsl has drawn. They are much thinner than what the neighbours of a pixel can tell about.
-bool isFurPixel(int2 p) { return abs(InNormal[p].w - 0.667) < 0.2; }
+bool isHairPixel(int2 p) { return abs(InNormal[p].w - 0.333) < 0.16; }
+bool isFurPixel(int2 p) { return abs(InNormal[p].w - 0.5) < 0.33; }
 
 float4 unpackColor(uint c) {
     return float4(c & 255, c >> 8 & 255, c >> 16 & 255, c >> 24) / 255.0;

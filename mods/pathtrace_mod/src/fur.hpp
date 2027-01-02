@@ -30,6 +30,11 @@ struct FurStyle {
     float bright = 1.0f;     // of the whole fur, next to the skin's texture
     float outward = 0.0f;    // combed away from the middle of the model
     float comb[3]{0.0f, -0.5f, -1.0f};  // and along this direction of the model at rest
+    // Hair: strands lie on the model and follow the lines that are painted on it, from root to tip as combed above.
+    // Then tuft and wild are how far they stray sideways, in the game's units.
+    float follow = 0.0f;
+    float lift = 0.5f;   // how far the topmost ones are off the surface
+    float loose = 1.0f;  // how far they go on past the end of a lock
 };
 
 // Part of a texture, in its pixels. Without any, fur grows everywhere.

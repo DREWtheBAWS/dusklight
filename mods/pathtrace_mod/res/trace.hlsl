@@ -13,7 +13,7 @@ static const float kSpread = 14;  // pixels
 // for more when they are, so the light stays right on average. Every pick is a fresh one: lamps handed from
 // frame to frame (ReSTIR) repeat themselves, which the blend over time can't average out.
 float3 reusedLamps(uint2 p, float3 pos, float3 n, float3 geoN, float3 view, float viewDepth, float3 motion,
-    float lampScale, bool room, Triangle corners, Material m, float3 albedo, float3 share) {
+    float lampScale, bool room, bool flesh, Triangle corners, Material m, float3 albedo, float3 share) {
     const uint lampImage = IMG_LAMP + (FrameIndex & 1);
     const uint before = IMG_LAMP + (~FrameIndex & 1);
     int seen[kWitnesses];  // lamp, or -1
@@ -55,7 +55,11 @@ float3 reusedLamps(uint2 p, float3 pos, float3 n, float3 geoN, float3 view, floa
         float weights = 0;
         float total = 0;
         for (uint l = 0; l < LightCount; ++l) {
-            const Lamp lamp = lampAt(l, pos, n, corners);
+            Lamp lamp = lampAt(l, pos, n, corners);
+            if (flesh) {
+                const float3 whole = lampAt(l, pos, lamp.dir, corners).light;
+                lamp.light = whole * fleshCosine(dot(n, lamp.dir));
+            }
             const float level = luma(lamp.light);
             if (level <= 0) {
                 continue;
@@ -87,7 +91,7 @@ float3 reusedLamps(uint2 p, float3 pos, float3 n, float3 geoN, float3 view, floa
         if (chosenWeight <= 0) {
             return 0;
         }
-        const bool reaches = lampReaches(chosen, origin, geoN);
+        const bool reaches = lampReaches(chosen, origin, geoN, flesh);
         Img[lampImage][p] = float4(chosen.index + 1, reaches ? 1 : 0, viewDepth, 0);
         if (reaches) {
             sum += chosenLight *
@@ -188,8 +192,9 @@ void main(uint3 id : SV_DispatchThreadID) {
     const float3 albedo = toLinear(InColor[screenPixel(id.xy)].rgb);
     Material m = {1, 0, 0};
     if (fur) {
-        m.roughness = 0.5;
-        m.f0 = 0.04 * saturate(0.3 + 4 * luma(albedo));
+        const bool hair = isHairPixel(screenPixel(id.xy));
+        m.roughness = hair ? 0.34 : 0.5;
+        m.f0 = (hair ? 0.07 : 0.04) * saturate(0.3 + 4 * luma(albedo));
     } else if (under.geom != ~0u) {
         const Geom g = Geoms[under.geom];
         Corner c = cornerOf(g, under.primitive, under.corners.bary.yz);
@@ -215,12 +220,13 @@ void main(uint3 id : SV_DispatchThreadID) {
         // Lamps act on them without the limits that rooms need, see lampIrradiance.
         under.corners.bary = 0;
     }
+    const bool flesh = Look > 0 && !fur && (flags & GEOM_FLESH) != 0;
     float3 direct = 0;
     for (uint sampleIndex = 0; sampleIndex < Samples; ++sampleIndex) {
-        direct += sunLight(pos, n, geoN);
+        direct += flesh ? sunLightOnFlesh(pos, n, geoN) : sunLight(pos, n, geoN);
     }
     direct *= response(m, albedo, share, n, view, SunShadeDir, 2 * SunAngle, true);
-    direct += reusedLamps(id.xy, pos, n, geoN, view, viewDepth, motion, lampScale, !actor, under.corners, m,
+    direct += reusedLamps(id.xy, pos, n, geoN, view, viewDepth, motion, lampScale, !actor, flesh, under.corners, m,
         albedo, share);
     const uint kind = (roomAmbient ? PIXEL_ROOM : PIXEL_ACTOR) + 4 * uint(round(m.f0 * 1000));
     // Wet ground is darker.

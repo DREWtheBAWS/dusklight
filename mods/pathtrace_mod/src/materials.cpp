@@ -174,6 +174,9 @@ void load_material_rules(const std::string& text, std::string& error) {
                 if (!(in >> material.mirror)) {
                     material.mirror = Material{}.mirror;
                 }
+                std::string more;
+                in.clear();
+                material.flesh = in >> more && more == "flesh";
                 g_kinds[second] = material;
             } else {
                 error += fmt::format("materials.txt:{}: needs four numbers\n", number);

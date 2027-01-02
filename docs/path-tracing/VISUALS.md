@@ -141,9 +141,13 @@ grow fur, on which parts, and how long, thick, dense and combed it is, so anothe
 - Checked: boss room, two temple rooms, Forest Temple, Ordon by day and night, Palace of Twilight, castle cellar. No measurable cost (5.0 ms per frame with both looks).
 - Left out: sunbeams from windows indoors. The windows are painted on walls with nothing behind them, and where the game wants a beam it draws one itself.
 
-### V4. Link and the creatures
-- Skin with light passing through, hair highlights, separate cloth, leather and metal.
-- Sharper eyes and face, made by hand from upscaled originals.
+### V4. Link and the creatures (Link done 2027-01-01 in the hero's and the farm outfit, checked with captures only)
+- Textures: all 27 of both outfits redrawn by `tools/redraw_textures.py`, each material with its own recipe: woven cloth, leather, mail, steel, skin, eyes. Borders, embroidery, the Triforce on the hand and the shield's crest are drawn as exact shapes.
+- Skin: light goes in and comes out nearby (`flesh` in `res/materials.txt`, `sunLightOnFlesh` in `paths.hlsli`). Shadows on it are soft and reddish at the edge, and ears glow a little against the sun.
+- Hair: the fur system with a second way to grow (`follow=1` in `res/fur.txt`). The mod reads from the texture which way every lock is combed, and each strand walks over the model along it, slides along the edge of a lock to its tip and goes on a little past it. About 20,000 strands. Frames stayed at the 200 per second where the test is capped, with and without.
+- `camera` in the dev file places the camera around the player's head for close-ups, and `clothes` changes the outfit.
+- Left out: strands cast no shadows, as with fur. They only move with the joints.
+- Open: the magic and the Zora armor, Epona's mane, other characters' hair and skin, a real cutscene.
 - **Done when:** a close-up of Link in a cutscene holds up in torchlight and in daylight.
 
 ### V5. Shape

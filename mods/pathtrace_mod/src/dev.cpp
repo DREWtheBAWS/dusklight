@@ -2,6 +2,7 @@
 
 #include "dev.hpp"
 
+#include "d/d_camera.h"
 #include "d/d_com_inf_game.h"
 #include "f_op/f_op_actor_mng.h"
 
@@ -32,6 +33,15 @@ struct Spawn {
     float height = 0.0f;
     float side = 0.0f;  // to the right of the view
 } g_spawn;
+
+// Around the player's head.
+struct View {
+    float distance = 0.0f;  // 0 leaves the camera to the game
+    float angle = 0.0f;     // degrees, 0 looks into the face
+    float height = 0.0f;    // of the eye over the head
+    float fov = 40.0f;
+    float drop = 0.0f;      // how far below the head it looks
+} g_view;
 
 const char* env(const char* name) {
     const char* value = std::getenv(name);
@@ -85,6 +95,7 @@ bool poll() {
     std::fill(std::begin(g_stick), std::end(g_stick), 0);
     g_buttons = 0;
     g_time = -1.0f;
+    g_view = {};
     bool reload = false;
     std::ifstream file{env("PT_DEV_FILE")};
     std::string line;
@@ -119,6 +130,16 @@ bool poll() {
             dComIfGs_onEventBit(0x0D04);  // transforming unlocked
             dComIfGs_onEventBit(0x4308);  // and senses, on button X (0400)
             dComIfGs_setTransformStatus(wolf != 0 ? 1 : 0);
+        } else if (key == "clothes") {
+            // With the next stage as well: 46 farm clothes, 47 the hero's, 48 magic armor, 49 Zora. Adds
+            // the Master Sword and the Hylian Shield.
+            int clothes = 0;
+            in >> clothes;
+            dComIfGs_setSelectEquipClothes(static_cast<u8>(clothes));
+            dComIfGs_setSelectEquipSword(dItemNo_MASTER_SWORD_e);
+            dComIfGs_setSelectEquipShield(dItemNo_HYLIA_SHIELD_e);
+        } else if (key == "camera") {
+            in >> g_view.distance >> g_view.angle >> g_view.height >> g_view.fov >> g_view.drop;
         } else if (key == "stage") {
             std::string name;
             int point = 0;
@@ -160,6 +181,21 @@ void override_pad(void* raw) {
     status.stickY = static_cast<s8>(g_stick[1]);
     status.substickX = static_cast<s8>(g_stick[2]);
     status.substickY = static_cast<s8>(g_stick[3]);
+}
+
+void override_camera(void* raw) {
+    const fopAc_ac_c* player = dComIfGp_getPlayer(0);
+    if (g_view.distance <= 0.0f || player == nullptr) {
+        return;
+    }
+    const float angle = player->shape_angle.y * 3.14159265f / 32768.0f + g_view.angle * 3.14159265f / 180.0f;
+    cXyz center = player->eyePos;
+    center.y -= g_view.drop;
+    cXyz eye = player->eyePos;
+    eye.x += std::sin(angle) * g_view.distance;
+    eye.y += g_view.height;
+    eye.z += std::cos(angle) * g_view.distance;
+    static_cast<dCamera_c*>(raw)->Set(center, eye, g_view.fov, s16{0});
 }
 
 bool load_shader(const std::string& name, std::string& out) {

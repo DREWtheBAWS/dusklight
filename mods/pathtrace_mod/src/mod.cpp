@@ -14,6 +14,7 @@
 #include "JSystem/J3DU/J3DUClipper.h"
 #include "JSystem/JParticle/JPABaseShape.h"
 #include "JSystem/JParticle/JPAResource.h"
+#include "d/d_camera.h"
 #include "d/d_com_inf_game.h"
 #include "d/d_kankyo.h"
 #include "m_Do/m_Do_graphic.h"
@@ -71,6 +72,7 @@ DEFINE_HOOK(&dDlst_shadowControl_c::imageDraw, GameShadowImageDraw);
 DEFINE_HOOK(&dDlst_shadowControl_c::draw, GameShadowDraw);
 DEFINE_HOOK(&J3DDrawBuffer::entryImm, DrawBufferEntryImm);
 DEFINE_HOOK(&PADRead, PadRead);
+DEFINE_HOOK(&dCamera_c::Run, CameraRun);
 DEFINE_HOOK(&mDoGph_gInf_c::bloom_c::draw, GlowDraw);
 DEFINE_HOOK(&JPAResource::draw, ParticleDraw);
 DEFINE_HOOK(&JPABaseShape::setGX, ParticleSetup);
@@ -1081,6 +1083,10 @@ void on_pad_read_post(ModContext*, void* args, void*, void*) {
     pt::dev::override_pad(mods::arg<PADStatus*>(args, 0));
 }
 
+void on_camera_run_post(ModContext*, void* args, void*, void*) {
+    pt::dev::override_camera(mods::arg<dCamera_c*>(args, 0));
+}
+
 HookAction on_frustum_clip_pre(ModContext*, void*, void* retval, void*) {
     if (!active()) {
         return HOOK_CONTINUE;
@@ -1327,6 +1333,7 @@ MOD_EXPORT ModResult mod_initialize(ModError* error) {
     }
     if (pt::dev::enabled()) {
         mods::hook::add_post<PadRead>(on_pad_read_post);
+        mods::hook::add_post<CameraRun>(on_camera_run_post);
     }
 
     UiModsPanelDesc panelDesc = UI_MODS_PANEL_DESC_INIT;

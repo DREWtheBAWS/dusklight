@@ -1,11 +1,12 @@
 # What surfaces are made of. Read when the game starts, and by the "reload" command of the dev file.
 #
-# kind <name> <roughness> <metal> <bump> <variation> [<mirror>]
+# kind <name> <roughness> <metal> <bump> <variation> [<mirror> [flesh]]
 #   roughness  0 is a mirror, 1 is chalk
 #   metal      0 or 1; metal reflects in its own color and has no other light
 #   bump       how deep the relief is that gets worked out from the brightness of the texture, 0 to 2
 #   variation  how much rougher the dark parts of the texture are than the bright ones, 0 to 1
 #   mirror     how much it reflects when looked at straight on, 0 to 0.25; 0.04 when left out
+#   flesh      the word itself, last: light goes into it and comes out nearby, redder
 #
 # <pattern> <kind>
 #   Compared with the name of the texture, then that of the material. * stands for anything, case doesn't
@@ -31,7 +32,7 @@ kind steel      0.3  1 0.25 0.3
 kind iron       0.5  1 0.6  0.3
 kind leather    0.55 0 0.5  0.2
 kind cloth      0.9  0 0.3  0.0
-kind skin       0.55 0 0.0  0.0
+kind skin       0.55 0 0.0  0.0 0.03 flesh
 kind hair       0.45 0 0.2  0.1
 kind eye        0.08 0 0.0  0.0
 
@@ -72,6 +73,21 @@ R_lv6stop*          gold
 # ---- everywhere ----
 *mirror*            steel
 *sword*             steel
+al_gauntlet*        leather
+al_hand             leather
+al_boots*           leather
+al_belts*           leather
+al_podM*            gold
+al_SWgrip*          steel
+al_SHA*             steel
+al_inner*           steel
+al_cap*             cloth
+al_*body*           cloth
+al_pants*           cloth
+al_arm*             cloth
+bl_*body*           cloth
+al_ear*             skin
+bl_skin*            skin
 *gauntlet*          steel
 *armor*             steel
 *shield*            steel

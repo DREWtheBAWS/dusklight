@@ -1220,14 +1220,560 @@ def glowing_lines(s):
     return Result(np.repeat(shape[..., None], 3, -1), 0, 0.6)
 
 
+def hair(s, rough=0.36):
+    """Link's hair: every lock combed in one direction that turns slowly, without whorls, and the painted light kept."""
+    k, px, n = s.scale, max(s.shape) / 1024, 16
+    # The gaps between the locks are black and would darken their tips, so the color goes on a little past them.
+    filled = s.rgba.copy()
+    gap = luma(filled) < 0.10
+    fill_in(filled, gap)
+    source = pad_source(filled[..., :3], s.wraps, n)
+    solid = np.float32(~pad_source(gap[..., None], s.wraps, n)[..., 0].astype(bool))
+    # Only the thinnest lines are strands; wide light and dark bands run across them.
+    l = luma(source)
+    thin = blur(l, 0.5) - blur(l, 1.4)
+    gy, gx = np.gradient(thin)
+    inner = smooth(0.75, 1.0, blur(solid, 0.8))
+    wide = 4.5
+    jxx, jyy, jxy = (blur(a * inner, wide) for a in (gx * gx, gy * gy, gx * gy))
+    length = np.hypot(jxx - jyy, 2 * jxy) + 1e-12
+    level, slope = -(jxx - jyy) / length, -2 * jxy / length
+    level, slope = (s.crop(enlarge(blur(a, 1.5), k), n) for a in (level, slope))
+    angle = 0.5 * np.arctan2(slope, level)
+    fx, fy = np.cos(angle).astype(np.float32), np.sin(angle).astype(np.float32)
+    soft = s.crop(enlarge(blur(source, 0.7), k), n)
+    both = [noise(s.shape, s.seed + 1, 7, 1.2, 0.0), noise(s.shape, s.seed + 2, 24, 4.5, 0.0)]
+    combed = along(np.concatenate([soft] + [b[..., None] for b in both], -1), fx, fy, 30, 1.6)
+    color = mix(soft, combed[..., :3], 0.55)
+    fine, tufts = (np.clip(b / b.std(), -2.5, 2.5) for b in (combed[..., 3], combed[..., 4]))
+    color = color * np.clip(1 + 0.13 * fine + 0.09 * tufts, 0.3, 1.8)[..., None]
+    near = s.crop(enlarge(blur(solid, 1.2), k), n)
+    color = color * smooth(0.03, 0.15, near)[..., None]
+    return Result(color, (fine * 0.45 + tufts * 0.9) * px, rough - 0.04 * fine)
+
+
+def worn(s, smallest=5, faint=1.2, lines=0.5):
+    """What people wear: exact lines where the original has seams and borders, soft shades where it has folds, and thin
+    lines such as stitches and laces smoothed along their own direction."""
+    n, k = 16, s.scale
+    source = pad_source(s.rgba[..., :3], s.wraps, n)
+    tx, ty, _, _ = flow(source, 0.6, 1.3)
+    thin = mix(source, along(source, tx, ty, 3, 0.7), 0.7)
+    thin = s.crop(enlarge(thin, k), n)
+    thin = np.clip(thin + 0.9 * (thin - blur(thin, 0.9 * k)), 0, 1.2)
+    exact = blur(s.exact(None, smallest, faint)[0], 0.8)
+    l = luma(s.enlarged(0.6))
+    edge = np.hypot(np.gradient(l, axis=0), np.gradient(l, axis=1)) * k / np.maximum(blur(l, 2 * k), 0.05)
+    color = mix(thin, exact, lines * smooth(0.14, 0.34, blur(edge, 0.6 * k))[..., None])
+    # Blotches of color are leftovers of the compression. Real changes of color are stronger.
+    l, far = luma(color)[..., None], s.enlarged(2.2)
+    tint, calm_tint = color / np.maximum(l, 0.03), far / np.maximum(luma(far)[..., None], 0.03)
+    apart = np.abs(tint - calm_tint).max(-1, keepdims=True) * smooth(0.02, 0.12, l)
+    return mix(calm_tint, tint, smooth(0.14, 0.32, apart)) * l
+
+
+def folds(s, color, depth):
+    """Relief out of the painted light, and the color with half of that light taken out."""
+    px = max(s.shape) / 1024
+    l = luma(color)
+    far = np.maximum(blur(l, max(s.shape) / 16), 0.03)
+    detail = np.clip((l - far) / np.maximum(far, 0.07), -0.9, 1.4)
+    height = (blur(np.tanh(detail * 1.5), 5 * px) * 14 + blur(np.tanh(detail * 2), 1.2 * px) * 6) * px * depth
+    return height, color * ((far * (1 + 0.85 * detail)) / np.maximum(l, 0.03))[..., None], detail
+
+
+def cloth(s, depth=1.0, thread=5.0, rough=0.88):
+    """Woven cloth: threads over and under each other, a little uneven."""
+    color = worn(s)
+    height, color, detail = folds(s, color, 0.55 * depth)
+    px = max(s.shape) / 1024
+    x, y = grid(s.shape)
+    bend = [noise(s.shape, s.seed + i, 90 * px, 12 * px, 1.0) * 1.1 * px for i in (1, 2)]
+    a, b = (x + bend[0]) * np.pi / (thread * px), (y + bend[1]) * np.pi / (thread * px)
+    over = np.cos(a) * np.cos(b)
+    threads = np.where(over > 0, np.abs(np.sin(a)), np.abs(np.sin(b)))
+    slubs = noise(s.shape, s.seed + 3, 60 * px, 2, 0.4, 0.0, 0.08) + noise(s.shape, s.seed + 4, 60 * px, 2, 0.4, np.pi / 2, 0.08)
+    fuzz = noise(s.shape, s.seed + 5, 70 * px, 8 * px, 0.8)
+    color = color * (1 + 0.10 * (threads - 0.6) + 0.035 * slubs + 0.04 * fuzz)[..., None]
+    return Result(color, height + (threads * 1.1 + slubs * 0.25) * px, rough + 0.05 * fuzz - 0.04 * np.clip(detail, 0, 1))
+
+
+def leather(s, depth=1.0, rough=0.52):
+    """Leather: fine wrinkles, pores, rubbed light at its edges."""
+    color = worn(s, 4, 1.0)
+    height, color, _ = folds(s, color, depth)
+    px = max(s.shape) / 1024
+    wrinkles = np.minimum(np.abs(noise(s.shape, s.seed + 1, 26 * px, 5 * px, 0.6)),
+                          np.abs(noise(s.shape, s.seed + 2, 18 * px, 4 * px, 0.6)))
+    grain = smooth(0.0, 0.5, wrinkles)
+    stains = noise(s.shape, s.seed + 3, 260 * px, 14 * px, 1.0)
+    edge = np.clip((height - blur(height, 7 * px)) / (4 * px), -1, 1)
+    color = color * (0.90 + 0.13 * grain + 0.07 * stains + 0.20 * np.maximum(edge, 0))[..., None]
+    return Result(color, height + grain * 1.3 * px,
+                  rough + 0.10 * (1 - grain) + 0.07 * stains - 0.08 * np.maximum(edge, 0))
+
+
+def skin(s, rough=0.5, sharp=0.35):
+    """Skin: what is painted stays as it is, without steps; pores and slight redness are new."""
+    px = max(s.shape) / 1024
+    soft = s.enlarged(0.9)
+    color = np.clip(soft + sharp * (soft - blur(soft, 1.5 * s.scale)), 0, 1)
+    l, far = luma(color)[..., None], s.enlarged(3)
+    tint, calm_tint = color / np.maximum(l, 0.03), far / np.maximum(luma(far)[..., None], 0.03)
+    color = mix(calm_tint, tint, smooth(0.08, 0.2, np.abs(tint - calm_tint).max(-1, keepdims=True))) * l
+    pores = noise(s.shape, s.seed + 1, 8 * px, 2.5 * px, 0.2)
+    mottle = noise(s.shape, s.seed + 2, 120 * px, 20 * px, 0.8)
+    color = color * (1 + 0.012 * pores)[..., None] * (1 + np.float32([0.014, -0.005, -0.007]) * mottle[..., None])
+    # Brows and shadows lie deeper, but hardly.
+    l = luma(color)
+    height = blur(l / np.maximum(blur(l, 24 * px), 0.05) - 1, 2 * px) * 4 * px
+    return Result(color, height + pores * 0.14 * px, rough + 0.05 * pores)
+
+
+def eyelid(s):
+    """Lashes and folds are thin lines; they are smoothed along themselves and kept dark and sharp."""
+    r = skin(s)
+    k, n = s.scale, 16
+    source = pad_source(s.rgba[..., :3], s.wraps, n)
+    tx, ty, _, _ = flow(source, 0.7, 2.0)
+    lines = s.crop(enlarge(along(source, tx, ty, 7, 0.7), k), n)
+    lines = np.clip(lines + 0.9 * (lines - blur(lines, 1.2 * k)), 0, 1)
+    l = luma(lines)
+    far = np.abs(blur(l, 3 * k) - l)
+    r.color = mix(r.color, lines, smooth(0.01, 0.06, far)[..., None])
+    if s.cut_out:
+        # The row of lashes right at the opening, where the original only has steps.
+        solid = s.crop(enlarge(blur(pad_source(s.rgba[..., 3:4], s.wraps, n), 1.2), k), n)[..., 0]
+        calm = s.enlarged(1.6)
+        calm = calm * mix(0.45, 1.0, smooth(0.10, 0.45, luma(calm)))[..., None]
+        r.color = mix(r.color, calm, smooth(1.0, 0.86, solid)[..., None])
+    return r
+
+
+def face(s):
+    """A face with its brow and hairline made of hairs."""
+    r = eyelid(s)
+    soft = s.enlarged(1.0)
+    hairy = smooth(0.46, 0.38, luma(soft)) * polygons(s, [
+        [(6, 42), (32, 27), (51, 30), (51, 37), (34, 38), (9, 47)], box(-2, -2, 66, 8),
+        [(44, 4), (66, 4), (66, 66), (57, 66), (56, 22)]], 1.5)
+    strands = fur(s, 0.4)
+    light = luma(strands.color) / np.maximum(blur(luma(strands.color), 1.5 * s.scale), 0.03)
+    r.color = r.color * mix(1, np.clip(0.35 + 0.62 * light, 0.5, 1.5), hairy)[..., None]
+    r.height = r.height + strands.height * 0.25 * hairy
+    r.rough = mix(r.rough, 0.45, hairy)
+    return r
+
+
+def triforce_hand(s):
+    """The mark on the back of the hand: three exact triangles that touch at their corners."""
+    source = s.rgba[..., :3]
+    x, y = np.meshgrid(np.arange(source.shape[1]), np.arange(source.shape[0]))
+    out = (np.hypot(x - 23.5, (y - 47) * 1.1) > 14) | ((luma(source) > 0.46) & ((y < 37) | (y > 55)))
+    # The skin below the mark comes from around it.
+    near = blur(source * out[..., None], 3) / np.maximum(blur(out.astype(np.float32), 3), 1e-3)[..., None]
+    hide = blur(np.float32((luma(source) < luma(near) * 0.94) & ~out), 0.8)
+    plain = Source.__new__(Source)
+    plain.__dict__.update(s.__dict__)
+    plain.rgba = s.rgba.copy()
+    plain.rgba[..., :3] = mix(source, near, np.clip(hide * 3, 0, 1)[..., None])
+    r = skin(plain)
+    mark = polygons(s, [[(23.5, 37.8), (29.3, 45.9), (17.7, 45.9)], [(17.6, 46.2), (23.4, 54.3), (11.8, 54.3)],
+                        [(29.4, 46.2), (35.2, 54.2), (23.6, 54.3)]], 0.10)
+    r.color = mix(r.color, r.color * np.float32([0.67, 0.61, 0.53]), mark[..., None])
+    return r
+
+
+def worn_metal(s, rough=0.32, depth=1.0):
+    """Small metal parts. Their painted shine is most of what tells their shape, so it stays."""
+    color = worn(s, 4, 1.0, 0.35)
+    height, color, detail = folds(s, color, depth)
+    px = max(s.shape) / 1024
+    stains = noise(s.shape, s.seed + 3, 200 * px, 10 * px, 1.0)
+    scratches = noise(s.shape, s.seed + 4, 110 * px, 1.1, 0.0, 0.5, 0.03) + noise(s.shape, s.seed + 5, 110 * px, 1.1, 0.0, -0.8, 0.03)
+    color = color * (1.12 + 0.05 * stains + 0.02 * scratches)[..., None]
+    return Result(color, height + scratches * 0.08 * px, np.clip(rough + 0.08 * stains - 0.08 * np.tanh(detail) + 0.02 * scratches, 0.12, 0.8), 1.0)
+
+
+def box(x0, y0, x1, y1):
+    return [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+
+
+def light_parts(s, boxes_, lo, hi):
+    """Buckles and studs: what is lighter than the leather around it inside these places of the original."""
+    return area(s, [box(*b) for b in boxes_], 0.5) * smooth(lo, hi, luma(s.enlarged(0.45)))
+
+
+def polygons(s, outlines, soft=0.0):
+    """Mask of convex shapes with exact edges, in pixels of the original, corners clockwise as seen. soft: in the same."""
+    x, y = grid(s.shape)
+    x, y = (x + 0.5) / s.scale, (y + 0.5) / s.scale
+    found = np.zeros(s.shape, np.float32)
+    rim = max(soft, 0.6 / s.scale)
+    for points in outlines:
+        within = np.full(s.shape, 1e9, np.float32)
+        for (ax, ay), (bx, by) in zip(points, points[1:] + points[:1]):
+            length = np.hypot(bx - ax, by - ay)
+            within = np.minimum(within, ((bx - ax) * (y - ay) - (by - ay) * (x - ax)) / length)
+        found = np.maximum(found, smooth(-rim, rim, within))
+    return found
+
+
+def stroke(s, ax, ay, bx, by, wide):
+    """A straight bar with round ends."""
+    x, y = grid(s.shape)
+    x, y = (x + 0.5) / s.scale - ax, (y + 0.5) / s.scale - ay
+    dx, dy = bx - ax, by - ay
+    at = np.clip((x * dx + y * dy) / (dx * dx + dy * dy), 0, 1)
+    return smooth(wide / 2 + 0.6 / s.scale, wide / 2 - 0.6 / s.scale, np.hypot(x - at * dx, y - at * dy))
+
+
+def dome(s, cx, cy, size):
+    """A rivet: how high it is, from 0 to 1."""
+    x, y = grid(s.shape)
+    far = np.hypot((x + 0.5) / s.scale - cx, (y + 0.5) / s.scale - cy) / size
+    return np.sqrt(np.clip(1 - far * far, 0, 1)), smooth(1.05, 0.95, far)
+
+
+def rosette(s, cx, cy, wide, high, petals=12):
+    """A stud like a flower."""
+    x, y = grid(s.shape)
+    u, v = ((x + 0.5) / s.scale - cx) / wide, ((y + 0.5) / s.scale - cy) / high
+    r, turn = np.hypot(u, v), np.arctan2(v, u)
+    rim = 0.93 + 0.07 * np.abs(np.cos(turn * petals / 2)) ** 0.5
+    petal = np.abs(np.cos(turn * petals / 2)) ** 0.6 * smooth(0.28, 0.36, r) * smooth(1.0, 0.8, r / rim)
+    middle = np.sqrt(np.clip(1 - (r / 0.27) ** 2, 0, 1))
+    return np.maximum(petal, middle), smooth(1.01, 0.97, r / rim)
+
+
+def belts(s):
+    r = paste(leather(s), cloth(s, 0.8), area(s, [box(65, 65, 128, 128)], 0.5))
+    r = paste(r, worn_metal(s), light_parts(s, [(0, 0, 32, 32), (25, 86, 33, 112)], 0.25, 0.36))
+    px = max(s.shape) / 1024
+    high, where = rosette(s, 42.6, 16.4, 7.3, 8.2)
+    stud = Result(np.float32([0.60, 0.57, 0.46]) * (0.25 + 0.75 * high)[..., None], high * 14 * px, 0.34, 1.0)
+    return paste(r, stud, where)
+
+
+def ridge(s, points, wide):
+    """A raised line that bends smoothly through points, in pixels of the original: 1 on its top, 0 beside it."""
+    p = np.float32([points[0]] + list(points) + [points[-1]])
+    line = []
+    for a, b, c, d in zip(p, p[1:], p[2:], p[3:]):
+        u = np.linspace(0, 1, 10, endpoint=False)[:, None]
+        line.append(0.5 * (2 * b + (c - a) * u + (2 * a - 5 * b + 4 * c - d) * u ** 2 + (3 * b - a - 3 * c + d) * u ** 3))
+    line = np.concatenate(line + [p[-1:]])
+    x, y = grid(s.shape)
+    x, y = (x + 0.5) / s.scale, (y + 0.5) / s.scale
+    far = np.full(s.shape, 1e9, np.float32)
+    for (ax, ay), (bx, by) in zip(line, line[1:]):
+        dx, dy = bx - ax, by - ay
+        at = np.clip(((x - ax) * dx + (y - ay) * dy) / max(dx * dx + dy * dy, 1e-6), 0, 1)
+        far = np.minimum(far, (x - ax - at * dx) ** 2 + (y - ay - at * dy) ** 2)
+    return np.sqrt(np.clip(1 - far / (wide / 2) ** 2, 0, 1)), np.sqrt(far)
+
+
+# The lines on Link's gauntlets, one of them cut by the edge of the texture.
+GAUNTLET = [
+    [(2.5, 13.6), (2.5, 9.2), (3.4, 7.6), (9, 7.3), (12.9, 8.8), (14.7, 12), (14.4, 16), (12, 19.3), (8.6, 22), (5.4, 25.2)],
+    [(2.5, 18), (2.5, 28), (3.6, 32.2), (6.2, 33.4), (9, 31.4), (12, 28), (14.8, 25.6), (16.8, 23.4)],
+    [(8.8, 37), (8.3, 41.2), (5.8, 44), (3.4, 46.6), (2.6, 49.5), (2.7, 54), (3.8, 55.4), (8, 55.4), (9.6, 54), (9.7, 50.8), (8.6, 49.5), (6.4, 49.5)],
+]
+GAUNTLET_RIM = [
+    [(-2, 2.6), (9, 2.6), (14.6, 3.9), (18.3, 7.4), (19.5, 12), (19.3, 18), (17.3, 23), (15.2, 28), (14, 33), (12.9, 38), (12.6, 45), (13.3, 50),
+     (15, 55), (12.6, 57.4), (8, 59.2), (-2, 59.6)],
+]
+
+
+def stitches(s, lines, wide=0.85, length=1.9):
+    """Thread sewn along smooth lines: where, and how high, from 0 to 1."""
+    found = np.zeros(s.shape, np.float32)
+    k = s.scale
+    for points in lines:
+        p = np.float32([points[0]] + list(points) + [points[-1]])
+        line = []
+        for a, b, c, d in zip(p, p[1:], p[2:], p[3:]):
+            u = np.linspace(0, 1, 12, endpoint=False)[:, None]
+            line.append(0.5 * (2 * b + (c - a) * u + (2 * a - 5 * b + 4 * c - d) * u ** 2 + (3 * b - a - 3 * c + d) * u ** 3))
+        line = np.concatenate(line + [p[-1:]])
+        along_it = np.concatenate([[0], np.cumsum(np.hypot(*np.diff(line, axis=0).T))])
+        count = max(1, round(along_it[-1] / length))
+        ends = np.linspace(0, along_it[-1], count + 1)
+        gap = 0.19 * length
+        for lo, hi in zip(ends[:-1] + gap, ends[1:] - gap):
+            (ax, bx), (ay, by) = (np.interp([lo, hi], along_it, line[:, i]) for i in (0, 1))
+            x0, x1 = int(max(0, (min(ax, bx) - wide) * k)), int(min(s.shape[1], (max(ax, bx) + wide) * k + 1))
+            y0, y1 = int(max(0, (min(ay, by) - wide) * k)), int(min(s.shape[0], (max(ay, by) + wide) * k + 1))
+            if x1 <= x0 or y1 <= y0:
+                continue
+            y, x = np.mgrid[y0:y1, x0:x1].astype(np.float32)
+            x, y = (x + 0.5) / k - ax, (y + 0.5) / k - ay
+            dx, dy = bx - ax, by - ay
+            at = np.clip((x * dx + y * dy) / max(dx * dx + dy * dy, 1e-6), 0, 1)
+            far = np.hypot(x - at * dx, y - at * dy) / (wide / 2 * (0.75 + np.sin(at * np.pi) * 0.25))
+            found[y0:y1, x0:x1] = np.maximum(found[y0:y1, x0:x1], np.sqrt(np.clip(1 - far * far, 0, 1)))
+    return found
+
+
+def sewn(s, r, high, tint, lift=7.0):
+    """Puts thread on cloth: a shadow beside it, and its own color."""
+    px = max(s.shape) / 1024
+    where = smooth(0.0, 0.35, high)
+    shadow = np.clip(blur(where, 0.45 * s.scale) * 1.2, 0, 1) * (1 - where)
+    r.color = r.color * (1 - 0.30 * shadow)[..., None]
+    r.color = mix(r.color, tint * (0.72 + 0.38 * high)[..., None], where[..., None])
+    r.height = r.height + high * lift * px
+    r.rough = mix(r.rough, 0.7, where)
+    return r
+
+
+def key(s, steps, lines):
+    """The border of steps between two lines on the sash."""
+    strokes = [stroke(s, *points, 0.95) for points in lines]
+    k = s.scale
+    found = np.maximum.reduce(strokes)
+    for points in steps:
+        for (ax, ay), (bx, by) in zip(points, points[1:]):
+            x0, x1 = int(max(0, (min(ax, bx) - 1) * k)), int((max(ax, bx) + 1) * k)
+            y0, y1 = int(max(0, (min(ay, by) - 1) * k)), int((max(ay, by) + 1) * k)
+            part = found[y0:y1, x0:x1]
+            y, x = np.mgrid[y0:y0 + part.shape[0], x0:x0 + part.shape[1]].astype(np.float32)
+            x, y = (x + 0.5) / k, (y + 0.5) / k
+            far = np.maximum(np.maximum(min(ax, bx) - x, x - max(ax, bx)), np.maximum(min(ay, by) - y, y - max(ay, by)))
+            np.maximum(part, smooth(0.45 + 0.6 / k, 0.45 - 0.6 / k, far), out=part)
+    return found
+
+
+def border(s, r, where, place):
+    """Draws a border of light thread over what is left of the painted one."""
+    light = s.enlarged(3.0)
+    ground = light * 0.72
+    grey = luma(light)[..., None]
+    thread = mix(light, grey * np.float32([1.0, 1.02, 1.08]), 0.6) * 1.45
+    r.color = mix(r.color, ground * (r.color / np.maximum(blur(r.color, 2 * s.scale), 0.03)).clip(0.8, 1.2), place[..., None])
+    return sewn(s, r, where * (0.9 + 0.1 * place), thread, 4)
+
+
+# The vine with its spirals and the flowers on the sleeves, in pixels of the original, followed line by line.
+VINE = [
+    [(250.4, 33.3), (245, 32.3), (242, 30.5), (236.5, 26.4), (232, 21.4), (228.2, 16.4), (223.2, 12.2), (216.5, 9.6), (212, 8.9), (206, 10.2),
+     (202.7, 12.8), (201, 16), (200.5, 20), (201, 23.3), (202.7, 25.8), (205.4, 27.5), (209.9, 27.6), (213.6, 25.8), (215.2, 23.3), (215.4, 20),
+     (214.3, 17.8), (212.1, 15.9), (209.3, 15.4), (207, 16.7)],
+    [(250.4, 37.2), (247, 36), (242.7, 34.2), (238.8, 32.2), (233.8, 28.9), (231.5, 25.6), (227.7, 20.5), (222.7, 15.5), (219.9, 13.3),
+     (216.5, 12), (212, 11.3), (207.1, 12.3), (204.4, 14), (203, 16.7), (202.8, 20), (203.8, 23), (206.3, 24.9), (209.3, 25.1), (212, 23.5),
+     (212.8, 21), (211.8, 18.9), (209.6, 18.3)],
+    [(230.4, 25.5), (226, 26.4), (223.8, 28.9), (221.9, 32.5), (221.4, 36), (222.4, 39.4), (224.9, 42.3), (227.6, 44), (231, 44.3),
+     (234.2, 42.8), (236.4, 40), (237, 36.3), (235.7, 33.5), (232.6, 32.3), (229.5, 33)],
+    [(230.6, 28.2), (227.4, 28.6), (225.4, 30.5), (224.3, 33.3), (224.4, 36.7), (226, 39.4), (228.3, 41.3), (231, 41.3), (233.4, 39),
+     (233.8, 36.5), (232, 35), (229.8, 36)],
+    [(178.2, 17.5), (177.5, 14), (177.6, 10.5), (178.6, 7.2), (181, 5.3), (184.3, 5.4), (187, 7.4), (188.8, 10), (189.3, 13), (188.7, 16.4), (185.4, 19.6)],
+    [(181.2, 15), (180.4, 12.8), (181, 10.3), (183.2, 9), (185.6, 10), (186.6, 12.6), (186.3, 15.4)],
+    [(178.2, 18.4), (180, 21), (181.8, 23.4), (183.8, 23), (184.6, 24.8), (183.6, 26.6), (180.8, 27.6), (177.9, 27), (176.6, 25)],
+    [(228.2, 96.8), (224.3, 95.3), (221.3, 93.1), (219.5, 89.8), (219.3, 85.9), (220.2, 81.5), (222.6, 78.6), (226, 77.3), (229.4, 77.5), (232.2, 79.2),
+     (234.2, 82), (234.6, 85), (233.6, 87.5), (231, 88.9), (228.2, 88.5), (226.2, 86.6), (226.3, 84.6)],
+    [(227.7, 93.6), (224.9, 92.9), (222.9, 90.7), (221.9, 87.6), (221.9, 84.4), (223.2, 81.6), (225.4, 80), (228.3, 79.9), (230.6, 81.2), (231.6, 83.5),
+     (231, 85.6), (228.9, 85.6)],
+    [(212.1, 103), (212.7, 99.2), (211.4, 96), (208.8, 94.3), (204.9, 93.9), (202, 95), (200.6, 98), (200.4, 101.5), (200.8, 105), (202, 107.8), (204.5, 109.3),
+     (207.7, 109.6), (211.6, 109.4)],
+    [(198.6, 99.8), (197.7, 103.1), (198.4, 107), (200.4, 110.4), (203.2, 112.1), (207.1, 112.5), (210.6, 112.2), (213, 110.3), (215.6, 108.6)],
+    [(209.6, 97.6), (209.6, 101.6), (208.4, 104.6), (206, 105.4), (204.6, 103.6), (205.6, 101.9)],
+]
+FLOWERS = [
+    [(234.3, 8.3), (237.1, 12.5)], [(241.8, 8.4), (239.8, 12.3)], [(231.6, 14.5), (235.6, 14.5)], [(241, 14.5), (245.6, 14.5)],
+    [(237.6, 15.9), (236.4, 19.4)], [(239.6, 16.5), (241.8, 20.6)],
+    [(232.1, 101.1), (234.4, 104.8)], [(239.8, 101.5), (237.7, 104.8)], [(228.4, 107.4), (233, 107.4)], [(238, 107.4), (242.8, 107.4)],
+    [(234.7, 109.6), (232.9, 113)], [(237.3, 110), (239.6, 113.8)],
+    [(228.2, 97.4), (230.6, 99.7)],
+]
+
+
+def farm_top(s):
+    r = cloth(s)
+    # The painted embroidery goes, and the folds under it stay.
+    traced = stitches(s, VINE + FLOWERS, 2.6, 99)
+    r.color = mix(r.color, r.color / np.maximum(blur(r.color, 1.2 * s.scale), 0.03) * s.enlarged(3.0), (0.8 * smooth(0, 0.5, traced))[..., None])
+    r.height = mix(r.height, blur(r.height, 2.5 * s.scale), 0.8 * smooth(0, 0.5, traced))
+    thread = s.enlarged(3.0) * np.float32([0.66, 0.62, 0.50])
+    r = sewn(s, r, stitches(s, VINE), thread)
+    r = sewn(s, r, stitches(s, FLOWERS, 1.0, 99), thread * 0.85)
+    steps = [[(5 * i + 1.5, 13.5), (5 * i + 1.5, 10.9), (5 * i - 1.5, 10.9), (5 * i - 1.5, 8.5)] for i in range(0, 28)]
+    steps += [[(141.5, 5 * i + 13.5), (143.9, 5 * i + 13.5), (143.9, 5 * i + 15.5), (146.5, 5 * i + 15.5)] for i in range(1, 4)]
+    lines = [(-5, 8.5, 146.5, 8.5), (-5, 13.5, 141.5, 13.5), (146.5, 8.5, 146.5, 30.5), (141.5, 13.5, 141.5, 30)]
+    place = np.maximum(polygons(s, [box(-9, 7.6, 147.4, 14.4)], 0.4), polygons(s, [box(140.6, 7.6, 147.4, 31)], 0.4))
+    return border(s, r, key(s, steps, lines), place)
+
+
+def farm_lower(s):
+    r = cloth(s)
+    steps = [[(5 * i + 1.5, 55.5), (5 * i + 1.5, 52.9), (5 * i + 4.5, 52.9), (5 * i + 4.5, 50.5)] for i in range(1, 27)]
+    steps += [[(6.5, 5 * i + 2.5), (9.3, 5 * i + 2.5), (9.3, 5 * i + 0.5), (11.5, 5 * i + 0.5)] for i in range(5, 9)]
+    lines = [(6.5, 50.5, 137, 50.5), (6.5, 55.5, 137, 55.5), (6.5, 23, 6.5, 55.5), (11.5, 23, 11.5, 50.5)]
+    place = np.maximum(polygons(s, [box(5.6, 49.6, 138, 56.4)], 0.4), polygons(s, [box(5.6, 21.5, 12.4, 56.4)], 0.4))
+    r = border(s, r, key(s, steps, lines), place)
+    # Rings woven into the belt.
+    x, y = grid(s.shape)
+    x, y = (x + 0.5) / s.scale, (y + 0.5) / s.scale
+    rings = np.zeros(s.shape, np.float32)
+    for cx in [9.25 * i + 9.2 for i in range(20)] + [211.5, 221, 231, 241.2]:
+        far = np.abs(np.hypot((x - cx) / 2.55, (y - 7) / 2.75) - 1) * 2.6
+        rings = np.maximum(rings, np.sqrt(np.clip(1 - (far / 0.55) ** 2, 0, 1)))
+    ground = polygons(s, [box(3, 4.2, 245, 10.4)], 0.3)
+    flat = s.enlarged(2.2)
+    l = luma(blur(s.enlarged(0.9), 2.5 * s.scale))[..., None]
+    yellow = l * np.float32([1.30, 1.02, 0.38])
+    r.color = mix(r.color, mix(flat, yellow * luma(r.color)[..., None] / np.maximum(blur(luma(r.color), 2 * s.scale), 0.03)[..., None], 0.8), ground[..., None])
+    r.height = mix(r.height, blur(r.height, 2 * s.scale), 0.7 * ground)
+    return sewn(s, r, rings * ground, l * np.float32([1.35, 0.62, 0.30]), 4)
+
+
+def gauntlet(s):
+    px = max(s.shape) / 1024
+    plate = polygons(s, [[(-9, -9), (20.5, -9), (20.5, 75), (-9, 75)]], 0.2)
+    flat = s.enlarged(2.6)
+    lines = [ridge(s, points, 1.5) for points in GAUNTLET] + [ridge(s, points, 2.0) for points in GAUNTLET_RIM]
+    high = np.maximum.reduce([a for a, _ in lines])
+    near = np.minimum.reduce([b for _, b in lines])
+    base = leather(s, 1.0)
+    grain = base.height - blur(base.height, 6 * px)
+    # Inside the rim the surface is new: smooth leather, darker right beside the lines.
+    within = smooth(0.02, 0.05, luma(s.enlarged(0.8))) * plate
+    shade = 1.02 - 0.28 * np.exp(-((near - 1.1) / 0.5) ** 2) * (high <= 0) + 0.34 * high
+    stains = noise(s.shape, s.seed + 9, 200 * px, 14 * px, 1.0)
+    new = Result(flat * (shade * (1 + 0.06 * stains))[..., None], grain + high * 15 * px, 0.48 + 0.05 * stains - 0.08 * high)
+    r = paste(base, new, within)
+    return paste(r, worn_metal(s), light_parts(s, [(22, 27, 32, 35)], 0.24, 0.34))
+
+
+def mail(s):
+    """Chain mail: rows of rings, each half a ring beside the one above, as light and dark as the original."""
+    px = max(s.shape) / 1024
+    x, y = grid(s.shape)
+    x, y = (x + 0.5) / s.scale, (y + 0.5) / s.scale
+    high = np.zeros(s.shape, np.float32)
+    for dx, dy, lean in ((0, 0, 0.35), (2, 2, -0.35)):
+        u, v = (x + dx) % 4 - 2, (y + dy) % 4 - 2
+        r = np.hypot(u, v)
+        wire = np.sqrt(np.clip(1 - ((r - 1.55) / 0.48) ** 2, 0, 1))
+        # Every ring goes over its neighbor on one side and under on the other.
+        high = np.maximum(high, wire * (0.72 + 0.28 * np.sin(np.arctan2(v, u) + lean * 4)))
+    light = s.enlarged(3)
+    return Result(light * (0.22 + 1.5 * high)[..., None], high * 16 * px, 0.34, smooth(0.1, 0.4, high))
+
+
+def glove(s):
+    return paste(leather(s, 0.8), skin(s), area(s, [box(0, 0, 31, 17.5)], 0.5))
+
+
+def grip(s):
+    """The Master Sword's hilt: purple metal, and a green band crossing over the purple grip."""
+    px = max(s.shape) / 1024
+    x, y = grid(s.shape)
+    x, y = (x + 0.5) / s.scale, (y + 0.5) / s.scale
+    # Measured from the original, where the pattern is barely more than steps.
+    across, down = 2 * np.pi * (x - 10.3) / 16.5, 2 * np.pi * (y - 4.9) / 9.75
+    # The same as two families of lines: cos a + cos b = 2 cos((a + b) / 2) cos((a - b) / 2).
+    one, two = np.cos((across + down) / 2), np.cos((across - down) / 2)
+    first, second = smooth(0.50, 0.44, np.abs(one)), smooth(0.50, 0.44, np.abs(two))
+    top, below = np.sqrt(np.clip(1 - (one / 0.5) ** 2, 0, 1)), np.sqrt(np.clip(1 - (two / 0.5) ** 2, 0, 1))
+    band = np.maximum(first, second)
+    height = np.maximum(top, below * 0.75 * (1 - first)) * 9 * px
+    shade = luma(s.enlarged(4))
+    shade = np.clip(shade / np.median(shade[:, : int(20 * s.scale)]), 0.6, 1.6)
+    threads = noise(s.shape, s.seed + 11, 40 * px, 1.5, 0.3)
+    gap = np.clip(1 - 0.45 * np.exp(-((np.minimum(np.abs(one), np.abs(two)) - 0.56) / 0.07) ** 2), 0, 1)
+    purple = np.float32([0.22, 0.18, 0.345]) * (shade * gap * (1 + 0.04 * threads))[..., None]
+    green = np.float32([0.11, 0.195, 0.145]) * (shade * (0.8 + 0.35 * height / (9 * px)) * (1 + 0.08 * threads))[..., None]
+    wrap = Result(mix(purple, green, band[..., None]), height + threads * 0.3 * px, 0.55 - 0.05 * band)
+    r = worn_metal(s, 0.28)
+    return paste(r, wrap, polygons(s, [[(-9, 3.1), (20, 3.1), (20, 54.8), (-9, 54.8)]]))
+
+
+def scabbard(s):
+    source = s.enlarged(0.8)
+    blue = smooth(0.0, 0.05, source[..., 2] - source[..., 0])
+    strap = area(s, [box(27, 0, 52, 25)], 0.5) * smooth(0.45, 0.3, luma(source))
+    return paste(paste(worn_metal(s, 0.28), leather(s), strap), cloth(s, 0.6), blue)
+
+
+def shield(s):
+    """Steel frame, painted field, and straps on the back."""
+    r = carving(s, metal=1.0, depth=1.1, smallest=4, faint=0.9)
+    r.rough = np.clip(r.rough + 0.06, 0.2, 0.8)
+    source = s.enlarged(0.7)
+    high, low = source.max(-1), source.min(-1)
+    painted = smooth(0.30, 0.45, (high - low) / np.maximum(high, 0.05)) * area(s, [box(66, 10, 128, 100)], 0.5)
+    exact = blur(s.exact(None, 3, 0.9)[0], 0.7)
+    chips = noise(s.shape, s.seed + 31, 40 * max(s.shape) / 1024, 2, 0.5)
+    enamel = Result(exact * (1 + 0.05 * chips)[..., None], r.height * 0.35, 0.34 + 0.06 * chips)
+    straps = area(s, [box(18, 115, 82, 128), box(67, 89, 79, 116)], 0.5)
+    r = paste(paste(r, enamel, painted), leather(s), straps)
+    px = max(s.shape) / 1024
+    plain = noise(s.shape, s.seed + 32, 200 * px, 8 * px, 1.0)
+    steel = Result(np.float32([0.36, 0.37, 0.38]) * (1 + 0.06 * plain)[..., None], 0, 0.30 + 0.05 * plain, 1.0)
+    # The ornament at the top is too small to tell what it is, so its lines are only smoothed.
+    crest_lines = Result(worn(s), r.height, 0.34, 1.0)
+    r = paste(r, crest_lines, area(s, [[(112, 13), (128, 3), (128, 28), (121, 28)]], 1))
+    # Half of the Triforce; the other half of the shield is its mirror image. Its bed first, which also clears away
+    # what was traced there.
+    bed = polygons(s, [[(63.9, 84), (70, 84), (70, 106), (43, 106)]], 0.5) * (grid(s.shape)[0] < 64 * s.scale)
+    sunk = Result(np.float32([0.17, 0.18, 0.18]) * (1 + 0.10 * plain)[..., None], -2 * px, 0.5, 1.0)
+    r = paste(r, sunk, bed)
+    left = grid(s.shape)[0] < 64 * s.scale
+    frame = np.maximum.reduce([stroke(s, 62.6, 77, 62.6, 88, 1.2), stroke(s, 62.6, 86.5, 44, 105, 0.8), stroke(s, 44, 105.2, 70, 105.2, 0.8)]) * left
+    r = paste(r, Result(steel.color, 5 * px, 0.28, 1.0), frame)
+    # All three meet at their corners: the middle one stays open.
+    parts = polygons(s, [[(64, 88.2), (71.2, 95.6), (56.8, 95.6)], [(56.2, 96.2), (63.4, 103.6), (49.0, 103.6)]]) * left
+    r = paste(r, Result(steel.color * 1.35, 8 * px * smooth(0, 0.9, blur(parts, 2 * px)), 0.24, 1.0), parts)
+    # Both triangles of the golden one that can be seen.
+    gold = polygons(s, [[(87.6, 113.6), (94.8, 120.6), (87.6, 127.6)], [(95.4, 121.2), (109.4, 135.2), (95.4, 135.2)]])
+    golden = Result(np.float32([0.62, 0.54, 0.26]) * (1 + 0.08 * plain)[..., None], 8 * px * smooth(0, 0.9, blur(gold, 2 * px)), 0.28, 1.0)
+    r = paste(r, golden, gold)
+    for cx, cy, size in ((78.0, 34.6, 2.7), (52.2, 34.0, 2.9), (1.2, 112.4, 2.4), (127, 112, 2.4), (62.2, 76.4, 1.9), (43.4, 105.4, 1.9)):
+        high, where = dome(s, cx, cy, size)
+        r = paste(r, Result(steel.color * (0.75 + 0.45 * high)[..., None], r.height + high * 12 * px, 0.28, 1.0), where)
+    return r
+
+
+def eyeball(s):
+    """Link's eye: the same oval iris with its light below, without steps, with fibers, and wet."""
+    x, y = grid(s.shape)
+    x, y = (x + 0.5) / s.scale - 0.5, (y + 0.5) / s.scale - 0.5
+    white = np.median(s.rgba[:4, :, :3].reshape(-1, 3), 0)
+    ys, xs = np.nonzero(luma(s.rgba) < luma(white) * 0.8)
+    cx, cy = (xs.min() + xs.max()) / 2, (ys.min() + ys.max()) / 2
+    rx, ry = (np.ptp(xs) + 1) / 2, (np.ptp(ys) + 1) / 2
+    u, v = (x - cx) / rx, (y - cy) / ry
+    r, angle = np.hypot(u, v), np.arctan2(v, u) % (2 * np.pi)
+    # Colors from just inside, as the picture is blurry at the rim.
+    shrink = np.minimum(1, 0.92 / np.maximum(r, 0.01))
+    source = blur(np.pad(s.rgba[..., :3], ((8, 8), (8, 8), (0, 0)), "edge"), 0.9)
+    inner = sample(source, 8 + cx + u * rx * shrink, 8 + cy + v * ry * shrink)
+    threads = along(noise((256, 2048), s.seed + 3, 24, 1.3, 0.0), np.zeros((256, 2048), np.float32),
+                    np.ones((256, 2048), np.float32), 30, 1.5)
+    fine = sample(np.clip(threads / threads.std(), -2, 2), angle / (2 * np.pi) * 2048, np.clip(r, 0, 1.2) * 200)
+    inner = inner * (1 + 0.20 * fine * smooth(0.42, 0.55, r) * smooth(1.0, 0.85, r))[..., None]
+    inner = inner * mix(1, 0.72, smooth(0.86, 0.99, r))[..., None]
+    ball = white * (1 - 0.06 * smooth(1.0, 1.9, r))[..., None]
+    return Result(mix(inner, ball, smooth(0.975, 1.02, r)[..., None]), 0, 0.06)
+
+
 # Cut out of sheets of metal and bent, so without sharp corners. And hair.
-BENT = ("R_lv6stoppal*", "E_lv6_obj_swgate*", "l6_gold*", "R_goldami*", "Q_MaruMado*", "R_sindenwind*", "Q_saku*", "goma2_hair*")
+BENT = ("R_lv6stoppal*", "E_lv6_obj_swgate*", "l6_gold*", "R_goldami*", "Q_MaruMado*", "R_sindenwind*", "Q_saku*", "goma2_hair*",
+        "al_hair*", "bl_hair*", "al_eye.*")
 # Seen from close by for the size of the original.
-LARGE = ("cs_boss*", "cs_obj_body*", "cs_body_line", "goma2_body*")
+LARGE = ("al_upbody*", "bl_upbody*", "bl_lowbody*", "cs_boss*", "cs_obj_body*", "cs_body_line", "goma2_body*")
 TILES = {"vein": 0.42, "polish": 0.10, "keep": 0.45, "contrast": 1.15}
 
 # First match wins. None leaves a texture alone: glows, masks, characters and what moves.
 RECIPES = [
+    # Link
+    ("al_face*", face), ("al_ear*", skin), ("bl_skin*", skin), ("al_eyeball*", eyeball), ("al_eye.*", eyelid),
+    ("al_hair*", hair), ("bl_hair*", hair),
+    ("al_cap*", lambda s: cloth(s, 1.2)), ("al_upbody*", cloth), ("al_lowbody*", cloth),
+    ("al_pants*", lambda s: cloth(s, 1.0, 4)), ("al_arm*", lambda s: cloth(s, 1.0, 4)), ("al_inner*", mail),
+    ("al_boots*", leather), ("al_belts*", belts), ("al_gauntlet*", gauntlet), ("al_hand*", glove),
+    ("al_SWgrip*", grip), ("al_pod*", scabbard), ("al_SHA*", shield),
+    ("bl_upbody*", farm_top), ("bl_lowbody*", farm_lower), ("bl_handL*", triforce_hand), ("bl_hand*", skin),
     ("goma2_body*", armogohma),
     ("goma_eye*", iris),
     ("goma2_hair*", lambda s: fur(s, 0.4)),

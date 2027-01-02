@@ -1110,6 +1110,7 @@ void find_surface(const DrawnShape& drawn, uint32_t textureIndex, const CachedTe
             material.reflects && (material.metal > 0.0f || material.roughness < 0.4f);
     }
     geometry.surface = pack_surface(material);
+    geometry.flags |= material.flesh ? GeomFlesh : 0;
     if (texture != nullptr && (material.bump > 0.0f || material.variation > 0.0f)) {
         get_texture(drawn.texture, static_cast<uint16_t>(textureIndex), frame, true);
         geometry.materialMap = texture->map;

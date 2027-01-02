@@ -17,6 +17,7 @@ struct Material {
     float bump = 0.0f;       // depth of the relief, 1 = as worked out
     float variation = 0.0f;  // of the roughness across the texture
     float mirror = 0.04f;    // reflected when looking straight at it, unless it is metal
+    bool flesh = false;      // light goes into it and comes out nearby
     bool reflects = false;
 };
 

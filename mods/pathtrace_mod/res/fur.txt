@@ -139,3 +139,16 @@ ykM_body length=15 width=0.4 density=0.8 lie=0.85 droop=0.25 tuft=0.6 tuftsize=1
   off 133,105 147,104 150,131 134,131
   off 190,99 222,99 222,119 190,119
   off 182,124 202,112 190,146
+
+# ---- Hair ----
+# Strands that lie on the model and follow the lines painted on it. More values for these:
+#   follow=1           makes it hair; tuft and wild are then how far strands stray sideways, and comb and outward only
+#                      tell which end of the lines is the root
+#   lift               how far the topmost strands are off the model
+#   loose              how far they go on past the end of a lock
+
+# Link, bareheaded and under his cap. Not on the little wedges that hide under his locks.
+bl_hair length=17 width=0.13 density=7 follow=1 lift=0.9 loose=1.8 tuft=0.5 tuftsize=3 wild=0.16 uneven=0.45 dark=0.5 bright=1.2 comb=0,-1,0 outward=1
+  off 113,60 128,60 128,80 113,80
+al_hair length=17 width=0.13 density=7 follow=1 lift=0.6 loose=1.8 tuft=0.5 tuftsize=3 wild=0.16 uneven=0.45 dark=0.5 bright=1.2 comb=0,-1,0 outward=1
+  off 113,60 128,60 128,80 113,80

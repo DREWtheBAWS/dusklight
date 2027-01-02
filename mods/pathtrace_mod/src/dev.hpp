@@ -8,6 +8,8 @@
 //   time <0-360>                  time of day in degrees, 180 = noon
 //   stage <name> <point> <room> <layer>
 //   stick <x> <y>, cstick <x> <y>  hold the control or camera stick (-127 to 127)
+//   camera <distance> <angle> <height> <fov> <drop>  look at the player's head, angle 0 from the front
+//   clothes <item>, wolf <0 or 1>  take effect with the next stage
 //   dump 1                        log every captured shape with its material state
 //   reload                        recompile shaders
 // PT_DEV_SHADERS names a folder that shaders are loaded from instead of the mod package.
@@ -20,6 +22,8 @@ bool poll();
 void override_option(const char* name, long long& value);
 // Applies held sticks to controller 1. status is a PADStatus.
 void override_pad(void* status);
+// Puts the camera where the file says. camera is a dCamera_c that has just been moved by the game.
+void override_camera(void* camera);
 bool load_shader(const std::string& name, std::string& out);
 
 }  // namespace pt::dev

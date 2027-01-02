@@ -146,11 +146,11 @@ bool proceed(inout RayQuery<Flags> q, bool asRaster) {
 #define MASK_PAINT 8  // layers blended onto a solid surface, like a path on grass
 #define MASK_ROOM 16  // everything solid that isn't MASK_ACTOR
 
-bool occluded(float3 origin, float3 dir, float maxT, uint mask = MASK_ALL) {
+bool occluded(float3 origin, float3 dir, float maxT, uint mask = MASK_ALL, float minT = 0.05) {
     RayDesc ray;
     ray.Origin = origin;
     ray.Direction = dir;
-    ray.TMin = 0.05;
+    ray.TMin = minT;
     ray.TMax = maxT;
     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
     q.TraceRayInline(Scene, 0, mask, ray);

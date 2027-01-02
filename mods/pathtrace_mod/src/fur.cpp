@@ -7,8 +7,11 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <map>
 #include <mutex>
 #include <numeric>
+#include <optional>
+#include <queue>
 #include <random>
 #include <sstream>
 
@@ -17,6 +20,8 @@ namespace {
 
 constexpr size_t kMaxStrands = 220000;  // per shape
 constexpr uint32_t kRibbonPoints = 10;  // SEGMENTS in fur.wgsl, plus one, times two
+constexpr uint32_t kNodes = 8;          // places along a hair, NODES in fur.wgsl
+constexpr uint32_t kNowhere = ~0u;
 
 using Vec3 = std::array<float, 3>;
 
@@ -69,9 +74,19 @@ struct GpuStrand {
     uint32_t place;
     uint32_t color;
     uint32_t lean;
-    uint32_t pad[2];
+    uint32_t firstNode;
+    uint32_t pad;
 };
 static_assert(sizeof(GpuStrand) == 32);
+
+// A place on the model, or a little past its edge.
+struct GpuNode {
+    uint32_t corners01;
+    uint32_t corner2;
+    uint32_t weights;  // of corners 1 and 2, a quarter of them, 16 bits each
+    uint32_t color;
+};
+static_assert(sizeof(GpuNode) == 16);
 
 struct GpuFrame {
     float projFromWorld[16];
@@ -85,7 +100,7 @@ struct GpuFrame {
     float dark;
     float bright;
     float count;
-    float time;
+    float lift;  // above 0 for hair
 };
 static_assert(sizeof(GpuFrame) == 160);
 
@@ -187,8 +202,107 @@ Vec3 texture_color(const FurSource& source, float x, float y, int reach) {
     return sum * (1.0f / static_cast<float>(count));
 }
 
+// Which way the lines painted on a texture run, as the cosine and sine of twice the angle, which are the same for both
+// ways along a line.
+struct Lines {
+    std::vector<std::array<float, 2>> texels;
+    uint32_t width = 0;
+    uint32_t height = 0;
+};
+
+std::vector<float> blurred(const std::vector<float>& image, int width, int height, float sigma) {
+    const int reach = static_cast<int>(std::ceil(3.0f * sigma));
+    std::vector<float> kernel;
+    for (int i = -reach; i <= reach; ++i) {
+        kernel.push_back(std::exp(-0.5f * static_cast<float>(i * i) / (sigma * sigma)));
+    }
+    const float whole = std::accumulate(kernel.begin(), kernel.end(), 0.0f);
+    std::vector<float> from = image;
+    std::vector<float> to(image.size());
+    for (const bool down : {false, true}) {
+        for (int y = 0; y < height; ++y) {
+            for (int x = 0; x < width; ++x) {
+                float sum = 0.0f;
+                for (int i = -reach; i <= reach; ++i) {
+                    const int px = down ? x : std::clamp(x + i, 0, width - 1);
+                    const int py = down ? std::clamp(y + i, 0, height - 1) : y;
+                    sum += kernel[i + reach] * from[py * width + px];
+                }
+                to[y * width + x] = sum / whole;
+            }
+        }
+        std::swap(from, to);
+    }
+    return from;
+}
+
+Lines find_lines(const FurSource& source) {
+    const int w = static_cast<int>(source.width);
+    const int h = static_cast<int>(source.height);
+    const size_t size = source.width * static_cast<size_t>(source.height);
+    std::vector<float> light(size);
+    std::vector<float> solid(size);
+    for (size_t i = 0; i < size; ++i) {
+        const uint8_t* p = source.rgba.data() + i * 4;
+        light[i] = (0.3f * p[0] + 0.59f * p[1] + 0.11f * p[2]) / 255.0f;
+        // Between the locks it is black.
+        solid[i] = light[i] > 0.1f && p[3] >= 128 ? 1.0f : 0.0f;
+    }
+    // Only the thinnest lines are strands: wide light and dark bands run across them.
+    std::vector<float> thin = blurred(light, w, h, 0.5f);
+    const std::vector<float> wide = blurred(light, w, h, 1.4f);
+    const std::vector<float> inner = blurred(solid, w, h, 0.8f);
+    for (size_t i = 0; i < size; ++i) {
+        thin[i] -= wide[i];
+    }
+    std::vector<float> level(size);
+    std::vector<float> slope(size);
+    for (int y = 1; y + 1 < h; ++y) {
+        for (int x = 1; x + 1 < w; ++x) {
+            const int i = y * w + x;
+            const float gx = thin[i + 1] - thin[i - 1];
+            const float gy = thin[i + w] - thin[i - w];
+            const float weight = std::clamp((inner[i] - 0.75f) * 4.0f, 0.0f, 1.0f);
+            level[i] = -weight * (gx * gx - gy * gy);
+            slope[i] = -weight * 2.0f * gx * gy;
+        }
+    }
+    level = blurred(level, w, h, 4.0f);
+    slope = blurred(slope, w, h, 4.0f);
+    Lines lines{{}, source.width, source.height};
+    for (size_t i = 0; i < size; ++i) {
+        const float length = std::sqrt(level[i] * level[i] + slope[i] * slope[i]) + 1e-12f;
+        lines.texels.push_back({level[i] / length, slope[i] / length});
+    }
+    return lines;
+}
+
+// Direction at a place in texels, of length 1.
+std::array<float, 2> line_at(const Lines& lines, float x, float y) {
+    const int w = static_cast<int>(lines.width);
+    const int h = static_cast<int>(lines.height);
+    const float fx = std::floor(x - 0.5f);
+    const float fy = std::floor(y - 0.5f);
+    std::array<float, 2> sum{};
+    for (int i = 0; i < 4; ++i) {
+        const int px = std::clamp(static_cast<int>(fx) + (i & 1), 0, w - 1);
+        const int py = std::clamp(static_cast<int>(fy) + (i >> 1), 0, h - 1);
+        const float weight = ((i & 1) != 0 ? x - 0.5f - fx : 1.0f - (x - 0.5f - fx)) *
+                             ((i >> 1) != 0 ? y - 0.5f - fy : 1.0f - (y - 0.5f - fy));
+        for (int c = 0; c < 2; ++c) {
+            sum[c] += weight * lines.texels[py * w + px][c];
+        }
+    }
+    const float angle = 0.5f * std::atan2(sum[1], sum[0]);
+    return {std::cos(angle), std::sin(angle)};
+}
+
 uint32_t byte(float v) {
     return static_cast<uint32_t>(std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f));
+}
+
+uint32_t color_bytes(const Vec3& c) {
+    return 0xFF000000u | byte(c[0]) | byte(c[1]) << 8 | byte(c[2]) << 16;
 }
 
 uint32_t signed_half(float v) {
@@ -217,14 +331,16 @@ struct Fur {
     FurStyle style;
     std::vector<GpuPoint> points;  // gone once they are on the GPU
     std::vector<GpuStrand> strands;
+    std::vector<GpuNode> nodes;  // of hair
     uint32_t count = 0;
     // Made by the render worker.
     WGPUBuffer pointBuffer = nullptr;
     WGPUBuffer strandBuffer = nullptr;
+    WGPUBuffer nodeBuffer = nullptr;
 
     ~Fur() {
         std::lock_guard lock{g_mutex};
-        for (WGPUBuffer buffer : {pointBuffer, strandBuffer}) {
+        for (WGPUBuffer buffer : {pointBuffer, strandBuffer, nodeBuffer}) {
             if (buffer != nullptr) {
                 g_garbage.push_back(buffer);
             }
@@ -283,7 +399,8 @@ void load_fur_rules(const std::string& text, std::string& error) {
                 {"width", &s.width}, {"density", &s.density}, {"lie", &s.lie}, {"droop", &s.droop},
                 {"tuft", &s.tuft}, {"tuftsize", &s.tuftSize}, {"wild", &s.wild},
                 {"uneven", &s.uneven}, {"dark", &s.dark}, {"bright", &s.bright},
-                {"outward", &s.outward}};
+                {"outward", &s.outward}, {"follow", &s.follow}, {"lift", &s.lift},
+                {"loose", &s.loose}};
             const auto it = std::find_if(std::begin(numbers), std::end(numbers),
                 [&](const auto& entry) { return name == entry.first; });
             if (it != std::end(numbers)) {
@@ -308,6 +425,283 @@ const FurRule* find_fur(const char* texture, const char* material) {
     }
     return nullptr;
 }
+
+namespace {
+
+// The shape that hair lies on, to walk over.
+class Ground {
+public:
+    struct Place {
+        uint32_t triangle;
+        float weights[3];
+    };
+
+    Ground(const std::vector<Vec3>& points, const std::vector<std::array<float, 2>>& texels,
+        const std::vector<uint32_t>& indices)
+        : m_points(points), m_texels(texels), m_indices(indices), m_next(indices.size(), kNowhere) {
+        // Points in the same place are one, even where the texture has a seam.
+        std::map<std::array<int, 3>, uint32_t> places;
+        std::vector<uint32_t> same;
+        for (const Vec3& p : points) {
+            const std::array<int, 3> at{static_cast<int>(std::lround(p[0] * 200.0f)),
+                static_cast<int>(std::lround(p[1] * 200.0f)), static_cast<int>(std::lround(p[2] * 200.0f))};
+            same.push_back(places.try_emplace(at, static_cast<uint32_t>(places.size())).first->second);
+        }
+        std::map<std::pair<uint32_t, uint32_t>, uint32_t> edges;
+        for (uint32_t i = 0; i < indices.size(); ++i) {
+            edges[{same[indices[i]], same[indices[next(i)]]}] = i;
+        }
+        for (uint32_t i = 0; i < indices.size(); ++i) {
+            const auto it = edges.find({same[indices[next(i)]], same[indices[i]]});
+            // Not around the edge of a flat lock.
+            if (it != edges.end() && dot(normal(i / 3), normal(it->second / 3)) > 0.1f) {
+                m_next[i] = it->second / 3;
+            }
+        }
+    }
+
+    [[nodiscard]] uint32_t triangles() const { return static_cast<uint32_t>(m_indices.size() / 3); }
+    // On the other side of an edge, or kNowhere.
+    [[nodiscard]] uint32_t neighbor(uint32_t triangle, uint32_t k) const { return m_next[triangle * 3 + k]; }
+    [[nodiscard]] Vec3 normal(uint32_t triangle) const {
+        return normalize(cross(edge(triangle, 1), edge(triangle, 2)));
+    }
+    [[nodiscard]] Vec3 position(const Place& p) const {
+        return corner(p.triangle, 0) * p.weights[0] + corner(p.triangle, 1) * p.weights[1] +
+               corner(p.triangle, 2) * p.weights[2];
+    }
+    [[nodiscard]] std::array<float, 2> texel(const Place& p) const {
+        std::array<float, 2> sum{};
+        for (uint32_t k = 0; k < 3; ++k) {
+            for (int c = 0; c < 2; ++c) {
+                sum[c] += p.weights[k] * m_texels[m_indices[p.triangle * 3 + k]][c];
+            }
+        }
+        return sum;
+    }
+    // A direction on the texture, on the model.
+    [[nodiscard]] Vec3 from_texture(uint32_t triangle, const std::array<float, 2>& d) const {
+        const auto& a = m_texels[m_indices[triangle * 3]];
+        const auto& b = m_texels[m_indices[triangle * 3 + 1]];
+        const auto& c = m_texels[m_indices[triangle * 3 + 2]];
+        const float e[4] = {b[0] - a[0], b[1] - a[1], c[0] - a[0], c[1] - a[1]};
+        const float size = e[0] * e[3] - e[1] * e[2];
+        if (std::abs(size) < 1e-6f) {
+            return {};
+        }
+        return normalize(edge(triangle, 1) * ((d[0] * e[3] - d[1] * e[2]) / size) +
+                         edge(triangle, 2) * ((d[1] * e[0] - d[0] * e[1]) / size));
+    }
+    // Whether it ends in a point.
+    [[nodiscard]] bool narrow(uint32_t triangle) const {
+        int open = 0;
+        for (uint32_t k = 0; k < 3; ++k) {
+            open += m_next[triangle * 3 + k] == kNowhere ? 1 : 0;
+        }
+        return open > 1;
+    }
+    // Goes on for a distance and turns the direction along with the surface. Past an edge only when told to, and then
+    // rather along it, to where the lock ends. Gives whether it stayed on the model.
+    bool walk(Place& p, Vec3& direction, float distance, bool pastEdge) const {
+        bool stuck = false;
+        for (int hops = 0; hops < 12; ++hops) {
+            const Vec3 n = normal(p.triangle);
+            direction = normalize(direction - n * dot(direction, n));
+            const Vec3 a = edge(p.triangle, 1);
+            const Vec3 b = edge(p.triangle, 2);
+            const float aa = dot(a, a);
+            const float ab = dot(a, b);
+            const float bb = dot(b, b);
+            const float size = std::max(aa * bb - ab * ab, 1e-9f);
+            const float da = dot(direction, a);
+            const float db = dot(direction, b);
+            float rate[3] = {0.0f, (da * bb - db * ab) / size, (db * aa - da * ab) / size};
+            rate[0] = -rate[1] - rate[2];
+            float until = distance;
+            uint32_t out = 3;
+            for (uint32_t k = 0; k < 3; ++k) {
+                if (rate[k] < -1e-9f && -p.weights[k] / rate[k] < until) {
+                    until = std::max(-p.weights[k] / rate[k], 0.0f);
+                    out = k;
+                }
+            }
+            // The edge across from corner k begins at the corner after it.
+            const uint32_t other = out < 3 ? m_next[p.triangle * 3 + (out + 1) % 3] : kNowhere;
+            if (out < 3 && other == kNowhere && pastEdge) {
+                const Vec3 side = normalize(corner(p.triangle, (out + 2) % 3) - corner(p.triangle, (out + 1) % 3));
+                const float with = dot(direction, side);
+                if (until > 1e-4f) {
+                    stuck = false;
+                }
+                if (!stuck && std::abs(with) > 0.35f) {
+                    for (uint32_t k = 0; k < 3; ++k) {
+                        p.weights[k] = k == out ? 0.0f : p.weights[k] + rate[k] * until;
+                    }
+                    distance -= until;
+                    direction = with > 0.0f ? side : side * -1.0f;
+                    stuck = true;
+                    continue;
+                }
+                until = distance;
+            }
+            for (uint32_t k = 0; k < 3; ++k) {
+                p.weights[k] += rate[k] * until;
+            }
+            if (out == 3) {
+                return true;
+            }
+            if (other == kNowhere) {
+                return false;
+            }
+            distance -= until;
+            place(p, position(p), other);
+        }
+        return true;
+    }
+
+private:
+    static uint32_t next(uint32_t i) { return i % 3 == 2 ? i - 2 : i + 1; }
+    [[nodiscard]] const Vec3& corner(uint32_t triangle, uint32_t k) const {
+        return m_points[m_indices[triangle * 3 + k]];
+    }
+    [[nodiscard]] Vec3 edge(uint32_t triangle, uint32_t k) const {
+        return corner(triangle, k) - corner(triangle, 0);
+    }
+    void place(Place& p, const Vec3& at, uint32_t triangle) const {
+        p.triangle = triangle;
+        const Vec3 a = edge(triangle, 1);
+        const Vec3 b = edge(triangle, 2);
+        const Vec3 d = at - corner(triangle, 0);
+        const float aa = dot(a, a);
+        const float ab = dot(a, b);
+        const float bb = dot(b, b);
+        const float size = std::max(aa * bb - ab * ab, 1e-9f);
+        p.weights[1] = std::clamp((dot(d, a) * bb - dot(d, b) * ab) / size, 0.0f, 1.0f);
+        p.weights[2] = std::clamp((dot(d, b) * aa - dot(d, a) * ab) / size, 0.0f, 1.0f - p.weights[1]);
+        p.weights[0] = 1.0f - p.weights[1] - p.weights[2];
+    }
+
+    const std::vector<Vec3>& m_points;
+    const std::vector<std::array<float, 2>>& m_texels;
+    const std::vector<uint32_t>& m_indices;
+    std::vector<uint32_t> m_next;  // triangle on the other side of the edge that starts at each index
+};
+
+// Hair that goes through a place on the model, both ways along the painted lines.
+class Comb {
+public:
+    Comb(const FurStyle& style, const FurSource& source, const Ground& ground)
+        : m_source(source), m_ground(ground), m_style(style), m_lines(find_lines(source)), m_ways(ground.triangles()) {
+        // Lines have no beginning. The combing tells where that is, and where it hardly does, what is next to it.
+        std::vector<Vec3> lines;
+        std::vector<float> combed;
+        for (uint32_t i = 0; i < ground.triangles(); ++i) {
+            const Ground::Place middle{i, {1.0f / 3.0f, 1.0f / 3.0f, 1.0f / 3.0f}};
+            const Vec3 towards = combed_to(middle);
+            lines.push_back(along(middle, towards));
+            combed.push_back(dot(lines.back(), towards));
+        }
+        std::vector<uint32_t> order(lines.size());
+        std::iota(order.begin(), order.end(), 0u);
+        std::stable_sort(order.begin(), order.end(),
+            [&](uint32_t a, uint32_t b) { return combed[a] > combed[b]; });
+        std::vector<bool> known(lines.size());
+        for (const uint32_t first : order) {
+            if (known[first]) {
+                continue;
+            }
+            std::priority_queue<std::pair<float, uint32_t>> open;
+            m_ways[first] = lines[first];
+            known[first] = true;
+            open.push({combed[first], first});
+            while (!open.empty()) {
+                const uint32_t i = open.top().second;
+                open.pop();
+                for (uint32_t k = 0; k < 3; ++k) {
+                    const uint32_t other = ground.neighbor(i, k);
+                    if (other != kNowhere && !known[other]) {
+                        m_ways[other] = dot(lines[other], m_ways[i]) < 0.0f ? lines[other] * -1.0f : lines[other];
+                        known[other] = true;
+                        open.push({combed[other], other});
+                    }
+                }
+            }
+        }
+    }
+
+    [[nodiscard]] std::vector<Ground::Place> strand(
+        const Ground::Place& from, float length, float past, float loose) const {
+        constexpr int kSteps = 28;
+        const float step = length / static_cast<float>(kSteps);
+        const Vec3 start = along(from, m_ways[from.triangle]);
+        // Back to the root, as far as the lock goes.
+        std::vector<Ground::Place> places;
+        Ground::Place p = from;
+        Vec3 direction = start * -1.0f;
+        const int back = static_cast<int>(past * kSteps);
+        for (int i = 0; i < back && m_ground.walk(p, direction, step, false); ++i) {
+            places.push_back(p);
+            direction = normalize(direction + along(p, direction));
+            if (dot(direction, start) > 0.2f) {
+                break;  // it turns back
+            }
+        }
+        std::reverse(places.begin(), places.end());
+        places.push_back(from);
+        p = from;
+        direction = start;
+        for (int i = back; i < kSteps; ++i) {
+            const Vec3 before = direction;
+            const bool on = m_ground.walk(p, direction, step, true);
+            places.push_back(p);
+            if (!on) {
+                // Off the end of the lock. Not far where it ends sideways.
+                if (dot(before, direction) > 0.98f && !m_ground.narrow(p.triangle)) {
+                    loose *= 0.3f;
+                }
+                for (float more = step; more < loose; more += step) {
+                    m_ground.walk(p, direction, step, true);
+                    places.push_back(p);
+                }
+                break;
+            }
+            direction = normalize(direction + along(p, direction));
+            if (dot(direction, start) < -0.2f || dot(direction, before) < 0.3f) {
+                break;
+            }
+        }
+        return places;
+    }
+
+private:
+    [[nodiscard]] Vec3 combed_to(const Ground::Place& p) const {
+        return Vec3{m_style.comb[0], m_style.comb[1], m_style.comb[2]} +
+               normalize(m_ground.position(p) - m_source.middle) * m_style.outward;
+    }
+    [[nodiscard]] Vec3 along(const Ground::Place& p, const Vec3& way) const {
+        const auto at = m_ground.texel(p);
+        const float u = at[0] / static_cast<float>(m_source.width);
+        const float v = at[1] / static_cast<float>(m_source.height);
+        auto line = line_at(m_lines, wrapped(u, m_source.width, m_source.wrapS),
+            wrapped(v, m_source.height, m_source.wrapT));
+        if (m_source.wrapS == 2 && static_cast<int>(std::floor(u)) % 2 != 0) {
+            line[0] = -line[0];
+        }
+        if (m_source.wrapT == 2 && static_cast<int>(std::floor(v)) % 2 != 0) {
+            line[1] = -line[1];
+        }
+        const Vec3 d = m_ground.from_texture(p.triangle, line);
+        return dot(d, way) < 0.0f ? d * -1.0f : d;
+    }
+
+    const FurSource& m_source;
+    const Ground& m_ground;
+    const FurStyle& m_style;
+    Lines m_lines;
+    std::vector<Vec3> m_ways;  // from root to tip, by triangle
+};
+
+}  // namespace
 
 std::shared_ptr<Fur> grow_fur(const FurRule& rule, const FurSource& source) {
     auto fur = std::make_shared<Fur>();
@@ -349,6 +743,17 @@ std::shared_ptr<Fur> grow_fur(const FurRule& rule, const FurSource& source) {
                 turn_back(m, normalize(comb)), 0.0f});
         }
         indices.push_back(numbers[index]);
+    }
+
+    std::vector<std::array<float, 2>> texels;
+    for (const Vertex* v : used) {
+        texels.push_back({(v->uv[0] + source.shift[0]) * static_cast<float>(source.width),
+            (v->uv[1] + source.shift[1]) * static_cast<float>(source.height)});
+    }
+    const Ground ground{rest, texels, indices};
+    std::optional<Comb> comb;
+    if (style.follow > 0.0f && used.size() <= 0x10000) {
+        comb.emplace(style, source, ground);
     }
 
     std::mt19937 random{static_cast<uint32_t>(indices.size())};
@@ -420,11 +825,46 @@ std::shared_ptr<Fur> grow_fur(const FurRule& rule, const FurSource& source) {
             GpuStrand strand{};
             std::copy(std::begin(corner), std::end(corner), strand.corners);
             strand.place = byte(b) | byte(c) << 8 | byte(length * 0.5f) << 16 | byte(any(random)) << 24;
-            strand.color = 0xFF000000u;
-            for (int k = 0; k < 3; ++k) {
-                strand.color |= byte(painted[k] * color[k] * source.color[k]) << (8 * k);
-            }
+            const Vec3 tint{color[0] * source.color[0], color[1] * source.color[1], color[2] * source.color[2]};
+            strand.color = color_bytes({painted[0] * tint[0], painted[1] * tint[1], painted[2] * tint[2]});
             strand.lean = signed_half(side * 0.5f) | signed_half(up * 0.5f) << 16;
+            if (comb) {
+                const Ground::Place from{static_cast<uint32_t>(i / 3), {weights[0], weights[1], weights[2]}};
+                const std::vector<Ground::Place> places =
+                    comb->strand(from, style.length * length, any(random), style.loose * any(random));
+                // Short ones, on small locks, are finer and stray less.
+                const float part = std::min(static_cast<float>(places.size()) / 15.0f, 1.0f);
+                if (part < 0.33f) {
+                    continue;
+                }
+                strand.place = (strand.place & 0xFF00FFFFu) | byte(part) << 16;
+                strand.lean = signed_half(side * part * 0.5f) | signed_half(up * part * 0.5f) << 16;
+                // Painted light lies across the strands. Most of it goes, as the light is traced.
+                Vec3 colors[kNodes];
+                Vec3 average{};
+                strand.firstNode = static_cast<uint32_t>(fur->nodes.size());
+                for (uint32_t k = 0; k < kNodes; ++k) {
+                    const Ground::Place& p = places[k * (places.size() - 1) / (kNodes - 1)];
+                    const auto texel = ground.texel(p);
+                    colors[k] = texture_color(source,
+                        wrapped(texel[0] / static_cast<float>(source.width), source.width, source.wrapS),
+                        wrapped(texel[1] / static_cast<float>(source.height), source.height, source.wrapT), 1);
+                    // The black between the locks is not a color of hair.
+                    const Vec3 all{1.0f, 1.0f, 1.0f};
+                    if (k > 0 && dot(colors[k], all) < 0.7f * dot(colors[k - 1], all)) {
+                        colors[k] = colors[k - 1];
+                    }
+                    average = average + colors[k] * (1.0f / static_cast<float>(kNodes));
+                    const uint32_t* c = &indices[p.triangle * 3];
+                    fur->nodes.push_back({c[0] | c[1] << 16, c[2],
+                        signed_half(p.weights[1] * 0.25f) | signed_half(p.weights[2] * 0.25f) << 16, 0});
+                }
+                for (uint32_t k = 0; k < kNodes; ++k) {
+                    const Vec3 mixed = average * 0.65f + colors[k] * 0.35f;
+                    fur->nodes[strand.firstNode + k].color =
+                        color_bytes({mixed[0] * tint[0], mixed[1] * tint[1], mixed[2] * tint[2]});
+                }
+            }
             fur->strands.push_back(strand);
         }
     }
@@ -457,7 +897,6 @@ uint32_t push_fur(const FrameData& frame, const GfxService* gfx, ModContext* ctx
         }
     }
     std::memcpy(common.eye, c.eye, sizeof(common.eye));
-    common.time = c.time;
     const float* p = c.projFromWorld;
     const float zoom = std::sqrt(p[1] * p[1] + p[5] * p[5] + p[9] * p[9]);
     common.pixel = 2.0f / (zoom * static_cast<float>(layout.color_attachments[0].height));
@@ -477,6 +916,7 @@ uint32_t push_fur(const FrameData& frame, const GfxService* gfx, ModContext* ctx
         data.dark = s.dark;
         data.bright = s.bright;
         data.count = static_cast<float>(fur.count);
+        data.lift = s.follow > 0.0f ? std::max(s.lift, 0.001f) : 0.0f;
         const float share = std::clamp(
             s.width * patch.scale / (common.pixel * std::max(patch.distance, 1.0f) * 1.1f), 0.04f, 1.0f);
         Payload payload{&fur};
@@ -579,14 +1019,19 @@ void draw_fur(ModContext*, const GfxDrawContext* ctx, const void* data, size_t, 
             make_buffer(ctx->device, fur.points.data(), fur.points.size() * sizeof(GpuPoint));
         fur.strandBuffer =
             make_buffer(ctx->device, fur.strands.data(), fur.strands.size() * sizeof(GpuStrand));
+        if (!fur.nodes.empty()) {
+            fur.nodeBuffer =
+                make_buffer(ctx->device, fur.nodes.data(), fur.nodes.size() * sizeof(GpuNode));
+        }
         fur.points = {};
         fur.strands = {};
+        fur.nodes = {};
     }
     if (fur.pointBuffer == nullptr || fur.strandBuffer == nullptr) {
         return;
     }
-    WGPUBindGroupEntry entries[4];
-    for (uint32_t i = 0; i < 4; ++i) {
+    WGPUBindGroupEntry entries[5];
+    for (uint32_t i = 0; i < 5; ++i) {
         entries[i] = WGPU_BIND_GROUP_ENTRY_INIT;
         entries[i].binding = i;
     }
@@ -598,9 +1043,11 @@ void draw_fur(ModContext*, const GfxDrawContext* ctx, const void* data, size_t, 
     entries[3].buffer = ctx->storage_buffer;
     entries[3].offset = payload.matrices.offset;
     entries[3].size = payload.matrices.size;
+    const bool hair = fur.nodeBuffer != nullptr;
+    entries[4].buffer = hair ? fur.nodeBuffer : fur.strandBuffer;  // not read for fur
     WGPUBindGroupDescriptor desc = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
     desc.layout = g_layout;
-    desc.entryCount = 4;
+    desc.entryCount = 5;
     desc.entries = entries;
     WGPUBindGroup group = wgpuDeviceCreateBindGroup(ctx->device, &desc);
     if (group == nullptr) {
@@ -608,7 +1055,7 @@ void draw_fur(ModContext*, const GfxDrawContext* ctx, const void* data, size_t, 
     }
     wgpuRenderPassEncoderSetPipeline(ctx->pass, g_pipeline);
     wgpuRenderPassEncoderSetBindGroup(ctx->pass, 0, group, 0, nullptr);
-    wgpuRenderPassEncoderDraw(ctx->pass, kRibbonPoints, payload.count, 0, 0);
+    wgpuRenderPassEncoderDraw(ctx->pass, hair ? 2 * kNodes : kRibbonPoints, payload.count, 0, 0);
     wgpuBindGroupRelease(group);
 }
 
