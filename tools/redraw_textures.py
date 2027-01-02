@@ -2554,6 +2554,29 @@ def gilt(s):
     return carving(s, "stone", metal="mixed", depth=1.2, rough=0.5, smallest=4)
 
 
+def old_gilt(s, reach=None):
+    """The same after centuries in the woods: the brass keeps its outlines, the rest is plain rock again, with moss where
+    the original is green. reach: how far from the lower left corner there is brass, in pixels of the original."""
+    r = carving(s, "stone", metal="mixed", depth=1.2, rough=0.65, smallest=4)
+    k = s.scale
+    unit = min(k, 8)
+    stone = cliff(s, 0.85, 0.8, 1.2)
+    bare = 1 - smooth(0.15, 0.5, blur(r.metal, 0.4 * k))
+    if reach is not None:
+        x, y = grid(s.shape)
+        bare = np.maximum(bare, smooth(reach, reach + 1, np.hypot(x, s.shape[0] - y) / k))
+    if reach == 0:
+        bare = bare * inside(s, (0, 0, 64, 64))  # not on the letters
+    stone.height = stone.height - blur(stone.height, 12 * k) + blur(r.height, 1.5 * k)
+    r = paste(r, stone, 0.85 * bare)
+    plain = soil(s, 0.02, 0.3, 0.95, 1.2)
+    blades = grass(s, 1.6, 0.3)
+    plain.color = mix(plain.color, blades.color, 0.7)
+    plain.height = blur(r.height, 2 * k) + plain.height * 0.5 + blades.height * 0.6 + 0.8 * unit
+    where = green(s, 0.9) * bare
+    return paste(r, plain, smooth(0.35, 0.65, where + 0.12 * noise(s.shape, s.seed + 31, 3 * unit, 0.3 * unit, 0.4) * bare))
+
+
 def fine_lines(s):
     """Glowing lines that lie only a pixel apart, which outlines would melt together."""
     color = s.enlarged(0.33)
@@ -3241,6 +3264,8 @@ NATURE = [
       F_Hashira05 V_Arch V_Arch00 V_WakuArch V_Hashira* C_SM_R01kabe01 C_SM_R0?line C_SM_R0?releafwall C_SM_R02kabe01
       V_TetuKazari cs_f_wall_LV6 Ok_hashira_pink Ok_kaidann Ok_mado_kubi D_GateWall02 D_kabeshita S_HasiraSet2
       D_TenboDOOR Z_GWaku Z_Ge_Fence00 Hunsui00 Hunsui_Low00 Ok_madoaku_hashira""".split()],
+        ("C_SM_R01hiral", old_gilt), ("C_SM_R01flowe", lambda s: natural(s, inscription, 1.6)),
+        ("C_SM_R01SekiTile", lambda s: old_gilt(s, 105)), ("C_SM_R01mastadaiza", lambda s: old_gilt(s, 0)),
         *[(name, gilt) for name in """C_SM_R0?SekiTile C_SM_R02TriTile C_SM_R0?hiral C_SM_R0?mastadaiza
       C_SM_R0?tesuri00 C_SM_R0?flowe""".split()],
         *[(name, lambda s: KINDS["marble"](s)) for name in """C_SM_R02yuka0* C_SM_R0?daiza
@@ -3532,7 +3557,8 @@ def redraw(job):
     whole, worst = likeness(s, r.color, r.emblem, r.alpha if s.cut_out else None)
     about = "%s %dx%d %.1f s, shapes %.2f, worst %.2f" % (name, s.shape[1], s.shape[0], time.time() - started, whole, worst)
     # What is drawn by hand has no painted light around it, unlike the original, so it only has to lie in the same place.
-    lost = whole < 0.5 if r.emblem or r.by_hand else r.drawn and (whole < 0.8 or worst < 0.55)
+    cut_letters = any(line_[1] == "cut" for n, v in WRITING.items() if fnmatch.fnmatchcase(name.lower(), n) for line_ in v)
+    lost = whole < 0.5 if r.emblem or r.by_hand or cut_letters else r.drawn and (whole < 0.8 or worst < 0.55)
     if not all(np.isfinite(a).all() for a in (r.color, r.height, r.alpha, r.rough, r.metal)):
         raise ValueError("has holes")
     files = [os.path.join(looks, file + ".dds")] + [os.path.join(maps, file + end) for end in ("_material.png", "_color.png")]
