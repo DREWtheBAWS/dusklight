@@ -1995,8 +1995,18 @@ def plain(s, rough=0.45):
     return Result(color * (1 + 0.012 * pores)[..., None], pores * 0.14 * px, rough + 0.05 * pores)
 
 
+def hand(s):
+    """Small hands and hairy arms, where the lines between fingers are a pixel wide and all there is."""
+    r = skin(s, pore=0.3)
+    lines = s.exact(None, 1.5, 0.5)[0]
+    fine = blur(lines, 0.35 * s.scale)
+    wide = s.enlarged(1.5)
+    r.color = np.clip(r.color + 0.9 * (fine - wide) - 0.5 * (r.color - wide), 0, 1)
+    return r
+
+
 KINDS = {
-    "skin": lambda s: skin(s, pore=0.3), "face": lambda s: eyelid(s, 0.3), "coat": coat, "cloth": cloth, "silk": silk, "stitched": stitched, "fine": lambda s: cloth(s, 0.8, 3.5), "leather": leather, "fur": fur,
+    "hand": hand, "skin": lambda s: skin(s, pore=0.3), "face": lambda s: eyelid(s, 0.3), "coat": coat, "cloth": cloth, "silk": silk, "stitched": stitched, "fine": lambda s: cloth(s, 0.8, 3.5), "leather": leather, "fur": fur,
     "hair": lambda s: hair(s, dark_gaps=False), "metal": worn_metal, "plate": lambda s: worn_metal(s, 0.34, 1.3), "plain": plain,
     "stone": lambda s: carving(s, "stone", depth=1.2, rough=0.55, smallest=5, faint=0.8),
 }
@@ -2049,26 +2059,29 @@ PARTS.update({
         ("hair", box(120, 19, 256, 89)), ("hair", box(70, 77, 117, 146)), ("hair", box(232, 193, 256, 256))]),
     "besu_body": ("stitched", [("hair", [(0, 100), (90, 100), (90, 92), (186, 92), (186, 196), (0, 196)])]),
     "moi_body": ("stitched", [
-        ("skin", box(125, 0, 190, 64)), ("skin", box(132, 63, 184, 118)), ("hair", box(36, 107, 94, 180)), ("hair", box(97, 120, 159, 168))]),
+        ("hand", box(125, 0, 190, 64)), ("hand", box(132, 63, 184, 118)), ("hair", box(36, 107, 94, 180)), ("hair", box(97, 120, 159, 168))]),
     "uri_body": ("stitched", [("hair", box(0, 0, 92, 171)), ("hair", box(85, 26, 128, 70)), ("skin", box(86, 113, 130, 171))]),
     "len_body": ("stitched", [
         ("hair", box(170, 0, 256, 128)), ("hair", box(79, 0, 173, 37)), ("hair", box(101, 80, 188, 128)), ("leather", box(0, 0, 70, 256))]),
     "maro_body": ("stitched", [
         ("hair", box(3, 107, 69, 167)), ("hair", box(158, 105, 214, 189)), ("skin", box(0, 51, 69, 107)), ("skin", box(212, 109, 256, 189))]),
     "taro_body": ("stitched", [("hair", box(0, 54, 168, 145))]),
-    "jaga_body": ("stitched", [("skin", box(89, 0, 177, 138))]),
-    "hanjo_body": ("stitched", [("hair", box(68, 0, 180, 167)), ("skin", box(0, 0, 60, 47))]),
+    "jaga_body": ("stitched", [("hand", box(89, 0, 177, 138))]),
+    "hanjo_body": ("stitched", [("hair", box(68, 0, 180, 167)), ("hand", box(0, 0, 60, 47))]),
     "sera_body": ("stitched", [
-        ("hair", box(0, 0, 128, 92)), ("hair", box(138, 90, 183, 134)), ("hair", box(207, 184, 256, 256)), ("skin", box(0, 93, 80, 202))]),
+        ("hair", box(0, 0, 128, 92)), ("hair", box(138, 90, 183, 134)), ("hair", box(207, 184, 256, 256)), ("hand", box(0, 93, 80, 202))]),
     "bou_body": ("stitched", [
-        ("skin", box(191, 63, 256, 125)), ("skin", box(56, 107, 95, 168)), ("skin", box(58, 222, 109, 256)),
+        ("hand", box(191, 63, 256, 125)), ("hand", box(56, 107, 95, 168)), ("skin", box(58, 222, 109, 256)),
         ("metal", box(151, 63, 191, 123)), ("metal", box(172, 12, 227, 32))]),
-    "ash_body": ("metal", [("cloth", box(0, 157, 116, 256)), ("cloth", box(134, 190, 256, 256)), ("cloth", box(0, 0, 50, 60))]),
+    "ash_body": ("metal", [("stitched", box(0, 157, 116, 256)), ("cloth", box(134, 190, 256, 256)), ("cloth", box(0, 0, 50, 60))]),
     "ash_face": ("face", [("hair", [(0, 30), (60, 0), (256, 0), (256, 256), (203, 256), (196, 168), (123, 168), (116, 117), (51, 96), (0, 60)])]),
     "jaga_face": ("face", [("hair", box(79, 0, 198, 87)), ("hair", box(83, 87, 114, 134)), ("hair", box(0, 167, 177, 256))]),
     "bou_face": ("face", [("hair", box(196, 0, 256, 104))]),
     "maro_face": ("face", [("hair", box(0, 0, 66, 73))]),
-    "uri_face": ("face", [("stitched", box(142, 12, 256, 133))]),
+    "uri_face": ("face", [
+        ("stitched", box(142, 12, 256, 133)), ("hand", box(154, 170, 256, 256)), ("hand", box(0, 190, 62, 256))]),
+    "besu_face": ("face", [("hand", box(187, 204, 256, 256))]),
+    "len_face": ("face", [("hand", box(165, 75, 256, 156))]),
     "*_face": ("face", []),
 })
 ORDON = ("bou", "uri", "taro", "maro", "besu", "kolin", "jaga", "hanjo", "sera", "len", "ash", "moi", "bous", "moin", "moir")
