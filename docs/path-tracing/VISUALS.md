@@ -207,6 +207,19 @@ letters are painted on. All 26 letters are in `tools/hylian_letters.py` now.
 - Open: light through leaves and grass. Skin has it, plants don't. A leaf lit from behind should glow green.
 - Open: a bright line beside the door in Sera's shop, where the model of the room has a gap.
 
+## Faron, the Forest Temple, Kakariko and the Goron Mines (2027-01-02, checked with captures only)
+
+Every place now has its rules in `NATURE`, one block for each area. New ways to draw:
+
+- `stump`: sawn trunks with a line for every year. `inscription`: small writing and faint rings that `carving` would smooth away.
+- `canyon` and `dry_ground`: wide rock and bare ground. In the first try every speck of the original became a bump of the same size, and
+  Kakariko's canyon looked like felt. Specks are color only now, and the shapes are larger: faces, ledges, loose stones.
+- `pale_marble`: polished slabs that keep their joints. `gilt`: stone with brass let in. `meadow`, `flowers`, `snow`, `ice`.
+- `fine_lines` and `glowing_lines`: the patterns of the Palace of Twilight.
+- Letters that are cut out of the picture, as in the Sacred Grove, are replaced as a whole ("cut" in `WRITING`).
+
+The small text on the gravestones cannot be read. It keeps its shapes.
+
 ## Budget
 
 - Video memory: four times the size with color, normal and packed roughness maps, compressed (BC7), is about 8 GB for the whole game, but only around 250 MB

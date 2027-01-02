@@ -2179,6 +2179,66 @@ def meadow(s):
     return grass(s, 2.4, 0.17)
 
 
+def flowers(s):
+    """A meadow in bloom: every bright speck of the original is a flower with petals."""
+    c, k = s.rgba[..., :3], s.scale
+    l = luma(c)
+    other = np.maximum(c[..., 0], c[..., 2]) - c[..., 1] * 0.95  # anything but green
+    score = (l - blur(l, 2.5)) * 2 + np.maximum(other, 0) * 2.5 * (l > 0.18)
+    top = score.copy()
+    for dy in (-1, 0, 1):
+        for dx in (-1, 0, 1):
+            top = np.maximum(top, np.roll(score, (dy, dx), (0, 1)))
+    at = np.argwhere((score >= top) & (score > 0.28) & (other > 0))
+    colors = c[at[:, 0], at[:, 1]].copy()
+    if len(at):
+        fill_in(s.rgba, spread_out(np.float32(score > 0.2)) > 0)
+    r = meadow(s)
+    if not len(at):
+        return r
+    rng = np.random.default_rng(s.seed + 3)
+    n = len(at)
+    petals = 5
+    y, x = ((at[:, i] + 0.5 + rng.uniform(-0.3, 0.3, n)) * k for i in (0, 1))
+    size = 0.95 * k * rng.uniform(0.7, 1.25, n)
+    turn = rng.uniform(0, 6.3, n)
+    each_ = np.repeat(np.arange(n), petals)
+    angle = turn[each_] + np.tile(np.arange(petals), n) * 2 * np.pi / petals + rng.normal(0, 0.1, n * petals)
+    f = lambda a: a.astype(np.float32)
+    who, far, side = scatter(s.shape, f(x[each_]), f(y[each_]), f(angle), f(size[each_]), f(size[each_] * 0.42), f(0 * angle),
+                             lambda t: np.sin(np.pi * np.clip(t, 0, 1) ** 0.75) + 0.08, s.seed + 4)
+    hit = np.float32(who >= 0)
+    strong = colors / np.maximum(colors.max(1), 0.05)[:, None] * np.clip(colors.max(1) * 1.15, 0.45, 0.95)[:, None]
+    petal = strong[each_][who] * (0.72 + 0.30 * far - 0.12 * np.abs(side))[..., None]
+    middle = smooth(0.30, 0.18, far)[..., None]
+    petal = mix(petal, np.float32([0.86, 0.66, 0.16]), middle)
+    where = blur(hit, 0.45)
+    r.color = mix(r.color, petal, where[..., None])
+    r.height = r.height + where * (1.2 + 0.5 * far) * min(k, 8) * 0.5
+    r.rough = mix(np.float32(r.rough), np.float32(0.6), where)
+    return r
+
+
+def snow(s):
+    """Snow: soft waves that the wind left, and grains that glitter."""
+    k = s.scale
+    unit = min(k, 8)
+    color = s.enlarged(0.9)
+    waves = noise(s.shape, s.seed + 1, 30 * unit, 3 * unit, 1.1, 0.5, 0.45)
+    grain = noise(s.shape, s.seed + 2, 1.0 * unit, 0.13 * unit, 0.0)
+    l = luma(color)
+    relief = np.tanh((l - blur(l, 4 * k)) * 8)
+    color = np.clip(color * (1 + 0.025 * waves + 0.025 * grain)[..., None], 0, 1)
+    return Result(same_light(s, color), (relief * 1.6 + waves * 0.5 + grain * 0.06) * unit, np.clip(0.62 - 0.08 * np.maximum(grain - 1.2, 0), 0.2, 1))
+
+
+def ice(s):
+    r = plain(s, 0.1)
+    cracks = veins(s.shape, s.seed + 5, 40 * min(s.scale, 8), 0.2 * min(s.scale, 8), 3 * min(s.scale, 8), 0.8)
+    r.color = np.clip(r.color * (1 + 0.12 * cracks)[..., None], 0, 1)
+    return r
+
+
 def pebbles(s, share, size, seed):
     """Small stones: where (0 to 1), their color, and height in pixels. size: the usual one, in pixels of the original."""
     unit = min(s.scale, 8)
@@ -2199,11 +2259,11 @@ def pebbles(s, share, size, seed):
     return np.where(hit, smooth(0.0, 0.25, dome), 0), colors[who] * (0.62 + 0.45 * np.sqrt(dome))[..., None], np.where(hit, np.sqrt(dome) * radius[who], 0)
 
 
-def soil(s, stones=0.12, size=0.36, rough=0.95):
+def soil(s, stones=0.12, size=0.36, rough=0.95, soft=0.5):
     """Trodden earth: crumbs, grit and small stones, with the roots and tracks of the original."""
     k = s.scale
     unit = min(k, 8)
-    base, relief = broken(s, 0.5)
+    base, relief = broken(s, soft)
     crumbs = noise(s.shape, s.seed + 1, 3.5 * unit, 0.16 * unit, 0.25)
     lumps = noise(s.shape, s.seed + 2, 16 * unit, 1.2 * unit, 0.8)
     color = base * (1 + 0.10 * np.clip(crumbs, -2, 2) + 0.05 * lumps)[..., None]
@@ -2284,6 +2344,22 @@ def cliff(s, rough=0.88, depth=1.0, rugged=0.95):
     color = same_light(s, color * np.clip(tone, 0.3, 1.6)[..., None], 3)
     height = relief * 3.2 * unit * depth + (face * 0.55 + small * 0.22 + dust * 0.04 - gaps * 0.7) * unit
     return Result(color, blur(height, 0.5), rough + 0.05 * np.clip(-face, -1, 1))
+
+
+def canyon(s):
+    """Dry rock far away or stretched wide: broad faces and ledges. The specks of the original are grain here, not bumps."""
+    return cliff(s, 0.9, 1.7, 2.4)
+
+
+def dry_ground(s):
+    """The bare ground of Kakariko and Death Mountain: packed earth with loose stones of many sizes."""
+    unit = min(s.scale, 8)
+    r = soil(s, 0.16, 0.30, 0.93, 1.8)
+    for size, share, seed in ((0.8, 0.10, 11), (1.5, 0.05, 12)):
+        where, tint, high = pebbles(s, share, size, seed)
+        r.color = mix(r.color * (1 - 0.45 * np.clip(blur(where, 0.5 * size * unit) - where, 0, 1))[..., None], tint, where[..., None] * 0.9)
+        r.height = r.height + high * size * 0.9 * where
+    return r
 
 
 def overgrown(s, base, blade=4.0, soft=0.8):
@@ -2451,7 +2527,7 @@ def plants(s):
 CROWNS = {
     "e_plantset": [(0, 78, 128, 163), (0, 192, 65, 235), (129, 165, 228, 236), (0, 236, 256, 256)],
     "c_uri_green0": [(64, 64, 128, 128)],
-    "z_leaf": [(0, 0, 160, 40)], "f_leaf_s": [(0, 0, 80, 20)],
+    "v_ki_kanban": [(0, 0, 63, 128)], "z_leaf": [(0, 0, 165, 256)], "f_leaf_s": [(0, 0, 82, 128)],
 }
 
 
@@ -2473,9 +2549,78 @@ def carved_wood(s):
     return carving(s, "stone", depth=1.3, rough=0.78, smallest=4, faint=0.8)
 
 
+def gilt(s):
+    """Carved stone with brass and gold let into it."""
+    return carving(s, "stone", metal="mixed", depth=1.2, rough=0.5, smallest=4)
+
+
+def fine_lines(s):
+    """Glowing lines that lie only a pixel apart, which outlines would melt together."""
+    color = s.enlarged(0.33)
+    top = max(float(np.percentile(luma(s.rgba[..., :3]), 99)), 0.05)
+    sharp = smooth(0.24, 0.58, luma(color) / top)
+    tint = s.rgba[..., :3].reshape(-1, 3)[np.argsort(luma(s.rgba[..., :3]).ravel())[-20:]].mean(0)
+    r = Result(sharp[..., None] * tint, np.zeros(s.shape, np.float32), 0.6)
+    if s.cut_out:
+        r.alpha = smooth(0.24, 0.58, s.crop(enlarge(blur(pad_source(s.rgba[..., 3], s.wraps, 8), 0.33), s.scale), 8))
+        r.own_outline = True
+    return r
+
+
+def inscription(s):
+    """Weathered stone with small writing or faint rings cut into it: every stroke stays, however small or faint."""
+    r = carving(s, "stone", depth=0.9, rough=0.65, smallest=1.5, faint=0.45)
+    k = s.scale
+    near = s.enlarged(0.5)
+    l = luma(near)
+    strokes = np.clip(l / np.maximum(blur(l, 2.5 * k), 0.03) - 1, -0.6, 0.6)
+    r.color = np.clip(r.color * (1 + 0.55 * strokes)[..., None], 0, 1)
+    r.height = r.height + 1.2 * min(k, 8) * np.clip(strokes, -0.5, 0.3)
+    return r
+
+
+def pale_marble(s):
+    """Polished slabs whose joints and inlays differ only a little: those stay sharp, with clouds and thin veins between."""
+    unit = max(s.shape) / 2
+    near = s.enlarged(0.35)
+    color = mix(s.exact(None, 1.5, 0.3)[0], near, 0.45)
+    clouds = noise(s.shape, s.seed + 1, unit, unit / 90, 1.1)
+    thin = veins(s.shape, s.seed + 2, unit * 0.8, unit / 400, unit * 0.03, 0.6)
+    l = luma(near)
+    joints = np.clip(l / np.maximum(blur(l, 2.5 * s.scale), 0.03) - 1, -0.3, 0.3)
+    color = color * (1 + 0.022 * clouds - 0.10 * thin)[..., None]
+    return Result(np.clip(color, 0, 1), joints * 1.5 * s.px, np.clip(0.24 + 0.03 * clouds, 0.15, 0.4))
+
+
 def rings(s):
     """The end of a sawn trunk. Its rings are drawn as lines, and it is cut smooth."""
     return carving(s, "stone", depth=0.5, rough=0.75, smallest=8, faint=0.7)
+
+
+def stump(s):
+    """A sawn trunk with its middle in the middle of the picture: a fine line for every year, and the cracks of the original."""
+    h, w = s.shape
+    k = s.scale
+    x, y = grid(s.shape)
+    u, v = (x / w * 2 - 1).astype(np.float32), (y / h * 2 - 1).astype(np.float32)
+    far = np.hypot(u, v) * (1 + 0.03 * noise(s.shape, s.seed + 1, max(s.shape), max(s.shape) / 5, 1.0))
+    rng = np.random.default_rng(s.seed + 2)
+    half = max(s.rgba.shape[:2]) / 2
+    years = np.zeros(s.shape, np.float32)
+    for wide, strong in ((0.45, 0.5), (1.0, 0.8), (2.6, 0.6)):  # in pixels of the original
+        line_ = rng.standard_normal(int(1.5 * half / wide) + 8)
+        years += strong * np.interp(far * half / wide, np.arange(len(line_)), line_).astype(np.float32)
+    color = s.enlarged(0.45)
+    l = luma(color)
+    around = np.maximum(blur(l, 1.6 * k), 0.03)
+    cracks = np.clip((around - blur(l, 0.5 * k)) / around * 3.2, 0, 1)
+    wood = 1 - green(s)
+    color = mix(color, s.enlarged(1.1), 0.5)
+    l = luma(color)
+    color = color * (1 + 0.09 * years * wood - 0.28 * smooth(0.25, 0.8, cracks))[..., None]
+    unit = min(k, 8)
+    r = Result(np.clip(color, 0, 1), (0.16 * years * wood - 1.6 * smooth(0.2, 0.8, cracks)) * unit, 0.8)
+    return overgrown(s, r, 2.5)
 
 
 def ivory(s):
@@ -2534,6 +2679,32 @@ WRITING = {
     "c_a_hm_kanban": [((51, 2, 68, 127), True, line("THE APPROACH", 1, 53, 124, 66), True),
                       ((72, 5, 90, 113), True, line("TO A SHRINE", 17, 74, 120.5, 87.5), True),
                       ((93, 12, 110, 112), True, line("OF FOREST", 18.5, 95, 113.5, 108), True)],
+    # Castle town
+    "v_r00texset": [((18, 22, 112, 43), True, each("CELEEB", (19.7, 26, 36, 40.5), (36.5, 26, 50, 40.5), (50.5, 26, 61.5, 40.5),
+                                                   (63, 26, 78, 40.5), (79, 26, 95, 40.5), (96.5, 25.5, 110.5, 40.5)), False),
+                    ((214, 142, 232, 239), True, each("CELEEB", (216, 144.5, 230, 157), (216, 158.5, 230, 174), (216, 176, 230, 191.5),
+                                                      (216, 193, 230, 206), (216, 207, 230, 220), (216, 221, 230, 237.5)), False),
+                    ((141, 35, 158, 115), False, each("CAFE", (143, 37, 156, 50.5), (143, 53, 156, 71), (143, 75, 156, 93.5),
+                                                      (143, 96, 156, 113.5)), False),
+                    ((38, 82, 117, 102), False, each("CAFE", (39.5, 84, 54, 100), (56, 84, 72, 100), (77, 84, 94, 100),
+                                                     (100, 84, 115, 100)), False)],
+    "v_ki_kanban": [((67, 3, 88, 14), True, line("BAR", 68, 4, 87, 12.8), False), ((85, 15, 124, 29), True, line("TERMA", 86, 16.5, 123, 27.4), False)],
+    "v_circus00": [((39, 26, 143, 56), False, line("STAR", 41, 28, 142, 53.5), False),
+                   ((28, 60, 155, 90), False, line("CIRCUS", 29, 62.5, 153.5, 87.5), False)],
+    "l_tent00": [((185, 72, 246, 94), True, line("STAR", 187, 74, 244, 92.5), False),
+                 ((178, 96, 252, 116), True, line("CIRCUS", 179, 98, 250, 114.5), False)],
+    "c_sa_kanban0": [((117, 30, 238, 47), True, line("WELCOME", 119, 31.5, 236, 45), False)],
+    "i_rakkakanban": [((28, 37, 59, 51), True, line("RAKKA", 29, 39, 58, 49.8), False)],
+    "h_kanbans": [((65, 34, 127, 51), True, line("WANTED", 66.5, 36, 126.5, 49), False),
+                  ((5, 74, 83, 89), True, line("WELCOME", 6, 76, 82, 87.5), False),
+                  ((5, 89, 50, 100), True, line("TO OLD", 7, 90.5, 48, 98.5), False),
+                  ((5, 102, 70, 116), True, line("KAKARICO", 7, 104, 69, 114.5), False)],
+    # The Sacred Grove: letters of brass, cut out.
+    "c_sm_r0?mozi": [((0, 0, 128, 64), "cut", line("STONE", 5, 2, 58.5, 14.5) + line("STATUE", 65.5, 2, 125, 14.5)
+                      + line("SANCTUARY", 19, 18.5, 108, 32) + line("MASTERSWORD", 3, 35, 125, 48.5) + line("COPY ROD", 25.5, 50.5, 104, 62.5),
+                      False)],
+    "c_sm_r0?mastadaiza": [((64.5, 8, 128, 24.4), "cut", line("MASTER", 65.5, 10, 129, 22.8), False),
+                           ((64.5, 40, 128, 56), "cut", line("SWORD", 67.5, 42, 121.5, 54.2), False)],
 }
 
 
@@ -2541,14 +2712,23 @@ def without_writing(s):
     """Takes the old letters off, and gives where the new ones go with the color they had."""
     found = []
     x, y = grid(s.rgba.shape[:2])
-    for box_, dark, letters, upwards in WRITING.get(s.name.lower(), ()):
+    signs = next((v for n, v in WRITING.items() if fnmatch.fnmatchcase(s.name.lower(), n)), ())
+    for box_, dark, letters, upwards in signs:
         l = luma(s.rgba[..., :3])
         where = (x >= box_[0]) & (x < box_[2]) & (y >= box_[1]) & (y < box_[3])
-        off = (l - blur(l, 7)) * (-1 if dark else 1)
-        old = where & (off > 0.035)
-        strong = where & (off > max(np.percentile(off[where], 88), 0.05))
-        ink = np.median(s.rgba[strong][:, :3], 0)
-        fill_in(s.rgba, where & (spread_out(np.float32(old)) > 0))
+        cut = None
+        if dark == "cut":  # the picture has a hole around the letters
+            solid = where & (s.rgba[..., 3] > 0.6)
+            ink = s.rgba[solid][:, :3].mean(0) * 1.15
+            s.rgba[where, :3] = ink
+            s.rgba[where, 3] = 0
+            cut = np.repeat(np.repeat(where, s.scale, 0), s.scale, 1)
+        if cut is None:
+            off = (l - blur(l, 7)) * (-1 if dark else 1)
+            old = where & (off > 0.035)
+            strong = where & (off > max(np.percentile(off[where], 88), 0.05))
+            ink = np.median(s.rgba[strong][:, :3], 0)
+            fill_in(s.rgba, where & (spread_out(np.float32(old)) > 0))
         mask = np.zeros(s.shape, np.float32)
         high = s.rgba.shape[0]
         for letter, (left, top, right, bottom) in letters:
@@ -2560,12 +2740,20 @@ def without_writing(s):
                 return (np.stack([b, high - a], 1) if upwards else np.stack([a, b], 1)) * s.scale
             mask = np.maximum(mask, hylian_letters.draw(letter, s.shape, place))
         # Brushed on, so a little bolder than in print.
-        found.append((smooth(0.1, 0.4, blur(mask, 0.3 * s.scale)), ink))
+        found.append((smooth(0.1, 0.4, blur(mask, 0.3 * s.scale)), ink, cut))
     return found
 
 
 def write(s, r, letters):
-    for mask, ink in letters:
+    for mask, ink, cut in letters:
+        if cut is not None:
+            dome = blur(mask, 0.35 * s.scale)
+            across, down = slopes(dome * 0.9 * s.scale, s.wraps)
+            glint = np.clip(1 - 0.45 * across - 0.45 * down, 0.45, 1.5)  # the light the original has painted on them
+            r.color = np.where(cut[..., None], np.clip(r.color * glint[..., None], 0, 1), r.color)
+            r.height = np.where(cut, 2.5 * s.px * dome, r.height)
+            r.metal, r.rough = np.where(cut, 0.8, r.metal), np.where(cut, 0.4, r.rough)
+            continue
         # Paint that has worn where its ground shows through.
         worn_off = smooth(0.9, 1.9, noise(s.shape, s.seed + 21, 60 * s.px, 2 * s.px, 0.6))
         mask = mask * (1 - 0.5 * worn_off)
@@ -2582,6 +2770,7 @@ KINDS = {
     "hair": lambda s: hair(s, dark_gaps=False), "metal": worn_metal, "plate": lambda s: worn_metal(s, 0.34, 1.3), "plain": plain,
     "stone": lambda s: carving(s, "stone", depth=1.2, rough=0.55, smallest=5, faint=0.8),
     "planks": planks, "bark": bark, "plaster": plaster, "straw": straw, "grass": grass, "sheet": sheet, "stones": wall_of_stones,
+    "marble": pale_marble,
 }
 
 # What is where on pictures with several materials, in 256ths of their width and height: first what the rest is.
@@ -2762,7 +2951,10 @@ BENT = ("R_lv6stoppal*", "E_lv6_obj_swgate*", "l6_gold*", "R_goldami*", "Q_MaruM
 # Seen from close by for the size of the original.
 LARGE = ("zelda", "hzelda", "hzelda_2", "midona_mask*", "al_upbody*", "bl_upbody*", "bl_lowbody*", "cs_boss*", "cs_obj_body*", "cs_body_line", "goma2_body*",
          # Ground and cliffs, stretched so far in the game that one pixel of the original is as wide as a hand.
-         "M_kusa", "I_kusa", "I_Kusa2", "I_kusakabe*", "C_IwaKabe_*", "I_TuchiMichi", "C_tuchi*", "C_TuchiMichi*", "E_tuchi*")
+         "M_kusa", "I_kusa", "I_Kusa2", "I_kusakabe*", "C_IwaKabe_*", "I_TuchiMichi", "C_tuchi*", "C_TuchiMichi*", "E_tuchi*",
+         "F_BH_zimen01", "F_siba_s", "F_Turi_Kusa_mip6_256", "F_ho_kusa01", "H_Kusa", "F_z_kusa01", "I_Kusa_A", "I_Kusa_B", "F_h_hanayuka",
+         "F_iz_kabe1[23]", "F_zo_kabeturu", "I_iwayama", "F_iz_kabe07", "F_zb_kabe06", "M_riverwall0*", "I_IwaKabe_A*", "I_tuchi",
+         "F_Turi_Tuti_mip6_256", "A_Turi_Tuti_mip6_256", "H_field*", "H_TuchiKusa", "H_wall0*", "H_kake", "H_rock_wall03", "H_waterwall03", "H_road*")
 TILES = {"vein": 0.42, "polish": 0.10, "keep": 0.45, "contrast": 1.15}
 
 # First match wins. None leaves a texture alone: glows, masks, characters and what moves.
@@ -2917,8 +3109,9 @@ NATURE = [
       S_ita02 S_ita01_0422 F09_ita0* Q_WoodBaum_R05 F_ki0* Q_board_* r_rope02 Q_nenrinwaku""".split()],
     *[(name, carved_wood) for name in """K_tyuka00 Kkirik00 S_moyou0* Q_Gate01 Q_Gate_* Q_moyou01 Q_kibori R_moyoucha
       F_moyou0* F_obi01 Q_MotifWood_* F11_yuka01 khasi00""".split()],
-    *[(name, rings) for name in """R00_kabus Q_Woodnenrin_R01 R_kirikabusmall Q_Wood_Danmen_E05 F11_kabu02 R_kinoko
-      R_kosikakeurah12 F_r14kabu02 F_r19_musi Q_Nenrin_* F_yane""".split()],
+    *[(name, rings) for name in """F_r14kabu02 R_kirikabusmall R_kinoko
+      R_kosikakeurah12 F_r19_musi F_yane""".split()],
+    *[(name, stump) for name in "R00_kabus Q_Wood_Danmen_E05 F11_kabu02 Q_Woodnenrin_R01 Q_Nenrin_*".split()],
     *[(name, natural) for name in """r_insidewall22 Q_rock00""".split()],
     *[(name, wall_of_stones) for name in """R_outsidewall22""".split()],
     *[(name, herbs) for name in """F_leaf_s Z_leaf F_r11leaf F19_ha F19_ha02 S_rootleaf Q_flower_mini_biolet
@@ -2927,8 +3120,8 @@ NATURE = [
     *[(name, plaster) for name in """F_19kino""".split()],
     *[(name, worn_metal) for name in """doorn00""".split()],
     # Kakariko, its graveyard, Death Mountain
-        *[(name, KINDS["stone"]) for name in """D_Haka_back D_haka_shita E_suimon02 I_hakaJyokyuMoji I_hakaKakyu*
-      I_hakaishi Q_tegata R_doorbori_lv208 R_katiboshi L_bomb H_gara H_hasira""".split()],
+        *[(name, KINDS["stone"]) for name in """D_Haka_back E_suimon02 Q_tegata R_doorbori_lv208 R_katiboshi L_bomb
+      H_gara H_hasira""".split()],
         *[(name, plaster) for name in """D_stairs001 D_wall00* H_Church01 H_iou01 house_test03 H_hekiga
       H_kazari02""".split()],
         *[(name, sheet) for name in """D_stairs002 D_wood001 H_Kanbans_hotel H_church_entrance01 H_door0* H_etc
@@ -2936,15 +3129,13 @@ NATURE = [
       D_wood004""".split()],
         *[(name, stitched) for name in """D_tapestry* U_cloth_* kolin_bed V_nuno*""".split()],
         *[(name, carved_wood) for name in """D_wood002 H_Kanban""".split()],
-        *[(name, wall_of_stones) for name in """E_spkaidan03 H_GroundRenga H_house02 H_renga01 H_tsutikabe H_yane06
-      U_sita U_gata04 V_block_00""".split()],
-        *[(name, lambda s: natural(s, soil)) for name in """H_Koke H_TuchiKusa H_field0* H_road0* C_woodsita
-      R_dohyofloor D_wood005""".split()],
+        *[(name, wall_of_stones) for name in """E_spkaidan03 H_GroundRenga H_house02 H_tsutikabe H_yane06 U_sita
+      U_gata04 V_block_00""".split()],
+        *[(name, lambda s: natural(s, soil)) for name in """H_Koke C_woodsita R_dohyofloor D_wood005""".split()],
         *[(name, leaves) for name in """H_Leaf M_KiKabeMori""".split()],
         *[(name, herbs) for name in """H_grass0* I_tuta""".split()],
         *[(name, plants) for name in """I_PlantSet I_TreeEdaLeaf*""".split()],
-        *[(name, natural) for name in """D_floor001 H_Rock H_kake H_rock_ue01 H_rock_wall03 H_wall0* H_waterwall03
-      H_yuka I_rengaKoware D_isi""".split()],
+        *[(name, natural) for name in """D_floor001 H_Rock H_rock_ue01 H_yuka I_rengaKoware D_isi""".split()],
         *[(name, lambda s: natural(s, bark, 2.5)) for name in """H_hibi_mipmap I_Wood02""".split()],
         *[(name, planks) for name in """H_bomb H_bomb_2 H_itabari H_kikabe H_wood02 H_woodwithrope01 Q_Nuno
       R_hasira_01 Z_Lv2wood00 I_woodtile3 U_hariita_* H_wood V_ki_kabe_00 V_wood_0* wood_00_1 D_wood003""".split()],
@@ -2955,11 +3146,14 @@ NATURE = [
         *[(name, cloth) for name in """Q_fundosi R_goronsuitu tuna_01 U_rope V_asa_00 V_himo""".split()],
         ("U_book_0*", leather),
         *[(name, plain) for name in """U_maruta V_tizu_00 U_bom U_oil""".split()],
+        *[(name, inscription) for name in """I_hakaJyokyuMoji I_hakaKakyu* I_hakaishi D_haka_shita""".split()],
+        *[(name, canyon) for name in """H_kake H_rock_wall03 H_wall0* H_waterwall03 H_renga01""".split()],
+        *[(name, dry_ground) for name in """H_TuchiKusa H_field0* H_road0*""".split()],
     # Goron Mines
         *[(name, iron) for name in """Q_PipeSilver Q_Pipecopper R_amiLv2R17 R_pipewaku Z_Lv2_IronPlate Z_Lv2_RedMetal
       Q_Maglift_Tekkotsu Q_Moyou Q_Wire0* E_pipe_* Z_iron Z_Wire01 E_bmshole E_kazari Z_ami L_doorstop""".split()],
-        *[(name, KINDS["stone"]) for name in """Z_Lv2_aroundswith Z_Lv2_doorhori Q_souti E_magnetome R_aroundswith
-      Z_souti R_floormizo_Lv250 Z_Boss_mark Z_Lv2gatepole Q_HandPrint""".split()],
+        *[(name, KINDS["stone"]) for name in """Z_Lv2_aroundswith Z_Lv2_doorhori E_magnetome R_aroundswith
+      R_floormizo_Lv250 Z_Boss_mark Z_Lv2gatepole Q_HandPrint""".split()],
         *[(name, natural) for name in """Q_RockWall* R_kezureiwa* Z_Lv2_funkawall Z_Lv2_rockwall Q_RockGround0*
       R_RockGround01 R_funkawall E_kezureiwahada Z_Lv2Ground00 Z_Lv2ground Z_Lv2tenjou Z_RockGround02 Z_RockWall01
       E_GroundGoron* Q_GroundGoron* E_RockGround* E_redwalll128 R_redwalllv200 R_floorlv200 Q_RockBig R_RockWall_lv250
@@ -2970,8 +3164,249 @@ NATURE = [
         *[(name, sheet) for name in """R_wallhori_Lv250 Q_Wallfigure Q_Wani R_wallkake_Lv250""".split()],
         ("Q_IroNuno", cloth),
         ("Q_MoyouHashira", stitched),
-        *[(name, plain) for name in """F_magne03_02 Q_ishimoyou R_Marb""".split()],
+        ("F_magne03_02", plain),
         *[(name, None) for name in """R_lava* suisyou* cloud_32* BxWoodFall*""".split()],
+        *[(name, inscription) for name in """Q_souti Z_souti""".split()],
+        ("Q_ishimoyou", natural),
+        ("R_Marb", lambda s: slabs(s, [(-s.size[0], -s.size[1], s.size[0] * 2, s.size[1] * 2)], polish=0.2, keep=0.6)),
+    # Hyrule Field, Lake Hylia, the desert, the snow and the hidden village
+        *[(name, leaves) for name in """A_Turi_Tree_Leaf C_BH_ha00 F_Turi_Enkei_Tree_Color* A_Turi_Enkei_Tree*
+      I_KusaGrp""".split()],
+        *[(name, plants) for name in """F_h_ki I_SnowKiPera I_TreeLeaf I_snowKikabe I_koyojyu4 I_Kareki""".split()],
+        *[(name, lambda s: natural(s, soil)) for name in """A_Turi_Tuti_mip6_256 C_BH_zimen00 F_Turi_Tuti_mip6_256
+      F_iz_kabe08 F_tuti01 F_lake_zimen01 H_field H_road I_H_road* I_tuchi I_tuchi128 douro1 I_TuchiMichi_*
+      I_mizusoko_A I_Jari_B I_tuchikabe I_sabaku32 F_sabaku F_z_tuti02 F_z_fujitubo""".split()],
+        *[(name, meadow) for name in """F_BH_zimen01 F_siba_s F_Turi_Kusa_mip6_256 F_ho_kusa01 H_Kusa F_z_kusa01
+      I_Kusa_A I_Kusa_B""".split()],
+        *[(name, flowers) for name in """F_h_hanayuka F_iz_kabe12 F_iz_kabe13 F_zo_kabeturu""".split()],
+        *[(name, natural) for name in """C_HZ_kabe01 F_Turi_Gake F_turikabe01 F_h_gake0* F_iz_kabe07 F_iz_kabe10
+      F_tu_gakeiwa01 F_z_kabe03 F_z_soko01 F_zb_kabe04 F_zb_kabe06 I_DethMtn* I_HookIwa* I_IwaKusa_B I_iwayama*
+      V_Iwakabe F_iz_kabe03 F_iz_kabe09 F_iz_kabe11 M_z_kabe05 I_C_MitiRock* I_C_a_HM_Mountain I_far_KakarikoGake
+      I_KusaRengaKoware I_BkIwaKoware I_F_iz_kabe07* I_IsekiKoware64 I_IwaKabe_A* I_iwakusa I_RengaMichi m_riverwall0*
+      Z_kabe F_z_sirokabe01 F_z_sirokabe02 F_z_sirokabe03 F_z_sirokabe05 F_z_sagoiwa01 Map Z_Gareki""".split()],
+        *[(name, KINDS["stone"]) for name in """F_IsekiRelieaf F_z_ana01 F_z_bou01 F_z_kabe05b F_z_moyou01 F_z_sango0*
+      F_z_sirokabe04 F_zb_moyou Izumi_Gate00 F_hebi00 F_iz_kabe06 F_iz_ki_ F_z_kabe04 F_z_suji02 M_z_kaseki_*
+      R_monsyou I_SekizoDai I_KaidanKabe64 I_Isibasi_Relief I_Rail I_IsekiRelieaf* I_IsekiParts* I_ArchRelief
+      I_IshiSaku I_V_Kabe_04 L_door_shutter_00 S_BossDoor01 I_isekihasira I_IwaRail I_Z_jyoumon_01
+      I_Suimon""".split()],
+        *[(name, carved_wood) for name in """F_tu_ita02 F_iz_ki01 F_iz_dan01 I_F_iz_dan01 I_F_iz_ki01_32 F_tu_uo01*
+      C_BH_Wood_0* F_ne_Wood_00 Z_Door04""".split()],
+        *[(name, wall_of_stones) for name in """F_IsekiBlock F_L_Rakka_dummy F_h_yane01* H_yane I_Ishidatami
+      I_Z_BajouBroken I_Z_GateWall02 L_Rakka01 L_rakka03 MJ_BlockGround M_IsekiRenga Z_BridgeBase kaidan Z_blackwall
+      Z_isiblock0* Z_lv5Roof_sita I_Kaidan2 I_MachiRoad64 I_WhiteRenga128 I_Isibasi_Isidan I_Isibasi_Renga
+      I_IsekiBlock64 I_IsekiRenga* I_M_L_Rakka_dummy* I_SiroYuka I_TileStone I_grayrenga M_biridgwall_a R_yasikiroof
+      V_WallSet02 I_S_WallSet01_64 I_S_GateKawaraA R_gorstwall I_S_HasiraSet3""".split()],
+        ("I_KusaRenga", lambda s: natural(s, wall_of_stones, 2.5)),
+        *[(name, planks) for name in """C_HZ_ki00 F_iz_ita01 F_koya_ki01 C_BN_ki00 F_HZ_ki00 kakoi_white mokuzai3
+      H_dai H_WesternDoor H_window_half I_Turibashi I_Saku_B I_r03_hasi I_Saku_tuchi I_machihanebasi S_HasiraSet
+      S_HouseRoof01 C_HZ_door F_tu_doa01 L_DoorL0 I_TobyHouse""".split()],
+        ("F_Turi_Ita*", lambda s: natural(s, planks, 2.0)),
+        *[(name, lambda s: natural(s, bark, 2.5)) for name in """F_Turi_Tree_Miki F_hi_kihada01 F_tu_kihada01
+      I_MikiWin Z_Umasaku01 F19_Skins*""".split()],
+        *[(name, straw) for name in """C_HZ_yane0* F_turi_yane01""".split()],
+        *[(name, sheet) for name in """C_BH_saku00 C_HZ_kazari00 F_BH_Nawa_s* F_hi_saku01 F_iz_himo01 I_F_iz_himo01
+      F_turi_waku01 F_hozu_uo02 H_Kanbans H_Yogore H_nuke_etc H_window I_HookMato M_IsekiParts M_hasi_s01 I_rope
+      Z_stendgrass Z_yasikiwindow I_Machi_* I_TetsugosiMoyoA L_castle_all LowCastle* castle_all I_Siromae
+      I_RakkaKanban I_L_TakaraDai128 I_S_Rope I_V_ObjTexSet128 V_ObjTexSet I_JyomonSet2 I_Enkei S_goods02s Z_kousi
+      I_snowMtnEnkei I_yukiyama F_z_ami01 H_kazari""".split()],
+        *[(name, stitched) for name in """C_HZ_moyo00 C_BN_hasira00""".split()],
+        *[(name, herbs) for name in """F_tu_leaf01 F11_ha F_iz_tuta_m V_Tuta I_kusaset I_sida I_SitaHana""".split()],
+        ("tento", cloth),
+        ("H_books01", leather),
+        *[(name, plain) for name in """H_shouzouga_all Z_Umasaku02 F_etc_ha08""".split()],
+        *[(name, snow) for name in """D_snow_low64 I_snow V_snow_00""".split()],
+        *[(name, ice) for name in """V_Ice03b V_turara""".split()],
+        *[(name, iron) for name in """I_chain I_ChainC Q_Iron_Decoflame L_RiderGate I_TetsugosiYari I_Saku_A V_iron
+      ZR_yasikidoor Z_kousi3""".split()],
+    # Castle town, the Sacred Grove, and the houses there
+        *[(name, wall_of_stones) for name in """A_SuisoDai F_turi_yuka02 S_HouseFKawara02 V_IshiDatami0* V_Kabe05
+      V_R00Ishidatami V_R00Wall V_R00road V_Roof00 V_Slat0* V_WallSet01 S_GateKawaraA S_Ishidatami02s V_R00Kabe00
+      Z_Floor_0 I_WhiteRenga Z_GateWall02 Z_GFloor D_jimen V_Hunsui_00 V_20s V_Yuka V_Yuka00 Z_GWall01 V_KuzureWall
+      Z_GRoad0* F_u_yuka01 S_WallSet01 Ok_tairu1 tairu_ware C_SM_R02kabe00""".split()],
+        ("C_SM_R01kabe00", lambda s: natural(s, wall_of_stones, 2.5)),
+        *[(name, meadow) for name in """F_Turi_Kusa_128 V_Kusa""".split()],
+        *[(name, lambda s: natural(s, soil)) for name in """F_Turi_Tuti_128 V_R00Tuchi V_Tuchi2 C_SM_Tuti00 D_koke
+      H_hokori Ok_jimenn_ware V_Kuzure V_Kusa_A Z_hedoro Z_GesuiSoko""".split()],
+        *[(name, natural) for name in """F_Turi_Gake256 F_gake01 V_IwaKabe_A V_Kabekoke* C_SM_Iwa00 C_SM_R01koware
+      V_yukiyama""".split()],
+        *[(name, leaves) for name in """C_SM_Kabe00 C_SM_Kiyane00 C_SM_Zimen0* C_SM_Iwa01 Ok_jimenn_ochiba Ok_tuta
+      V_Enkei""".split()],
+        *[(name, plants) for name in """V_R00kiUekomi00 V_ki_Uekomi00 I_crosstree I_koyojyu2""".split()],
+        *[(name, herbs) for name in """V_ki_Kanban F_etc_ha03 C_SM_Ha01 C_SM_Tuta00 V_Kusa00 Ok_happa*""".split()],
+        *[(name, lambda s: natural(s, bark, 2.5)) for name in """F_hasira C_SM_Wood00 C_wood C_SM_Kabe01 Ok_ki3
+      V_R00Miki""".split()],
+        ("C_SM_Turu00", carved_wood),
+        ("C_SM_Nenrin00", rings),
+        *[(name, KINDS["stone"]) for name in """F_kabe_s3tc_128 F_se_kabe02 F_se_kabe04 F_se_kabe05 F_se_obi01
+      F_Hashira05 V_Arch V_Arch00 V_WakuArch V_Hashira* C_SM_R01kabe01 C_SM_R0?line C_SM_R0?releafwall C_SM_R02kabe01
+      V_TetuKazari cs_f_wall_LV6 Ok_hashira_pink Ok_kaidann Ok_mado_kubi D_GateWall02 D_kabeshita S_HasiraSet2
+      D_TenboDOOR Z_GWaku Z_Ge_Fence00 Hunsui00 Hunsui_Low00 Ok_madoaku_hashira""".split()],
+        *[(name, gilt) for name in """C_SM_R0?SekiTile C_SM_R02TriTile C_SM_R0?hiral C_SM_R0?mastadaiza
+      C_SM_R0?tesuri00 C_SM_R0?flowe""".split()],
+        *[(name, lambda s: KINDS["marble"](s)) for name in """C_SM_R02yuka0* C_SM_R0?daiza
+      Ok_mado_hashira3""".split()],
+        *[(name, sheet) for name in """F_HashiraShita00 F_turi_e01 F_u__Tana01 H_kantera H_chair Hunsui01 Hunsui_Low01
+      L_gaito R00Tent V_R00TexSet V_SakuRope V_castle0* F_u_buhin01 F_u_himo01 F_u_kazari01 F_u_kinoko01
+      C_SM_R02mado0* C_SM_R02mado C_SM_R02mozi D_Simi D_objects L_tent00 S_Rope V_Circus00 V_JyomonSet C_kinoko
+      Ok_hyouhonn Ok_sten_yane_mado02 S_goods D_iriguchi V_kanban00 V_R0?TexSet D_hashira D_kaiga D_komono D_nukimono
+      D_tendon O_Box? PouBoxB table C_Sa_Nuno0 C_Sa_kanban0 C_Sa_zimen1 D_tukue D_Kabe Ok_mushikago2""".split()],
+        *[(name, stitched) for name in """F_se_kabe03 F_se_yuka01 F_turi_yuka01 F_u_jyutan01 F_u_nuno0* D_jutan
+      Ok_jyuutann* Ok_tennjyoununo V_Tapestry00 Ok_kabegami_midori D_isu""".split()],
+        *[(name, cloth) for name in """D_Sheets D_karten D_sofa Ok_beddo V_Glass""".split()],
+        *[(name, leather) for name in """F_tu_book01 F_u_book01 Ok_honn""".split()],
+        *[(name, planks) for name in """F_tu_ita01 V_woodtile Ok_Tana00 D_tana V_Tana01 V_Taru00 V_table F_se_doa01
+      V_door0* D_tenita V_dansa""".split()],
+        *[(name, iron) for name in """V_Saku01 H_Tesuri C_Wire02 C_Sa_tetu* D_tuuro S_lv3door00 S_tetsu_dr64
+      V_Tesuri00""".split()],
+        *[(name, worn_metal) for name in """D_Coin* Ok_beddo_saku Ok_binn""".split()],
+        *[(name, plaster) for name in """D_PouyaKabe* Ok_koruku""".split()],
+    # Lakebed Temple
+        *[(name, natural) for name in """E_cavefloor128 E_lv3oceanwall_128 E_wall_base R_lv3oceansoko* R_cavefloor*
+      Z_cavewall2* Z_fujitubo01 Z_lv3shonyuseki2 Z_sango01 Z_wall_line E_lv3shonyuseki128 R_lv3oceanwall R_syonyuwall
+      E_syonyuwall04 E_kuzure E_rockkuzu E_r50rockkuzu""".split()],
+        *[(name, wall_of_stones) for name in """E_r10_tile E_tile01 E_lv3tileblue E_lv3tilered E_suimon01 Q_lv3tile*
+      R_tilewhite Z_tile_ E_whitetileline2 E_lv3r10_mizo S_lv3tilewhite Q_Tile_Waku""".split()],
+        *[(name, KINDS["stone"]) for name in """E_shell01 E_spkaidan01 R_lv3shellmark R_lv3tilemoyou Z_lv3_moyou*
+      Q_Tile01 Q_Tile03 E_lv3r03_ami04 Z_lv3r03_ami03 E_tiles E_lv3r03_mizo* E_shellmark Z_fish* R_tilefloor
+      E_lv3r50wall0* S_Yam_tile01 KnobDoor E_hashigo""".split()],
+        *[(name, gilt) for name in """E_hsma00 E_lv3candlA00_2 D_bura_swi""".split()],
+        *[(name, iron) for name in """E_tetsu2 E_tileware2 S_tetu_line* E_seido S_lv3door00_0127
+      E_syandl_nuki0*""".split()],
+        *[(name, lambda s: natural(s, soil)) for name in """S_seasand* S_sokosand S_oniyon""".split()],
+        *[(name, plain) for name in """E_uni E_uniline R_kaigara01 Z_kaigara01 R_KobuSango R_SuribatiSango
+      R_TableSangoWhite""".split()],
+        *[(name, sheet) for name in """R_Hana Z_sango02 Z_Turara R_wakame* M_hijiki00 M_tengusa*""".split()],
+        *[(name, None) for name in """E_highlight_mip E_mizugiwa E_Water_mip4_128_I4 R_lv3tilemoyou_alpha
+      E_lv3r03_ami0?_mask Y_testwarp3 Q_WaterSurfaceMip Q_Water_ref""".split()],
+    # Arbiter's Grounds
+        *[(name, wall_of_stones) for name in """Z_Block Z_Lv4wall* TP_Lv4ceil_boss TZ_Lv4bosswall2 TZ_Lv4steps
+      Z_Lv4steps Z_Lv4pall P_Lv4ceil_128 TP_Lv04floor4 Z_tile TZ_tile E_gate01 E_pole02 TE_pole* TE_gate01 E_floor01
+      T_gate01 T_stopgate01""".split()],
+        *[(name, KINDS["stone"]) for name in """TZ_Lv4wall_rel T_jyuzu5 T_tileLine* TW_picture3 T_Line01 T_lv4*
+      T_R2_jyuzu snake_body* statue_body* TW_kabemoyou02 W_kabemoyou02 T_boss_hashira P_Spin_rale LZ_lv4mizo
+      TW_midboss_maho TW_mahoujin0* Lv4_door_rbt z_relief Z_pole Z_simasima""".split()],
+        *[(name, gilt) for name in """Z_Lv4moyou3 Z_lv4mizo T_lv4goldLine""".split()],
+        *[(name, natural) for name in """E_rockkuzure zq_rengabroken00""".split()],
+        *[(name, lambda s: natural(s, soil)) for name in """Sand Sand_s z_sandsizumu""".split()],
+        *[(name, iron) for name in """j_tetu04 W_pole01 Z_neji bs_spear po_lamp""".split()],
+        *[(name, None) for name in """Z_hibi T_yogoshi01 j_tetu05 sand_test2""".split()],
+        ("T_hekiga", inscription),
+    # Snowpeak Ruins
+        *[(name, wall_of_stones) for name in """Q_Crash_00 W_Crash_00 W_smallCrash_00 Z_BreakAria_s ZQ_RengaFloor00
+      W_anatilefloor* W_stone_ball W_isiblock0* W_kabe_low W_gorstwall2 W_isi_yuka* Z_Renga2 Z_yasikiroof2 R_dakuto
+      W_Marble_Top00 R_kousimawari ___e___A__1_ E_shikiisi""".split()],
+        *[(name, KINDS["stone"]) for name in """Q_Monshou_Snow W_RengaDeco00_s E_RengaDeco00_128 W_danro Z_madowaku
+      Q_SwitchWakutga W_R50* W_pole T_moyou Z_tenyuki""".split()],
+        *[(name, gilt) for name in """E_monsho* W_hsma00b E_clock""".split()],
+        *[(name, carved_wood) for name in """W_WoodPillerSnow* W_WoodWall* W_Wood_DecoSnow00 W_ten W_WoodMon*
+      W_door_waku00* W_Wood_Floor00 W_WoodTileSnow E_tana* Z_Door04S W_Lv5door W_door2 W_tree W_gakubuchi*
+      BDoor""".split()],
+        *[(name, planks) for name in """Q_Taimatsu00 W_tree_moyou ZU_hariita_d W_borogi W_kikabe W_taru W_tree_box01
+      W_WoodFloorSnow Z_Piller_Wood00S W_hari00 W_Box W_kidana W_piller_wood00 W_Ori Z_yaneura_s""".split()],
+        *[(name, iron) for name in """Q_Iron_Decoflame* E_tetsugosi R_dakuto2 W_tetsusaku Q_JailCeil Q_tetsugosi
+      R_bukimado T_chein T_Wire01_128 G_iron_0* Z_teppen E_icecubeS R_yoroibody R_Ytaihou_iron ZQ_CeilBack_00
+      Q_ceilback_00""".split()],
+        *[(name, worn_metal) for name in """R_katana T_mirror01 T_tag""".split()],
+        *[(name, sheet) for name in """Q_SnowmanTools_Snow window Q_Komono01_128 R_kichinstaff R_vegitable R_tuboobj
+      W_kirimi W_sara01 ks_tex01 Z_mado3 Z_mado4 TZ_mado_sq Q_yasikiwindowHalf R_ax R_kenyari R_tatecombi W_Lv5setumei
+      E_komono W_Komono01 R_Ytaihou_wood R_ropelv05 W_lv5picture0* Q_Picture_Man""".split()],
+        *[(name, stitched) for name in """W_RedCarpet0* W_Carpet00 E_tapestry01 Z_seat""".split()],
+        *[(name, plaster) for name in """W_kabe W_wall0* W_house_wall00 R_kichenfloor Q_Ceiltga""".split()],
+        *[(name, snow) for name in """I_snow_s Z_snow_2 R_uraice 0228_outkabe03 Q_Crash_S""".split()],
+        *[(name, ice) for name in """W_icecubeS W_iceice00 W_turara ZW_turara Z_ice3""".split()],
+        *[(name, None) for name in """Z_highlight Z_white G_white""".split()],
+    # The City in the Sky
+        *[(name, wall_of_stones) for name in """ER_mekawall_out E_eggtile* E_lv7floor_* E_lv7step_* R_mekawall
+      R_waretile R_warewhite R_wareme Q_RengaBroken00_br* J_lv7_yuka0* J_Lv7_kabe17 J_Lv7_kabe14 Ej_Lv7_kabe14
+      E_lv7floortile_64 j_Lv7_kabe22""".split()],
+        *[(name, lambda s: natural(s, wall_of_stones, 2.5)) for name in """E_lv7floor_BL_12832 E_tilefuchi
+      E_fuchigreen128""".split()],
+        *[(name, KINDS["stone"]) for name in """ER_dakuto ER_eggdoorwaku* ER_sffloor* E_eggtop E_lv7wall_moyo128*
+      E_relief R_eggart ER_eggart_out R_cannongate* R_eggdoorwaku R_panel R_polepanels ER_polepanels J_R_polepanel
+      E_panel* R_sffloor* R_yellowdakuto Z_yellowdakuto J_mon0* R_yellowline* R_lv7doorwaku3 E_rasenfuchi
+      R_switchwall* J_R05_shat* R_conclfloor J_Lv7_kabe1[589] Ej_Lv7_kabe19_out J_yellowline3 E_lv7r13wall_moyo*
+      R_redblock* R_bossdoorwaku ER_bossdoorwaku* E_pole_koke L_sk_koke_02 R_lv7doorstop egg_mizo dact""".split()],
+        *[(name, gilt) for name in """E_goldline* E_lv7fuchi_gold* E_lv7gate E_lv7wall_goldmoyo* Z_lv7fuchi_gold
+      J_Lv7_huti0* Z_Lv7_huti0* Ej_Lv7_huti01 R_sosyoku R_marumetalfloors L_hsma00 R_bossdoor R_eggdoors
+      S_lv7Goldparts*""".split()],
+        *[(name, plaster) for name in """E_lv7r00wall_2 E_lv7wall_white* E_outpole* R_eggwalls R_whitewall*
+      E_lv7wall_sikkui E_wallInside* J_Lv7_kabe21*""".split()],
+        *[(name, iron) for name in """R_metalami mado_waku2 R_hookwaku R_tenmados R_panetugdmix
+      R_pinkmetal""".split()],
+        *[(name, leaves) for name in """E_WoodMangLeaf01 Z_FarTree2_32""".split()],
+        ("E_gaikanTree", plants),
+        ("Q_Ivy64", herbs),
+        ("E_WoodMang01", lambda s: natural(s, bark, 2.5)),
+        *[(name, planks) for name in """Y_wood_D5 Q_stair_Lv1_r03""".split()],
+    # Hyrule Castle and the Palace of Twilight's stone
+        *[(name, wall_of_stones) for name in """Q_RengaWallWT ZET_Lv9floor2 Z_0817f Z_0817b Z_0817h Z_dairi_*
+      EW_dairiseki02 Z_sffloor* Z_0727g Z_Lv9Break* Z_RengaBroken00 Z_dairiStep Z_Lv9RW Z_lv9bt Z_lv9tile* Z_lv9w
+      Z_Lv9WallB_2 Z_Lv9line Z_kadan yane Z_FloorTile03 G_Colofloor1 T_isiblock02 T_pole Z_lv9Roof_sita""".split()],
+        *[(name, KINDS["stone"]) for name in """EZ_DoorKazari E_RengaDeco00 Q_DoorWaku00 Q_Madowaku02 Q_RengaDecoWT*
+      Z_0817* Z_hasira2 Z_kosiita W_panel Z_0727* W_Spin_rale* Z_floorTile2 Z_polemoyou ZQ_Step Z_Lv9HaiArm
+      Z_Lv9Wall0* chair_* sekihi_* Z_chair_2_R51 Z_sekihi_* Z_gara1_2 Z_lv9gate Z_Lv9seimon Z_tri Z_Window01
+      Q_Window01 L8_R50_* T_middlewall T_topwall ZQ_RengaDeco00 ZT_wall01S I_KaidanKabe tp_tex01""".split()],
+        *[(name, gilt) for name in """T_Lv9_chan j_lv9_door11 j_lv9_door12 mori_boosdoor00""".split()],
+        *[(name, iron) for name in """Q_Spear00 Q_Sword00 Z_shield00 Q_shield00 Z_Lv9tesuri l6Bshoter* Q_IronPlate
+      E_doorbori""".split()],
+        *[(name, carved_wood) for name in """Lv9Door00_512* Z_Lv9Door Z_kikabe""".split()],
+        *[(name, planks) for name in """Z_Lv9Wood* u_crvki_a""".split()],
+        *[(name, stitched) for name in """Z_BlueCarpet01 Z_RedCarpet01 Z_ClothNL*""".split()],
+        *[(name, lambda s: KINDS["marble"](s)) for name in """Z_Lv9Dairi03 Z_floorfuchi01""".split()],
+        *[(name, sheet) for name in """Z_Window00 W_mado_soto Z_Lv9Window Z_Lv9sidegate Z_lv9top0 I_castle_all
+      I_JyomonSet yama2""".split()],
+        *[(name, meadow) for name in """Z_Lv9Ground* Z_kusa""".split()],
+        *[(name, lambda s: natural(s, soil)) for name in """Z_TuchiKusa Z_hori""".split()],
+        ("Z_IwaKabe_A", natural),
+        *[(name, leaves) for name in """Zj_lv9_tree05* j_lv9_tree14 E_WoodMangLeaf01""".split()],
+        *[(name, plants) for name in """FarTree Z_lv9tree""".split()],
+        ("Z_lv9_miki", lambda s: natural(s, bark, 2.5)),
+        ("Z_Ice3S", ice),
+        *[(name, None) for name in """R_sir06 engura01 yogan_indwp P_yogan_i4_2""".split()],
+    # The castle's cellars and roofs, the Gerudo Desert, the Mirror Chamber, caves
+        *[(name, wall_of_stones) for name in """E_BrokenRenga E_JailFloor E_JailWall E_Jailroof E_R00_G2 G_Road_1220
+      F_h_yane02 I_IsekiBlock OK_hanenn Ok_hashira_kiwa Ok_hashira8 Ok_iwahada_tugime Ok_tennjyou Ok_yuka1 R_Lv04floor
+      U_closseo* U_gata04_64p U_toby_yane02 ZE_Gesui_Waku Z_Deppari Z_GBroken Z_GHasira Z_GWall02 Z_Wall0629
+      Z_WallBottom* I_Jyomon Z_BrokenWall* Z_Hasira Z_Road_1220 Z_Roof_Blue Z_Tesuri_0629 Z_WallKazari_0629 brck
+      E_Ceiling060616 E_DanroRenga E_Danroblocks060616 E_Floor03 E_KaidanStep0902 E_KaidanWall_128 E_Wall E_floorblock
+      M_Danro04 R_Lv4ceil R_Lv4wall Z_Dandan""".split()],
+        *[(name, KINDS["stone"]) for name in """6symbol J_Akari_R00 Ok_hashira_white Q_Sikku_DecoWall02 R_hole_R08
+      U_SandWall* U_hasira_* Z_Deppari3_0629 E_Danro01_060616 E_Floor01_060616 E_floorbl_moyo E_wallfuchi A_Rokkenja
+      Z_towertop_HCastle2 m_subdanfuchi""".split()],
+        *[(name, gilt) for name in """Ok_monnsyou_tetu Ok_moyou OK_hahenn_Pink Ok_hashira_kiwa_Pink Z_crest crest
+      U_TM_02 J_huti01_* M_SubDan_Spi U_kusari_06 R_beemosuunder""".split()],
+        *[(name, carved_wood) for name in """U_SubDanWall M_SubDanWall* E_Bed060616 E_desk060616""".split()],
+        *[(name, planks) for name in """E_TomeDoor F17_kabe03 U_KikoGate_E* D_KikoGate_* P_hariita_b Z_Wood
+      Z_Wood2""".split()],
+        *[(name, natural) for name in """A_DeathMt A_DeathMt_Kabe A_Faron_Iwa A_Faron_Kabe A_SnowMt_Iwa F17_kabe01
+      F_lo_gake03 I_F_lo_gake02 I_IsekiKoware I_KusaIwa Ok_iwahada U_IwaYama02 U_stone_01 W_RockWall01 Z_Iwakabe
+      I_IwaTuchi I_M_RiverWall02 S_IwaYama S_SabakuGakeBig Z_IwaKabe I_KokeKabe""".split()],
+        *[(name, lambda s: natural(s, soil)) for name in """E_Sunati128 A_Faron_Kusa C_a_HM_Kusa02 S_SandBig*
+      Z_Sunayogosi I_sabaku M_tuchi Z_Kusa256mip M_sd_tuchi I_JimenKusa512 I_Kusa_A2 F11_mokawa01""".split()],
+        *[(name, meadow) for name in """F_r14siba01 F_siba01 I_KokeKusa""".split()],
+        *[(name, lambda s: natural(s, bark, 2.5)) for name in """A_Faron_L1 C_WoodMoriWood_00 F11_kawa01 F17_kabe02
+      U_heaven""".split()],
+        ("F_Skimen00", stump),
+        *[(name, leaves) for name in """A_Faron_Ki_Low A_Faron_L1Leaf A_Faron_Enkei_Ki""".split()],
+        *[(name, sheet) for name in """A_DeathMt_Enkei A_Enkei A_Faron_Enkei A_SnowMt_Enkei A_HyruleCastle E_R00_G1
+      S_Mount Z_Window Z_Window0630 Z_RoofKazari Z_towertop_HCastle E_Chair E_shokudai U_net ph_body ph_tree_body
+      zz_ki""".split()],
+        *[(name, iron) for name in """U_bucket W_metal_lv200 W_pipe_* W_redmetal_lv200 W_amiLv2R17 Z_HariBase Z_Amado
+      M_DoorHC M_Lattice01 E_IronPlate* Z_redmetal_lv200 sakuB01 Ok_buki_ha""".split()],
+        *[(name, stitched) for name in """M_Cloth Z_flag""".split()],
+        *[(name, cloth) for name in """U_Crv_cloth01 E_BedSheets""".split()],
+        *[(name, snow) for name in """A_SnowMt_Snow Ok_koori_tennjyou_yuka2""".split()],
+        ("Ok_turara_syou", ice),
+        *[(name, None) for name in """A_DeathMt_Hibi* A_DeathMt_Inside A_DeathMt_Side* U_kuro zl2_indwp00 monyou01
+      M_KasanAmi M_Lattice01_mask Y_soto_mag Z_magne02""".split()],
+    # The Palace of Twilight
+        *[(name, fine_lines) for name in """emblem_060805a L8_Gate_Line_060712a L8_Wall_Line_060712a""".split()],
+        *[(name, glowing_lines) for name in """Lv8_door_anim Lv8_door_Boss Lv8_moyou_* Lv8_Pillar_Line_060713a
+      Lv8_saku_060706a U_mozi_A3 tp_alpha01""".split()],
+        *[(name, inscription) for name in """L8_Floor_060711b L8_Gate_060713b L8_Gate_060812a L8_Wall_060710d
+      Lv8_doorBase_t_060829e Lv8_doorBossR50 Lv8_Floor_* Lv8_LBallSW_060715a Lv8_Pillar_060713a Lv8_Pillar_060718a
+      Lv8_TestWall_side""".split()],
+        ("Lv8_Hook2", gilt),
 ]
 
 
@@ -3085,6 +3520,9 @@ def redraw(job):
         if fnmatch.fnmatchcase(name, "E_wallpole*"):
             alpha = (alpha + alpha[:, ::-1]) / 2  # a window, the same on both sides
         r.alpha = r.alpha if r.own_outline else s.shape_of(alpha, curved=any(fnmatch.fnmatchcase(name.lower(), n.lower()) for n in BENT))
+        for mask, ink, cut in letters:
+            if cut is not None:
+                r.alpha = np.where(cut, mask, r.alpha)
         # Rounded towards its edges.
         for wide, high in ((0.35, 6), (0.8, 8), (1.5, 8)):
             r.height = r.height + high * s.px * blur(r.alpha, s.scale * wide)
