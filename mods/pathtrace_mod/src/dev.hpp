@@ -24,6 +24,8 @@ void override_option(const char* name, long long& value);
 void override_pad(void* status);
 // Puts the camera where the file says. camera is a dCamera_c that has just been moved by the game.
 void override_camera(void* camera);
+// Dresses Link as the file says, when the game is about to create him.
+void override_clothes();
 bool load_shader(const std::string& name, std::string& out);
 
 }  // namespace pt::dev

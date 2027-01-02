@@ -22,6 +22,7 @@ namespace {
 std::map<std::string, long long> g_overrides;
 std::filesystem::file_time_type g_lastWrite;
 std::string g_stage;
+int g_clothes = 0;  // for the next Link
 uint32_t g_frame = 0;
 float g_time = -1.0f;
 int g_stick[4]{};
@@ -133,9 +134,7 @@ bool poll() {
         } else if (key == "clothes") {
             // With the next stage as well: 46 farm clothes, 47 the hero's, 48 magic armor, 49 Zora. Adds
             // the Master Sword and the Hylian Shield.
-            int clothes = 0;
-            in >> clothes;
-            dComIfGs_setSelectEquipClothes(static_cast<u8>(clothes));
+            in >> g_clothes;
             dComIfGs_setSelectEquipSword(dItemNo_MASTER_SWORD_e);
             dComIfGs_setSelectEquipShield(dItemNo_HYLIA_SHIELD_e);
         } else if (key == "camera") {
@@ -181,6 +180,14 @@ void override_pad(void* raw) {
     status.stickY = static_cast<s8>(g_stick[1]);
     status.substickX = static_cast<s8>(g_stick[2]);
     status.substickY = static_cast<s8>(g_stick[3]);
+}
+
+void override_clothes() {
+    // Not before: an outfit that counts as worn gets drawn with files that come with the stage.
+    if (g_clothes != 0) {
+        dComIfGs_setSelectEquipClothes(static_cast<u8>(g_clothes));
+        g_clothes = 0;
+    }
 }
 
 void override_camera(void* raw) {

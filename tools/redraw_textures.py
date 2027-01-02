@@ -1734,6 +1734,87 @@ def shield(s):
     return r
 
 
+def strap(s):
+    """The belts that go with the other outfits, some with pieces of mail and sleeve in the same picture."""
+    r = belts(s)
+    if s.size[1] < 128:
+        return r
+    r = paste(r, mail(s), area(s, [box(0, 64, 64, 128)], 0.3))
+    return paste(r, cloth(s, 0.8), area(s, [box(64, 64, 128, 128)], 0.3))
+
+
+def magic_belts(s):
+    px = max(s.shape) / 1024
+    r = leather(s)
+    high, where = rosette(s, 42.6, 16.4, 7.3, 8.2)
+    stud = Result(np.float32([0.60, 0.57, 0.46]) * (0.25 + 0.75 * high)[..., None], high * 14 * px, 0.34, 1.0)
+    return paste(paste(r, worn_metal(s), light_parts(s, [(0, 0, 32, 32), (22, 84, 33, 112)], 0.25, 0.36)), stud, where)
+
+
+def magic_armor(s):
+    """Engraved plates. The game colors them: gold with rupees, dark without."""
+    r = worn_metal(s, 0.24, 1.25)
+    gem = area(s, [box(84, 2, 112, 22)], 0.4) if s.size[0] == 128 and s.size[1] == 128 else 0 * r.height
+    return paste(r, Result(s.enlarged(0.8), 0, 0.06), gem)
+
+
+def magic_body(s):
+    r = cloth(s, 1.0, 4)
+    # Half of a Triforce in red: the other half is this one mirrored at the edge of the picture.
+    near = polygons(s, [box(-2, 34.5, 11.5, 48.5)], 0.6)
+    red = smooth(0.02, 0.08, r.color[..., 0] - 2.2 * r.color[..., 1]) * near
+    r.color = mix(r.color, np.float32([0.20, 0.09, 0.10]) * (1 + 0.5 * (luma(r.color) / np.maximum(blur(luma(r.color), 4), 0.02) - 1))[..., None],
+                  red[..., None])
+    top, left, right = (polygons(s, [o], 0.1) for o in ([(0, 35.8), (5.2, 41), (-5.2, 41)], [(6.5, 41.8), (6.5, 47), (3, 47)],
+                                                       [(6.5, 41.8), (10, 47), (6.5, 47)]))
+    mark = np.maximum.reduce([top, left, right])
+    tint = np.float32([0.50, 0.12, 0.10]) * (top + left * 0.95 + right * 0.72)[..., None]
+    r = paste(r, Result(tint / np.maximum(top + left + right, 1e-3)[..., None], r.height + 5 * max(s.shape) / 1024, 0.4), mark)
+    r = paste(r, leather(s, 0.7), area(s, [box(28, -2, 88, 55)], 0.3))
+    return paste(r, mail(s), area(s, [box(89, -2, 130, 36.5), box(27.5, 57, 77, 130), box(77, 92, 130, 130)], 0.3))
+
+
+def hide(s, rough=0.3, depth=0.9):
+    """The Zora's: smooth and always a little wet, with raised rims and lines."""
+    color = worn(s, 4, 1.0, 0.45)
+    height, color, _ = folds(s, color, depth)
+    px = max(s.shape) / 1024
+    pores = np.abs(noise(s.shape, s.seed + 1, 12 * px, 3 * px, 0.4))
+    stains = noise(s.shape, s.seed + 3, 220 * px, 16 * px, 1.0)
+    return Result(color * (0.97 + 0.05 * pores + 0.06 * stains)[..., None], height + pores * 0.5 * px, rough + 0.06 * stains)
+
+
+def shell(s):
+    """The Zora helmet: carved and polished by use."""
+    r = hide(s, 0.42, 1.3)
+    px = max(s.shape) / 1024
+    lines = noise(s.shape, s.seed + 7, 90 * px, 5 * px, 0.3, 0.6, 0.15)
+    return Result(r.color * (1 + 0.05 * lines)[..., None], r.height + lines * 0.5 * px, r.rough)
+
+
+def zora_body(s):
+    """Scales in the lower half, leather, ornaments and bare arms above."""
+    scales = area(s, [box(-2, 60, 236, 130)], 0.4) * smooth(0.05, -0.02, s.enlarged(1.2)[..., 0] - s.enlarged(1.2)[..., 2])
+    r = paste(leather(s), hide(s, 0.26, 1.5), scales)
+    r = paste(r, skin(s), area(s, [box(200.5, -2, 258, 33)], 0.3))
+    return paste(r, worn_metal(s), area(s, [box(95, -2, 104, 60), box(236, 60, 258, 130)], 0.3))
+
+
+def wooden_shield(s):
+    """Boards with the grain along them, in a binding of hide."""
+    r = leather(s, 1.0, 0.6)
+    px = max(s.shape) / 1024
+    grain = noise(s.shape, s.seed + 1, 7 * px, 300 * px, 0.0)
+    grain = grain / max(grain.std(), 1e-3)
+    source = s.enlarged(1.0)
+    boards = area(s, [[(-2, 12), (44, 34), (57, 48), (50, 74), (38, 92), (-2, 118)],
+                      [(130, 14), (100, 22), (82, 36), (78, 60), (88, 92), (130, 116)]], 0.8)
+    boards *= smooth(0.12, 0.2, source[..., 0] - source[..., 2])
+    wood = Result(r.color * (1 + 0.07 * np.clip(grain, -2, 2))[..., None], r.height + np.clip(grain, -2, 2) * 1.1 * px, 0.55)
+    r = paste(r, wood, boards)
+    return paste(r, worn_metal(s), area(s, [box(-2, 26, 10, 42), box(-2, 76, 10, 92)], 0.4))
+
+
 def eyeball(s):
     """Link's eye: the same oval iris with its light below, without steps, with fibers, and wet."""
     x, y = grid(s.shape)
@@ -1759,7 +1840,7 @@ def eyeball(s):
 
 # Cut out of sheets of metal and bent, so without sharp corners. And hair.
 BENT = ("R_lv6stoppal*", "E_lv6_obj_swgate*", "l6_gold*", "R_goldami*", "Q_MaruMado*", "R_sindenwind*", "Q_saku*", "goma2_hair*",
-        "al_hair*", "bl_hair*", "al_eye.*")
+        "al_hair*", "bl_hair*", "al_eye.*", "ml_tiara*", "ml_accessory*")
 # Seen from close by for the size of the original.
 LARGE = ("al_upbody*", "bl_upbody*", "bl_lowbody*", "cs_boss*", "cs_obj_body*", "cs_body_line", "goma2_body*")
 TILES = {"vein": 0.42, "polish": 0.10, "keep": 0.45, "contrast": 1.15}
@@ -1769,6 +1850,10 @@ RECIPES = [
     # Link
     ("al_face*", face), ("al_ear*", skin), ("bl_skin*", skin), ("al_eyeball*", eyeball), ("al_eye.*", eyelid),
     ("al_hair*", hair), ("bl_hair*", hair),
+    ("al_belt", strap), ("al_SHB*", wooden_shield),
+    ("ml_belts*", magic_belts), ("ml_armor*", magic_armor), ("ml_boots*", magic_armor), ("ml_gauntlet*", magic_armor),
+    ("ml_tiara*", magic_armor), ("ml_accessory*", magic_armor), ("ml_cap*", lambda s: cloth(s, 1.0)), ("ml_body*", magic_body),
+    ("zl_face*", face), ("zl_helmet*", shell), ("zl_body*", zora_body), ("zl_*", hide),
     ("al_cap*", lambda s: cloth(s, 1.2)), ("al_upbody*", cloth), ("al_lowbody*", cloth),
     ("al_pants*", lambda s: cloth(s, 1.0, 4)), ("al_arm*", lambda s: cloth(s, 1.0, 4)), ("al_inner*", mail),
     ("al_boots*", leather), ("al_belts*", belts), ("al_gauntlet*", gauntlet), ("al_hand*", glove),

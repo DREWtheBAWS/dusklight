@@ -88,6 +88,14 @@ al_arm*             cloth
 bl_*body*           cloth
 al_ear*             skin
 bl_skin*            skin
+al_belt             leather
+al_SHB*             wood
+ml_belts*           leather
+ml_cap*             cloth
+ml_body*            cloth
+ml_*                gold
+zl_face*            skin
+zl_*                leather
 *gauntlet*          steel
 *armor*             steel
 *shield*            steel
