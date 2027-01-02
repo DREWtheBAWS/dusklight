@@ -114,6 +114,17 @@ moi_body*           cloth
 bous_body*          cloth
 moin_body*          cloth
 moir_body*          cloth
+the_body*           cloth
+shad_body*          cloth
+raf_body*           cloth
+lud_body*           cloth
+bans_body*          cloth
+doc_body*           cloth
+raca_body*          cloth
+hoz_body*           cloth
+ins_body*           cloth
+impal_body*         cloth
+gnd_body*           leather
 zelda               cloth
 hzelda              cloth
 hzelda_2            cloth

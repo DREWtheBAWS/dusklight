@@ -163,7 +163,10 @@ grow fur, on which parts, and how long, thick, dense and combed it is, so anothe
   and the flat squares below pasted-on eyes are filled in (`PATCHES`). `wide=` in fur.txt tells textures of one name but two shapes apart.
 - Shadows on skin: on triangles that face away from a light, the ray along the surface only looks for what is near. The rest goes in the
   light's true direction. Before, such triangles stayed bright in the shade of trees and walls.
-- Open: some strands show over Ashei's metal hair band; Telma's, Renado's and everyone else's clothes outside of Ordon.
+- The story characters, done the same way: Telma, Shad, Auru, Luda, Barnes, the doctor, Falbi, Iza, Agitha, Impaz and Ganondorf. Curls
+  (Iza, Barnes) stay painted, as strands would straighten them. Barnes, Impaz, Talo and Midna have not been seen in the game yet.
+- Open: some strands show over Ashei's metal hair band; the townspeople, Gorons, Zoras, Yeto and Yeta, the postman, soldiers, sages and
+  enemies; frame times with a crowd of people with strands.
 - Characters have several materials side by side on one picture. `PARTS` in the tool says which is where, for Epona, Ilia, Zelda and Midna.
   Every part is made on its own, or such a picture takes many minutes.
 - Open: the Hylian writing along the hem of Zelda's bodice, which has to be read and written anew like the other writing.

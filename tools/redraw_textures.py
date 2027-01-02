@@ -2082,14 +2082,68 @@ PARTS.update({
         ("stitched", box(142, 12, 256, 133)), ("hand", box(154, 170, 256, 256)), ("hand", box(0, 190, 62, 256))]),
     "besu_face": ("face", [("hand", box(187, 204, 256, 256))]),
     "len_face": ("face", [("hand", box(165, 75, 256, 156))]),
-    "*_face": ("face", []),
 })
 ORDON = ("bou", "uri", "taro", "maro", "besu", "kolin", "jaga", "hanjo", "sera", "len", "ash", "moi", "bous", "moin", "moir")
+
+# And elsewhere: Telma, Shad, Auru, Luda, Barnes, the doctor, Falbi, Iza, Agitha, Impaz, Ganondorf.
+PARTS.update({
+    "the_body": ("stitched", [
+        ("skin", box(0, 95, 142, 132)), ("skin", box(100, 37, 142, 100)), ("skin", box(133, 216, 163, 256)),
+        ("skin", [(166, 62), (215, 62), (175, 77), (166, 77)]), ("plain", [(0, 0), (100, 0), (100, 37), (140, 37), (135, 60), (110, 80),
+                 (100, 105), (60, 125), (0, 120)]),
+        ("plain", box(116, 0, 166, 75)), ("leather", box(138, 94, 256, 216)), ("leather", box(163, 200, 256, 256)),
+        ("metal", box(86, 113, 135, 128)), ("metal", box(108, 92, 118, 104)), ("metal", box(120, 97, 134, 122)),
+                 ("metal", box(99, 0, 117, 37))]),
+    "shad_body": ("stitched", [
+        ("hair", box(0, 0, 87, 136)), ("hair", box(75, 124, 143, 218)), ("leather", box(181, 200, 256, 256)),
+        ("metal", box(211, 0, 256, 98)), ("metal", box(185, 90, 218, 136))]),
+    "shad_face": ("face", [("hand", box(139, 19, 241, 64)), ("stitched", box(192, 158, 256, 256))]),
+    "raf_body": ("stitched", [("hair", box(169, 0, 256, 102))]),
+    "raf_face": ("face", [("hair", box(143, 71, 226, 158)), ("hair", box(181, 143, 256, 241)), ("hair", box(15, 71, 117, 109))]),
+    "lud_body": ("stitched", [("hair", box(30, 79, 113, 154)), ("leather", box(181, 75, 256, 233)), ("leather", box(83, 143, 169, 256))]),
+    "lud_face": ("face", [("hand", box(154, 158, 256, 237)), ("stitched", [(0, 235), (162, 190), (162, 256), (0, 256)])]),
+    "bans_body": ("cloth", [
+        ("leather", box(0, 0, 101, 150)), ("skin", box(0, 180, 83, 232)), ("skin", box(101, 177, 200, 248)),
+        ("hand", box(200, 165, 256, 226))]),
+    "bans_face": ("face", [
+        ("plain", [(128, 75), (180, 45), (256, 75), (256, 177), (139, 181), (128, 143), (90, 136)]),
+        ("plain", box(15, 158, 72, 241)), ("stitched", box(203, 181, 256, 256))]),
+    "doc_body": ("stitched", [
+        ("hair", box(15, 60, 87, 117)), ("hair", box(117, 177, 203, 256)),
+        ("hair", [(0, 0), (50, 0), (46, 14), (28, 20), (18, 42), (0, 45)]), ("plain", box(20, 21, 49, 62)),
+        ("metal", box(90, 124, 155, 177))]),
+    "doc_face": ("face", [("hand", box(169, 188, 256, 256))]),
+    "raca_body": ("stitched", [
+        ("skin", box(0, 0, 98, 75)), ("hand", box(0, 72, 101, 132)), ("skin", box(0, 128, 27, 150)), ("skin", box(56, 130, 110, 172)),
+        ("skin", box(152, 0, 236, 70)), ("hand", box(155, 66, 210, 150))]),
+    "raca_face": ("face", [("stitched", box(26, 0, 256, 68)), ("plain", box(26, 66, 256, 112))]),
+    "hoz_body": ("stitched", [
+        ("plain", box(0, 68, 109, 173)), ("plain", box(109, 64, 162, 256)), ("plain", box(26, 170, 94, 214)),
+        ("leather", box(166, 86, 256, 256))]),
+    "hoz_face": ("face", [("hand", box(181, 0, 256, 256))]),
+    "ins_body": ("stitched", [("hair", box(0, 0, 150, 113)), ("plain", box(190, 0, 256, 143))]),
+    "ins_face": ("face", [("stitched", box(109, 117, 256, 256))]),
+    "impal_body": ("stitched", [("hand", box(135, 0, 256, 49))]),
+    "impal_face": ("face", [("hair", [(83, 11), (188, 0), (256, 68), (256, 200), (173, 185), (139, 177), (113, 98)])]),
+    "gnd_face": ("face", [
+        ("hair", [(0, 38), (40, 38), (80, 46), (117, 66), (122, 80), (122, 145), (117, 165), (130, 190), (131, 228), (112, 238),
+                 (60, 256), (0, 256), (0, 241), (45, 236), (80, 222), (92, 200), (86, 186), (96, 172), (95, 135), (93, 112), (100, 97),
+                 (84, 84), (58, 76), (30, 68), (0, 68)]),
+        ("hair", [(7, 132), (32, 124), (48, 100), (70, 90), (104, 84), (100, 97), (70, 108), (58, 124), (40, 138), (12, 143)]),
+        ("hair", [(160, 118), (182, 116), (222, 138), (240, 145), (228, 160), (234, 175), (244, 190), (240, 205), (256, 215),
+                 (256, 256), (136, 256), (134, 200), (136, 165), (144, 135)]),
+        ("hair", [(113, 0), (145, 0), (165, 22), (225, 28), (250, 50), (240, 65), (165, 68), (128, 55)]),
+        ("metal", box(0, 0, 47, 38)), ("metal", box(71, 26, 124, 68)), ("metal", box(120, 56, 151, 83)),
+        ("metal", [(146, 0), (256, 0), (256, 34), (225, 28), (200, 38), (165, 22)]), ("metal", box(245, 122, 256, 212)),
+        ("metal", box(102, 241, 133, 256))]),
+    "gnd_body": ("metal", [("cloth", box(60, 207, 196, 256))]),
+})
+PEOPLE = ORDON + ("the", "shad", "raf", "lud", "bans", "doc", "raca", "hoz", "ins", "impal", "gnd")
 
 
 def figure(s):
     """Characters, with their skin, clothes, leather and metal side by side on one picture."""
-    for pattern, (rest, parts) in PARTS.items():
+    for pattern, (rest, parts) in list(PARTS.items()) + [("*_face*", ("face", []))]:
         # Some come in two shapes. A number tells how many times as wide as high.
         pattern, _, wide = pattern.partition(":")
         if fnmatch.fnmatchcase(s.name.lower(), pattern) and (not wide or s.size[0] == int(wide) * s.size[1]):
@@ -2216,8 +2270,9 @@ RECIPES = [
 ]
 
 
-RECIPES = [rule for name in ORDON for rule in (
-    (name + "_body", figure), (name + "_face", figure), (name + "_eye.*", eyelid), (name + "_eyeball*", eyeball))] + list(RECIPES)
+RECIPES = [rule for name in PEOPLE for rule in (
+    (name + "_body", figure), (name + "_face*", figure), (name + "_eye.*", eyelid), (name + "_eyeball*", eyeball),
+    (name + "_*hand", hand), (name + "_mant", cloth), (name + "_sheath", worn_metal))] + list(RECIPES)
 
 
 def recipe_for(name):
