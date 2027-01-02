@@ -263,6 +263,15 @@ def fill_in(rgba, gone):
     c[gone] = np.clip(filled, 0, 1)[gone]
 
 
+def without_noise(a):
+    """Medians where neighbours agree on no direction. Keeps lines, even those one pixel wide."""
+    around = np.stack([np.roll(a, (y, x), (0, 1)) for y in (-1, 0, 1) for x in (-1, 0, 1)])
+    quiet = blur(np.median(around, 0), 0.5)
+    _, _, clear, _ = flow(a, 0.8, 2.5)
+    strong = np.abs(blur(luma(a), 0.8) - blur(luma(a), 4)) / np.maximum(blur(luma(a), 4), 0.05)
+    return mix(quiet, a, np.maximum(smooth(0.6, 0.85, clear) * smooth(0.10, 0.25, strong), smooth(0.35, 0.6, strong))[..., None])
+
+
 def spread_out(a):
     for axis in (0, 1):
         a = np.maximum(a, np.maximum(np.roll(a, 1, axis), np.roll(a, -1, axis)))
@@ -366,6 +375,12 @@ STRAIGHT = {
 }
 
 
+# Patterns of lines one or two pixels apart, which would run into each other when evened along their way.
+TINY = ("Lv9_candl*", "D_aotubo*")
+# Strong noise over everything, which has to go before shapes are looked for.
+GRAINY = ("cs_boss", "cs_obj_body", "cs_b_body")
+
+
 class Source:
     def __init__(self, name, file, wraps, folder, target):
         self.name, self.file, self.wraps = name, file, wraps
@@ -380,6 +395,10 @@ class Source:
             for x0, y0, x1, y1, axis in parts if fnmatch.fnmatchcase(name, pattern) else ():
                 part = self.rgba[y0:y1, x0:x1, :3]
                 part[:] = mix(part, part.mean(0 if axis == "y" else 1, keepdims=True), 0.9)
+        self.tiny = any(fnmatch.fnmatchcase(name, n) for n in TINY)
+        if any(fnmatch.fnmatchcase(name, n) for n in GRAINY):
+            for _ in range(2):
+                self.rgba[..., :3] = without_noise(self.rgba[..., :3])
         self.stain = "shimi" in name.lower()  # lies flat on what is below it
         self.size = self.rgba.shape[1], self.rgba.shape[0]
         self.inlays = []  # (mask at full size, color) of what is drawn anew in gold
@@ -409,7 +428,9 @@ class Source:
         k = self.scale
         gold = metal(self) if callable(metal) else None  # may tidy up the original first
         raw = pad_source(self.rgba[..., :3], self.wraps, n + rim)
-        wide = combed(calm(raw))
+        wide = calm(raw)
+        if not self.tiny:
+            wide = combed(wide)
         source = wide[rim:-rim, rim:-rim]
         l = luma(wide)
         base = np.maximum(blur(l, max(min(self.size) / 18, 4)), 0.03)
@@ -657,8 +678,10 @@ def carving(s, kind="stone", depth=1.0, seed=0, rough=0.55, flatten=0.4, metal=N
         g = gold[..., None]
         patina = smooth(-0.2, 2.6, noise(shape, seed + 6, 260 * px, 3, 0.8) * 0.6 + hollow * 2.5)
         scratches = noise(shape, seed + 7, 130 * px, 1.1, 0.0, 0.5, 0.03) + noise(shape, seed + 8, 130 * px, 1.1, 0.0, -0.8, 0.03)
-        worn = out * np.float32([1.12, 1.06, 0.96])
-        old = out * np.float32([0.74, 0.70, 0.66])
+        # Gold gets warmer where it is rubbed, iron stays gray.
+        warm = smooth(0.03, 0.12, float(np.mean(s.rgba[..., 0] - s.rgba[..., 2])))
+        worn = out * mix(np.float32([1.06, 1.06, 1.06]), np.float32([1.12, 1.06, 0.96]), warm)
+        old = out * mix(np.float32([0.70, 0.70, 0.70]), np.float32([0.74, 0.70, 0.66]), warm)
         out = mix(out, mix(worn, old, (patina * 0.75)[..., None]), g)
         height = height + gold * (noise(shape, seed + 9, 160 * px, 20 * px, 1.0) * 0.9 + scratches * 0.06) * px
         metal_rough = 0.26 + 0.28 * patina + 0.02 * scratches - 0.06 * wear
@@ -1060,12 +1083,167 @@ def plaque(s):
     return np.maximum(np.maximum(gold, frame), rims)
 
 
-# Cut out of sheets of metal and bent, so without sharp corners.
-BENT = ("R_lv6stoppal*", "E_lv6_obj_swgate*", "l6_gold*", "R_goldami*")
+# ---- creatures and moving things -------------------------------------------------------------------
+
+def area(s, outlines, soft=1.5):
+    """Mask of the insides of outlines, given in pixels of the original. soft: width of the border, in the same."""
+    n = 8
+    x, y = grid((s.size[1], s.size[0]))
+    found = np.zeros(x.shape, bool)
+    for points in outlines:
+        within = np.zeros(x.shape, bool)
+        for (ax, ay), (bx, by) in zip(points, points[1:] + points[:1]):
+            if ay != by:
+                within ^= ((ay > y + 0.5) != (by > y + 0.5)) & (x + 0.5 < (bx - ax) * (y + 0.5 - ay) / (by - ay) + ax)
+        found |= within
+    return np.clip(s.crop(enlarge(blur(pad_source(found.astype(np.float32), s.wraps, n), soft / 2.5), s.scale), n), 0, 1)
+
+
+def fur(s, rough=0.5):
+    """Hair: the strands of the original without their steps, and finer ones that run the same way."""
+    k, px, n = s.scale, max(s.shape) / 1024, 16
+    source = pad_source(s.rgba[..., :3], s.wraps, n)
+    tx, ty, _, _ = flow(source, 0.6, 2.0)
+    color = s.crop(enlarge(along(source, tx, ty, 4, 0.7), k), n)
+    # Directions have no sign, so they are averaged at twice the angle.
+    level, slope = (s.crop(enlarge(blur(a, 0.8), k), n) for a in (tx * tx - ty * ty, 2 * tx * ty))
+    angle = 0.5 * np.arctan2(slope, level)
+    fx, fy = np.cos(angle).astype(np.float32), np.sin(angle).astype(np.float32)
+    both = [noise(s.shape, s.seed + 1, 7, 1.3, 0.0), noise(s.shape, s.seed + 2, 16, 3.5, 0.0)]
+    combed = along(np.concatenate([color] + [b[..., None] for b in both], -1), fx, fy, 22, 1.6)
+    # The original's strands get half the way, or they would lose their ends.
+    color = mix(color, combed[..., :3], 0.6)
+    fine, tufts = (np.clip(b / b.std(), -2.5, 2.5) for b in (combed[..., 3], combed[..., 4]))
+    l = luma(color)
+    relief = np.clip((l - blur(l, 3 * k)) / np.maximum(blur(l, 3 * k), 0.06), -1, 1.5)
+    color = color * np.clip(1 + 0.26 * fine + 0.16 * tufts, 0.2, 2)[..., None]
+    return Result(color, (fine * 0.7 + tufts * 1.1 + relief * 4) * px, rough - 0.05 * fine)
+
+
+def flesh(s, rough=0.4):
+    """Skin and soft parts: round, with pores."""
+    px = max(s.shape) / 1024
+    color = s.enlarged(0.9)
+    l, far = luma(color), luma(s.enlarged(5))
+    pores = noise(s.shape, s.seed + 7, 9, 2, 0.2)
+    bulge = np.tanh((l - far) / np.maximum(far, 0.08))
+    return Result(color * (1 + 0.05 * pores - 0.10 * bulge)[..., None], (blur(bulge, 2 * px) * 10 + pores * 0.35) * px,
+                  rough + 0.08 * pores)
+
+
+ARMOGOHMA_FUR = [
+    # around the shell
+    [(8, 31), (36, 18), (60, 8), (85, 10), (105, 14), (118, 28), (128, 42), (141, 62), (143, 85), (142, 130), (135, 150),
+     (118, 168), (95, 195), (60, 230), (35, 252), (20, 262), (18, 278), (0, 280), (0, 232), (16, 232), (22, 212), (40, 216),
+     (60, 205), (75, 185), (88, 160), (94, 145), (95, 130), (98, 118), (95, 100), (92, 80), (82, 62), (78, 52), (65, 45),
+     (58, 35), (50, 28), (38, 22)],
+    # around its belly
+    [(220, 11), (191, 32), (171, 51), (159, 83), (152, 113), (147, 129), (152, 195), (163, 205), (183, 220), (191, 240),
+     (192, 257), (196, 253), (186, 224), (175, 200), (163, 180), (162, 147), (166, 120), (170, 85), (178, 60), (199, 40), (220, 24)],
+    # the abdomen
+    [(108, 204), (148, 204), (170, 222), (188, 240), (197, 256), (206, 280), (213, 310), (214, 322), (207, 345), (195, 375),
+     (180, 392), (163, 402), (140, 410), (115, 415), (93, 404), (67, 397), (50, 385), (38, 372), (27, 350), (20, 320), (24, 300),
+     (33, 275), (45, 256), (60, 238), (80, 222)],
+    # the legs
+    [(13, 401), (40, 401), (60, 417), (48, 433), (13, 433)],
+    [(28, 440), (40, 439), (70, 453), (72, 460), (62, 470), (58, 478), (38, 478), (35, 462)],
+    [(111, 452), (130, 447), (183, 444), (182, 480), (130, 479), (113, 476)],
+    [(195, 384), (212, 384), (228, 395), (231, 405), (220, 428), (205, 436), (192, 434), (190, 415), (200, 400)],
+]
+
+
+def armogohma(s):
+    """Carved shell, soft belly, fur, and small eyes, all in one picture."""
+    r = carving(s, "stone", depth=1.1, rough=0.5, smallest=8, flatten=0.3)
+    source = s.enlarged(1.2)
+    red = smooth(0.10, 0.22, source[..., 0] - 1.6 * source[..., 1])
+    belly = area(s, [[(199, 40), (256, 36), (256, 216), (218, 214), (206, 190), (204, 150), (212, 90), (216, 62)]], 2)
+    r = paste(r, flesh(s), np.maximum(red, belly))
+    hair = area(s, ARMOGOHMA_FUR, 4) + 0.12 * noise(s.shape, s.seed + 20, 24, 3, 0.3)
+    r = paste(r, fur(s), smooth(0.35, 0.65, hair))
+    x, y = grid(s.shape)
+    ball = smooth(13.5, 12.5, np.hypot((x + 0.5) / s.scale - 160.5, (y + 0.5) / s.scale - 425.5))
+    return paste(r, Result(s.enlarged(0.9), 0, 0.06), ball)
+
+
+def iris(s, rough=0.06):
+    """A large eye from its middle outwards: the original's rings and rays, with fine fibers between them."""
+    w, h = s.size
+    l = blur(luma(s.rgba), 1)
+    y, x = np.mgrid[0:h, 0:w]
+    # The pupil is the black in the middle.
+    pupil = (l < 0.02) & (np.hypot(x - w / 2, y - h / 2) < w * 0.12)
+    cy, cx = (y[pupil].mean(), x[pupil].mean()) if pupil.any() else (h / 2 - 0.5, w / 2 - 0.5)
+    turns, steps, reach = 512, 192, w * 0.5
+    a = np.arange(turns) * 2 * np.pi / turns
+    far = (np.arange(steps) + 0.5) / steps * reach
+    ring = sample(np.pad(s.rgba[..., :3], ((16, 16), (16, 16), (0, 0)), "edge"),
+                  16 + cx + np.outer(far, np.cos(a)), 16 + cy + np.outer(far, np.sin(a)))
+    # Rings get sharp as averages all the way around, rays by taking the steps out of what is left.
+    rings = ring.mean(1, keepdims=True)
+    rays = blur(np.pad(ring - rings, ((32, 32), (32, 32), (0, 0)), "wrap"), 2.2)[32:-32, 32:-32]
+    table = np.pad(rings + rays, ((0, 64), (0, 0), (0, 0)), "edge")
+    x, y = grid(s.shape)
+    x, y = (x + 0.5) / s.scale - 0.5 - cx, (y + 0.5) / s.scale - 0.5 - cy
+    r, angle = np.hypot(x, y) / reach, np.arctan2(y, x) % (2 * np.pi)
+    color = sample(table, angle / (2 * np.pi) * turns, np.clip(r * steps - 0.5, 0, steps + 62))
+    # Fibers run outwards and bend a little.
+    threads = along(noise((512, 2048), s.seed + 3, 24, 1.3, 0.0), np.zeros((512, 2048), np.float32),
+                    np.ones((512, 2048), np.float32), 40, 1.5)
+    fine = sample(np.clip(threads / threads.std(), -2, 2), (angle + 0.008 * np.sin(r * 9 + angle * 7)) / (2 * np.pi) * 2048,
+                  np.clip(r, 0, 1.3) * 380)
+    band = smooth(0.17, 0.25, r)
+    color = color * (1 + 0.16 * fine * band)[..., None]
+    color = mix(color, s.enlarged(1.2), smooth(0.90, 1.0, r)[..., None])
+    return Result(color, fine * band * 0.8 * max(s.shape) / 1024, rough)
+
+
+def blue_pot(s):
+    """A glazed pot with a row of yellow chevrons."""
+    rows = s.rgba[35:52, :, :3]
+    blue = rows[:, :, 2] - rows[:, :, 0]
+    plain = np.stack([row[np.argsort(-b)[:8]].mean(0) for row, b in zip(rows, blue)])
+    rows[:] = plain[:, None]
+    r = carving(s, "marble", depth=0.3, rough=0.3, smallest=6)
+    x, y = grid(s.shape)
+    x, y = (x + 0.5) / s.scale, (y + 0.5) / s.scale - 43.3
+    across = (x - 2.2 - np.abs(y) * 0.72) % 8
+    paint = smooth(-0.15, 0.15, 1.9 - np.abs(across - 1.9)) * smooth(7.0, 6.7, np.abs(y))
+    worn = smooth(-1.9, -1.2, noise(s.shape, s.seed + 5, 120, 3, 0.8))
+    grain = 1 + 0.06 * noise(s.shape, s.seed + 6, 60, 2, 0.5)
+    return paste(r, Result(np.float32([0.47, 0.45, 0.30]) * grain[..., None], r.height + 1, 0.4), paint * worn * 0.9)
+
+
+def glowing_lines(s):
+    """Masks in white that light up over other textures: only their outlines matter."""
+    shape = blur(s.shape_of(luma(s.rgba)), 0.8)
+    return Result(np.repeat(shape[..., None], 3, -1), 0, 0.6)
+
+
+# Cut out of sheets of metal and bent, so without sharp corners. And hair.
+BENT = ("R_lv6stoppal*", "E_lv6_obj_swgate*", "l6_gold*", "R_goldami*", "Q_MaruMado*", "R_sindenwind*", "Q_saku*", "goma2_hair*")
+# Seen from close by for the size of the original.
+LARGE = ("cs_boss*", "cs_obj_body*", "cs_body_line", "goma2_body*")
 TILES = {"vein": 0.42, "polish": 0.10, "keep": 0.45, "contrast": 1.15}
 
 # First match wins. None leaves a texture alone: glows, masks, characters and what moves.
 RECIPES = [
+    ("goma2_body*", armogohma),
+    ("goma_eye*", iris),
+    ("goma2_hair*", lambda s: fur(s, 0.4)),
+    ("cs_boss_line", glowing_lines), ("cs_body_line", glowing_lines), ("cs_b_body_line", glowing_lines),
+    ("cs_*mask*", None),
+    ("cs_b_body", lambda s: carving(s, "stone", depth=1.2, rough=0.6, smallest=14, faint=1.3)),
+    ("cs_*", lambda s: carving(s, "stone", depth=1.2, rough=0.6, smallest=40, faint=1.5)),
+    ("bm6_body*", lambda s: carving(s, "stone", depth=1.2, rough=0.6, smallest=6)),
+    ("tubo00*", blue_pot),
+    ("tubo0*", lambda s: carving(s, "marble", depth=0.3, rough=0.3, smallest=6)),
+    ("D_aotubo*", lambda s: carving(s, "marble", depth=0.4, rough=0.3, smallest=5)),
+    ("Lv9_candl*", lambda s: carving(s, metal=1.0)),
+    ("kusari*", None), ("T_lock*", lambda s: carving(s, metal=1.0, smallest=8)),
+    ("D_bkey_lock*", lambda s: carving(s, "stone", metal="mixed", rough=0.45, smallest=8)),
+    ("Q_saku*", lambda s: carving(s, metal=1.0)), ("R_sindenwind*", lambda s: carving(s, metal=1.0)),
+    ("Q_MaruMado*", lambda s: carving(s, "stone", rough=0.6)),
     ("R_corrido*", lambda s: slabs(s, grid_of(2, 128), **TILES)),
     ("R_maintile*", main_floor),
     ("E_floorpatern*", floor_pattern),
@@ -1085,8 +1263,7 @@ RECIPES = [
     ("E_hsma*", None), ("L_hsma*", None),
     ("*line_mask*", None), ("*kira*", None), ("*glow*", None), ("light_*", None), ("moya_*", None), ("*_eye*", None),
     ("lv6_siro*", None), ("test*", None), ("noise*", None), ("R_warpbaseline", None), ("R_warpbellline", None),
-    ("R_sekizoGeteline", None), ("P_white", None), ("Skz*", None), ("Q_saku*", None), ("R_sindenwind*", None),
-    ("Q_MaruMado*", None), ("R_windoshadowal*", None), ("zl2*", None), ("doku*", None),
+    ("R_sekizoGeteline", None), ("P_white", None), ("Skz*", None), ("R_windoshadowal*", None), ("zl2*", None), ("doku*", None),
     ("R_goldline*", lambda s: carving(s, "marble", metal=scroll, rough=0.3)),
     ("R_sindenzelda*", lambda s: carving(s, "stone", metal=crest, smallest=60, drawn=crest_ground)),
     ("E_block03*", lambda s: slabs(s, [(0.5, 0.5, 63.5, 63), (0.5, 64, 63.5, 127.5)], polish=0.25, vein=0.9, keep=0.45, contrast=1.2,
@@ -1212,6 +1389,8 @@ def likeness(s, color, part=None, alpha=None):
 def redraw(job):
     name, file, wraps, folder, looks, maps, target, preview = job
     started = time.time()
+    if any(fnmatch.fnmatchcase(name, n) for n in LARGE):
+        target *= 2
     s = Source(name, file, wraps, folder, target)
     r = recipe_for(name)(s)
     if s.cut_out and not s.stain:
