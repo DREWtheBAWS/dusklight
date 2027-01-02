@@ -37,7 +37,7 @@ float3 lightAt(Surface s) {
     float3 sum = Ambient + skyRadiance(normalize(s.normal + float3(0, 0.5, 0))) * 0.4;
     const float nl = dot(s.normal, SunShadeDir);
     if (any(SunColor > 0) && nl > 0 && !occluded(origin, SunDir, SunRange)) {
-        sum += SunColor * nl;
+        sum += sunAt(origin) * nl;
     }
     float3 lamps = 0;
     for (uint i = 0; i < LightCount; ++i) {

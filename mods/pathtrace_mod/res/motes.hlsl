@@ -51,7 +51,7 @@ float3 lightOn(float3 pos, float3 view) {
     float3 light = 0.12 * Ambient;
     if (SunBeams && !occluded(pos, SunDir, SunRange)) {
         const bool covered = occluded(pos, normalize(float3(0.02, 1, 0.01)), 1e5, MASK_ROOM);
-        light += SunColor * (kSunOnMote * scattered(dot(view, SunDir)) * (covered || PassA != MOTE_DUST ? 1 : kOpen));
+        light += sunAt(pos) * (kSunOnMote * scattered(dot(view, SunDir)) * (covered || PassA != MOTE_DUST ? 1 : kOpen));
     }
     // The lamp that gives most.
     float best = 0;

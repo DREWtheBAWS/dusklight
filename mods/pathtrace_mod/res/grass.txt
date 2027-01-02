@@ -1,0 +1,69 @@
+# Grass that stands on the ground. Read when the game starts, and by the "reload" command of the dev file.
+#
+# Blades grow where the texture of the ground is green, in the color it has there. They bend in the wind and around
+# whatever walks through them.
+#
+# <area> <room> [<word> <value>]...
+#   area    name of the game's stage, * stands for anything: F_SP121 is Hyrule Field
+#   room    a number, or * for all of them
+#
+#   height 20        of the blades. Link's ankle is at 10, their knee at 45
+#   width 1.5        at the root
+#   thick 100        how many of them, in percent
+#   green 100        how green the ground has to be. Less lets grass grow on yellow and brown ground too
+#   wind 100         how much they move, in percent
+#   tip 1 1 1        color of the tips, next to the ground's
+#   wild 100         how uneven and bent they are, in percent
+#   far 3000         how far away the last ones stand
+#
+# The first line that fits counts. Areas without a line have none.
+#
+# not <pattern>      no grass on textures or materials with this name, in any area
+
+# Ordon: the village, the spring, the ranch
+F_SP103* *    height 20
+F_SP104* *    height 17  thick 90
+F_SP00* *     height 24
+
+# Faron Woods and the Sacred Grove
+F_SP108* *    height 22  wind 60
+F_SP117* *    height 20  wind 40  thick 80
+
+# Hyrule Field, Lake Hylia, the fishing hole, and what lies between them
+F_SP121* *    height 30  width 1.9  wind 140  wild 120  far 3600
+F_SP122* *    height 26  width 1.7  wind 120  far 3600
+F_SP115* *    height 22  wind 120
+F_SP127* *    height 24
+F_SP126* *    height 20
+F_SP113* *    height 16  thick 70
+
+# Kakariko's graveyard, the hidden village
+F_SP111* *    height 18  wind 60
+F_SP128* *    height 18  wind 50
+
+# Wood, roofs, walls and floors that are mossy or painted green
+not *ita*
+not *wood*
+not *plank*
+not *hashi*
+not *hasi*
+not *mokuzai*
+not *yane*
+not *kabe*
+not *kawara*
+not *door*
+not *yuka*
+not *stair*
+not *kaidan*
+not *_dan*
+not *bou*
+not *iseki*
+not *kihada*
+not *taiboku*
+not *mart0*
+not *kibako*
+not *_ki0*
+not *tile*
+not *renga*
+not *eda*
+not *happa*

@@ -132,7 +132,7 @@ float3 sunLight(float3 pos, float3 n, float3 geoN) {
             (SunRange >= OBJECT_SHADOW ||
                 !occluded(origin, d, OBJECT_SHADOW * (0.3 + 0.7 * rnd()), MASK_ACTOR)))
         {
-            sum += SunColor * nl;
+            sum += sunAt(pos) * nl;
         }
     }
     return sum;
@@ -176,7 +176,7 @@ float3 sunLightOnFlesh(float3 pos, float3 n, float3 geoN) {
                       (objects > 0 && occluded(origin, along, objects, MASK_ACTOR, skip));
         }
         if (!blocked) {
-            sum += SunColor * near;
+            sum += sunAt(pos) * near;
         }
     }
     // Ears shine when the sun is behind them: from a point beyond, the other side of something thin is in between.
@@ -185,7 +185,7 @@ float3 sunLightOnFlesh(float3 pos, float3 n, float3 geoN) {
     const float facing = saturate(-1.6 * (dot(n, d) + 0.25));
     const float3 beyond = pos + d * thickness;
     if (facing > 0 && occluded(beyond, -d, thickness - 0.2) && !occluded(beyond, d, range)) {
-        sum += SunColor * float3(0.34, 0.08, 0.04) * facing;
+        sum += sunAt(pos) * float3(0.34, 0.08, 0.04) * facing;
     }
     return sum;
 }
@@ -210,7 +210,7 @@ float3 sunLightThroughLeaf(float3 pos, float3 geoN) {
         return 0;
     }
     // Leaves are never quite flat: one that is edge on still gets some.
-    return SunColor * LEAF_GLOW * sqrt(facing);
+    return sunAt(pos) * LEAF_GLOW * sqrt(facing);
 }
 
 // Direct light arriving at a point, as irradiance / pi.

@@ -301,9 +301,30 @@ The same views with everything off and everything on showed what single captures
 - Low sun made every bump on ground and rock stand out. Relief gets weaker the flatter the light falls.
 - Shade outdoors gets more light from all sides, and is less blue.
 
-Compare with the original like this after every change to light or fog. Snowpeak's carpet is still brighter than in the original.
+Compare with the original like this after every change to light or fog.
 
-## Time per frame (2027-01-02)
+## Dramatic light and grass (2027-01-02, checked with captures only)
+
+Andre: lighting and shading matter most, the light has to be more dramatic, the picture more grounded and full.
+
+**Light** (`apply_realism` in `mod.cpp`, words in `res/air.txt`):
+- `shade`: less light from nowhere and from the sky, a stronger sun, lamps that lead. Shadows follow the real, low sun, never lower than about 22 degrees.
+- `clouds`: shadows of clouds drift over open land (`cloudShade` in `scene.hlsli`). Sunbeams and fog have them too.
+- `sunlight`: how strong the sun and the moon are. `hidden`: how strong the lights without a source are, which make rooms flat.
+- By day the sun is warm by itself. The game's is pink at noon and counts on a green ambient that is mostly gone now. Shade takes little of the sky's hue.
+- Strong colors stay strong when they are bright (`tonemap`), and the eye adapts less, so dark halls stay dark.
+- Castle Town counts as indoors in the game. `open_air` treats it as what it is.
+
+**Grass** (`lawn.cpp`, `lawn.wgsl`, rules per area in `res/grass.txt`): blades grow where the original ground texture is green, in its color. They bend in
+gusts and around whatever walks through. Land is cut into tiles of 300 units that grow in the background. Setting "Grass". Wood and walls that are painted
+green are left out by name (`not` lines): more such names may turn up.
+
+Try out values with `shade N`, `clouds N`, `sunlight N`, `hidden N`, `grass N`, `grassHeight N` and so on in the dev file.
+To capture twilight leave out `daylight`: with it a twilight layer shows a mix that the game never has.
+
+At 1216x896 the 14 places of the comparison take 4.9 to 8.4 ms per frame, with other places up to about 9.4 right after loading.
+
+## Time per frame before the grass (2027-01-02)
 
 At 1216x896 with DLSS, quality 2, RTX 3080, standing still in 38 areas with everything on: 3.9 to 7.5 ms, usually 4.5 to 6. The slowest were Faron Woods room 6
 (7.5), the Sacred Grove room 3 (6.9) and Ordon Spring (6.8). Tracing takes 1.1 to 3.7 ms of it, the denoiser 1.8 to 3.2. Larger windows have not been measured.

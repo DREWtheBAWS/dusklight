@@ -166,8 +166,14 @@ void main(uint3 id : SV_DispatchThreadID) {
     float3 motion;
     Surface under;
     const bool fur = isFurPixel(screenPixel(id.xy));
-    bool actor = objectAt(pos - view * reach, view, (fur ? 20 : 2) * reach, under, motion);
-    if (fur && !actor) {
+    const bool grass = fur && isGrassPixel(screenPixel(id.xy));
+    bool actor = false;
+    motion = 0;
+    under = (Surface)0;
+    if (!grass) {
+        actor = objectAt(pos - view * reach, view, (fur ? 20 : 2) * reach, under, motion);
+    }
+    if (fur && !grass && !actor) {
         // Past the edge of the body.
         actor = objectAt(pos, -geoN, 60, under, motion);
     }
@@ -176,7 +182,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 
     if (!actor) {
         float t;
-        if (!closestHit(pos - view * reach, view, 2 * reach, true, MASK_ALL, under, t)) {
+        if (grass || !closestHit(pos - view * reach, view, 2 * reach, true, MASK_ALL, under, t)) {
             under.geom = ~0u;
         }
     }
@@ -196,7 +202,10 @@ void main(uint3 id : SV_DispatchThreadID) {
     float shade = 1;
     float pitted = 1;  // sun that the relief lets through
     float hollow = 1;  // lamplight that gets into it
-    if (fur) {
+    if (grass) {
+        m.roughness = 0.6;
+        m.f0 = 0.03;
+    } else if (fur) {
         const bool hair = isHairPixel(screenPixel(id.xy));
         m.roughness = hair ? 0.34 : 0.5;
         m.f0 = (hair ? 0.07 : 0.04) * saturate(0.3 + 4 * luma(albedo));
@@ -239,7 +248,7 @@ void main(uint3 id : SV_DispatchThreadID) {
         direct += flesh ? sunLightOnFlesh(pos, n, geoN) : sunLight(pos, n, geoN);
     }
     direct *= pitted * shade * response(m, albedo, share, n, view, SunShadeDir, 2 * SunAngle, true);
-    const float leaf = Look > 0 && !fur && (flags & GEOM_LEAF) != 0 ? leafiness(albedo) : 0;
+    const float leaf = Look > 0 && (grass || (!fur && (flags & GEOM_LEAF) != 0)) ? leafiness(albedo) : 0;
     if (leaf > 0) {
         direct += leaf * Samples * sunLightThroughLeaf(pos, geoN);
     }

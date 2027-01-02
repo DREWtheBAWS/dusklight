@@ -34,6 +34,10 @@ struct Air {
     float wet = 0.0f;
     float fill = 1.0f;
     float windows = 1.0f;
+    float shade = 1.0f;
+    float sun = 1.0f;
+    float clouds = 0.0f;
+    float hidden = 1.0f;
 };
 constexpr std::array<std::string_view, 5> kMotes{"dust", "pollen", "embers", "fireflies", "ash"};
 
@@ -84,6 +88,10 @@ Air air_here() {
     override_percent("wet", air.wet, 0.01f);
     override_percent("fill", air.fill, 0.01f);
     override_percent("windows", air.windows, 0.01f);
+    override_percent("shade", air.shade, 0.01f);
+    override_percent("sunlight", air.sun, 0.01f);
+    override_percent("clouds", air.clouds, 0.01f);
+    override_percent("hidden", air.hidden, 0.01f);
     for (size_t i = 0; i < kMotes.size(); ++i) {
         override_percent(kMotes[i].data(), air.motes[i], 0.01f);
     }
@@ -201,6 +209,18 @@ void load_air_rules(const std::string& text, std::string& error) {
             } else if (word == "windows") {
                 good = static_cast<bool>(in >> air.windows);
                 air.windows = std::clamp(air.windows, 0.0f, 1000.0f) * 0.01f;
+            } else if (word == "shade") {
+                good = static_cast<bool>(in >> air.shade);
+                air.shade = std::clamp(air.shade, 0.0f, 300.0f) * 0.01f;
+            } else if (word == "sunlight") {
+                good = static_cast<bool>(in >> air.sun);
+                air.sun = std::clamp(air.sun, 0.0f, 400.0f) * 0.01f;
+            } else if (word == "clouds") {
+                good = static_cast<bool>(in >> air.clouds);
+                air.clouds = std::clamp(air.clouds, 0.0f, 100.0f) * 0.01f;
+            } else if (word == "hidden") {
+                good = static_cast<bool>(in >> air.hidden);
+                air.hidden = std::clamp(air.hidden, 0.0f, 400.0f) * 0.01f;
             } else if (word == "wet") {
                 good = static_cast<bool>(in >> air.wet);
                 air.wet = std::clamp(air.wet, 0.0f, 100.0f) * 0.01f;
@@ -224,6 +244,24 @@ void load_air_rules(const std::string& text, std::string& error) {
 
 float air_fill() {
     return g_now.fill;
+}
+
+float air_shade() {
+    return g_now.shade;
+}
+
+float air_sun() {
+    return g_now.sun;
+}
+
+bool open_air() {
+    const auto* stage = dComIfGp_getStage();
+    return dKy_Outdoor_check() ||
+           (stage != nullptr && dStage_stagInfo_GetSTType(dComIfGp_getStage()->getStagInfo()) == ST_CASTLE_TOWN);
+}
+
+float air_hidden() {
+    return g_now.hidden;
 }
 
 std::array<float, 3> air_window_light() {
@@ -272,6 +310,11 @@ void fill_air(FrameConstants& c, float groundFog, float motes) {
     fade(g_now.wet, wanted.wet);
     fade(g_now.fill, wanted.fill);
     fade(g_now.windows, wanted.windows);
+    fade(g_now.shade, wanted.shade);
+    fade(g_now.sun, wanted.sun);
+    fade(g_now.clouds, wanted.clouds);
+    fade(g_now.hidden, wanted.hidden);
+    c.clouds = open_air() && !dKy_darkworld_check() ? 0.8f * g_now.clouds : 0.0f;
     for (size_t i = 0; i < kMotes.size(); ++i) {
         fade(g_now.motes[i], wanted.motes[i]);
         c.motes[i] = g_now.motes[i] * motes;
@@ -289,6 +332,9 @@ void fill_air(FrameConstants& c, float groundFog, float motes) {
     std::ranges::copy(g_now.tint, c.fogTint);
     c.mistThickness = g_now.thick * groundFog;
     c.mistHeight = player != nullptr && c.mistThickness > 0.0f && g_now.ground > 2.0f ? g_now.ground : 0.0f;
+    if (player != nullptr) {
+        fill_movers(c, player);  // grass bends too
+    }
     if (c.mistHeight <= 0.0f) {
         g_lastCell = {1 << 20, 1 << 20};  // the grid is stale when it starts again
         return;
@@ -298,7 +344,6 @@ void fill_air(FrameConstants& c, float groundFog, float motes) {
     std::ranges::copy(cell, c.mistCell);
     std::ranges::copy(g_lastCell, c.mistCellBefore);
     g_lastCell = cell;
-    fill_movers(c, player);
 }
 
 }  // namespace pt

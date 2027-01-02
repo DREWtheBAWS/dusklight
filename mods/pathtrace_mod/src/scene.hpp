@@ -31,12 +31,15 @@ struct SceneStats {
     uint32_t meshesCached = 0;
     uint32_t texturesCached = 0;
     uint32_t strands = 0;
+    uint32_t blades = 0;
 };
 
 // Whether surfaces get relief and reflections worked out from their textures. Without, only what is
 // known to be metal or polished reflects.
 void use_materials(bool on);
 void use_fur(bool on);
+// Whether the ground is handed to lawn.cpp.
+void use_lawn(bool on);
 // After the rules for it have changed.
 void forget_fur();
 // Each time a model enters the draw lists.

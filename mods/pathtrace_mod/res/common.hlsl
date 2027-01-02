@@ -68,6 +68,8 @@ cbuffer Frame : register(b0) {
     float Damp;  // wetness of the ground even where no rain falls, 0 to 1
     float ReliefDepth;  // of walls and floors, 1 = as the height maps say, 0 = flat
     float RoomFill;  // how much of RoomLight counts for lamps without a visible source
+    float Clouds;    // how dark their shadows are, 0 = none
+    float3 Unused;
 };
 
 cbuffer Pass : register(b1) {
@@ -236,13 +238,14 @@ float3 acesCurve(float3 c) {
 // With a curve per channel, torch light loses its blue and turns from orange to yellow. So most of the result
 // has the curve on the brightness only and keeps the color, pulled towards white where that is out of range.
 float3 tonemap(float3 c) {
-    static const float kKeepColor = 0.7;
+    static const float kKeepColor = 0.8;
     const float level = max(luma(c), 1e-5);
     const float shown = acesCurve(level).x;
     float3 kept = c * (shown / level);
     const float peak = max(kept.r, max(kept.g, kept.b));
     if (peak > 1) {
-        kept = lerp(shown, kept, (1 - shown) / (peak - shown));
+        // Halfway between paler and darker: an orange wall in the evening sun stays orange.
+        kept = lerp(kept / peak, lerp(shown, kept, (1 - shown) / (peak - shown)), 0.45);
     }
     return lerp(acesCurve(c), kept, kKeepColor);
 }
@@ -269,6 +272,8 @@ float3 colorAt(int2 p) {
 // Strands that fur.wgsl has drawn. They are much thinner than what the neighbours of a pixel can tell about.
 bool isHairPixel(int2 p) { return abs(InNormal[p].w - 0.333) < 0.16; }
 bool isFurPixel(int2 p) { return abs(InNormal[p].w - 0.5) < 0.33; }
+// Blades that lawn.wgsl has drawn. They count as fur as well.
+bool isGrassPixel(int2 p) { return abs(InNormal[p].w - 0.667) < 0.16 && InColor[p].a < 0.5; }
 
 float4 unpackColor(uint c) {
     return float4(c & 255, c >> 8 & 255, c >> 16 & 255, c >> 24) / 255.0;

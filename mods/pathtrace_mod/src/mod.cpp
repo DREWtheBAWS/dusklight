@@ -37,6 +37,7 @@
 #include "windows.hpp"
 #include "dev.hpp"
 #include "fur.hpp"
+#include "lawn.hpp"
 #include "materials.hpp"
 #include "particles.hpp"
 #include "renderer.hpp"
@@ -116,6 +117,7 @@ struct Options {
     Option reflections{"reflections"};
     Option materials{"materials"};
     Option fur{"fur"};
+    Option grass{"grass"};
     Option shafts{"shafts"};
     Option fog{"fog"};
     Option groundFog{"groundFog"};
@@ -166,6 +168,7 @@ GfxComputeTypeHandle g_traceType = 0;
 GfxDrawTypeHandle g_compositeType = 0;
 GfxDrawTypeHandle g_reflectionType = 0;
 GfxDrawTypeHandle g_furType = 0;
+GfxDrawTypeHandle g_lawnType = 0;
 GfxStageHookHandle g_sceneBeginHook = 0;
 GfxStageHookHandle g_afterOpaqueHook = 0;
 GfxStageHookHandle g_afterRefractionHook = 0;
@@ -258,6 +261,12 @@ void load_materials() {
     }
     if (load_text("fur.wgsl", text)) {
         pt::set_fur_shader(text);
+    }
+    if (load_text("grass.txt", text)) {
+        pt::load_grass_rules(text, error);
+    }
+    if (load_text("lawn.wgsl", text)) {
+        pt::set_lawn_shader(text);
     }
     if (!error.empty()) {
         svc_log->error(mod_ctx, error.c_str());
@@ -513,22 +522,56 @@ void apply_realism(pt::FrameData& frame) {
         return;
     }
     const auto mix = [&](float from, float to) { return from + (to - from) * amount; };
-    // Shadows as long as the sun is low.
+    // Shadows as long as the sun is low, but never so long that whole valleys have no sun.
     float length = 0.0f;
+    const float low = look && pt::open_air() ? std::max(amount, 0.9f) : amount;
     for (int i = 0; i < 3; ++i) {
-        c.sunDir[i] = mix(c.sunDir[i], c.sunShadeDir[i]);
+        c.sunDir[i] += (c.sunShadeDir[i] - c.sunDir[i]) * low;
         length += c.sunDir[i] * c.sunDir[i];
     }
     for (float& v : c.sunDir) {
         v /= std::sqrt(std::max(length, 1e-6f));
     }
+    if (low > amount) {
+        raise({c.sunDir[0], c.sunDir[1], c.sunDir[2]}, 0.4f, c.sunDir);
+    }
     // Light from nowhere. Some has to stay, or rooms without lamps are black.
     // Under the open sky more of it is real: light that bounced more often than the rays do.
-    const bool daylight = dKy_Outdoor_check() && !dKy_darkworld_check() &&
+    const bool daylight = pt::open_air() && !dKy_darkworld_check() &&
                           luminance({c.sunColor[0], c.sunColor[1], c.sunColor[2]}) > 0.5f;
-    const float kAmbient = daylight ? 0.45f : 0.3f;
+    // The deeper the shade next to the sun or the lamps, the more shape everything has.
+    const float shade = look ? pt::air_shade() : 0.0f;
+    const float kAmbient = daylight ? 0.45f / (1.0f + 1.2f * shade) : 0.3f / (1.0f + 0.5f * shade);
+    const float kActor = daylight ? 0.7f : pt::open_air() ? 1.1f : 0.6f;
+    if (look && pt::open_air() && !dKy_darkworld_check()) {
+        for (int i = 0; i < 3; ++i) {
+            c.sunColor[i] *= (1.0f + 0.3f * std::min(shade, 1.0f)) * pt::air_sun();
+            c.skyColor[i] /= 1.0f + 0.8f * shade;
+            c.horizonColor[i] /= 1.0f + 0.8f * shade;
+        }
+        if (daylight) {
+            // The game's sun is a little pink at noon, which its green ambient makes up for. Without that much of it the
+            // sun has to be warm by itself. A red evening stays one.
+            const float high = std::max({c.sunColor[0], c.sunColor[1], c.sunColor[2]});
+            const float low = std::min({c.sunColor[0], c.sunColor[1], c.sunColor[2]});
+            const float pale = std::clamp((low / std::max(high, 1e-4f) - 0.25f) / 0.35f, 0.0f, 1.0f);
+            const float level = luminance({c.sunColor[0], c.sunColor[1], c.sunColor[2]});
+            constexpr float kWarm[3]{1.12f, 1.0f, 0.74f};
+            for (int i = 0; i < 3; ++i) {
+                c.sunColor[i] += (level * kWarm[i] - c.sunColor[i]) * 0.75f * pale;
+            }
+            // Shade shows the color of things, not that of the sky: leaves and walls around have lit it too.
+            for (float* color : {c.skyColor, c.horizonColor}) {
+                const float level = luminance({color[0], color[1], color[2]});
+                for (int i = 0; i < 3; ++i) {
+                    color[i] += (level - color[i]) * 0.55f;
+                }
+            }
+        }
+    }
     for (int i = 0; i < 3; ++i) {
-        c.actorAmbient[i] += (c.ambient[i] * kAmbient - c.actorAmbient[i]) * actorAmount;
+        // Against the light characters are dark, but not black.
+        c.actorAmbient[i] += (c.ambient[i] * kActor - c.actorAmbient[i]) * actorAmount;
         c.ambient[i] *= mix(1.0f, kAmbient);
     }
     if (look && !dKy_darkworld_check()) {
@@ -548,9 +591,12 @@ void apply_realism(pt::FrameData& frame) {
     const float before = c.roomLight;
     c.roomLight = mix(c.roomLight, 1.0f);
     c.roomFill = before < c.roomLight ? (before + 0.25f * (c.roomLight - before)) / c.roomLight : 1.0f;
+    // Characters keep more of these than the room does: they are what the lights are for.
+    const float hidden = look ? pt::air_hidden() : 1.0f;
+    c.roomFill *= std::sqrt(hidden);
     for (pt::Light& light : frame.lights) {
         // Lamps without a visible source cast short shadows.
-        const float scale = light.shadowRange >= 1e5f ? 1.5f : 0.5f;
+        const float scale = light.shadowRange >= 1e5f ? 1.5f + 0.5f * shade : (0.5f - 0.15f * std::min(shade, 1.0f)) * std::sqrt(hidden);
         for (float& v : light.color) {
             v *= mix(1.0f, scale);
         }
@@ -891,12 +937,12 @@ void log_stats() {
             "scene: {} models ({} skinned), {} plants, {} shapes, {} tris, {} lights, {} painted "
             "layers | skipped: {} billboard, {} cpu-skinned, {} other; {} morphed, {} unreadable "
             "lists | cache: {} "
-            "meshes, {} textures | fur: {} strands",
+            "meshes, {} textures | fur: {} strands, {} blades",
             g_stats.models, g_stats.skinned, g_stats.plants, g_stats.shapes, g_stats.triangles,
             g_building != nullptr ? g_building->lights.size() : 0, g_stats.decals,
             g_stats.skippedBillboards, g_stats.skippedCpuSkinned, g_stats.skippedOther,
             g_stats.morphed, g_stats.unreadableLists, g_stats.meshesCached, g_stats.texturesCached,
-            g_stats.strands)
+            g_stats.strands, g_stats.blades)
             .c_str());
     svc_log->info(mod_ctx,
         fmt::format("gpu: skin {:.2f} ms, build {:.2f} ms ({} structures), trace {:.2f} ms, "
@@ -1003,6 +1049,7 @@ void on_scene_begin(ModContext*, const GfxStageContext* stage, void*) {
     g_stats = {};
     pt::use_materials(get_bool(g_options.materials, true));
     pt::use_fur(get_bool(g_options.fur, true));
+    pt::use_lawn(pt::begin_lawn(static_cast<float>(get_int(g_options.grass, 100, 0, 100)) / 100.0f));
     pt::capture_scene(*frame, g_stats);
     auto daylight = pt::air_window_light();
     for (float& v : daylight) {
@@ -1032,6 +1079,7 @@ void on_scene_after_opaque(ModContext*, const GfxStageContext*, void*) {
         pt::draw_ground_layers();
         if (g_building != nullptr && g_normalsAvailable) {
             g_stats.strands = pt::push_fur(*g_building, svc_gfx, mod_ctx, g_furType);
+            g_stats.blades = pt::push_lawn(*g_building, svc_gfx, mod_ctx, g_lawnType);
         }
         svc_gfx->set_unlit(mod_ctx, false);
         g_unlit = false;
@@ -1295,6 +1343,8 @@ ModResult build_controls_tab(
         "Gives surfaces relief, roughness and reflections worked out from their textures. Off: "
         "only metal and polished stone reflect.");
     add_toggle(left, "Fur", g_options.fur, "Grows fur on the creatures that have it.");
+    add_number(left, "Grass", g_options.grass, 0, 100, 10, "%",
+        "Blades of grass on green ground. Where they grow, and how, is set per area in grass.txt.");
     add_toggle(left, "Reflections and Water", g_options.reflections,
         "Traces reflections on water, metal, polished stone and wet ground, and lets light ripple "
         "under water.");
@@ -1364,7 +1414,7 @@ MOD_EXPORT ModResult mod_initialize(ModError* error) {
         !register_int(g_options.realism, 0) || !register_int(g_options.look, 1) || !register_int(g_options.exposure, 100) ||
         !register_bool(g_options.autoExposure, true) ||
         !register_bool(g_options.reflections, true) ||
-        !register_bool(g_options.materials, true) || !register_bool(g_options.fur, true) || !register_int(g_options.shafts, 100) || !register_int(g_options.fog, 100) ||
+        !register_bool(g_options.materials, true) || !register_bool(g_options.fur, true) || !register_int(g_options.grass, 100) || !register_int(g_options.shafts, 100) || !register_int(g_options.fog, 100) ||
         !register_int(g_options.groundFog, 100) || !register_int(g_options.motes, 100) ||
         !register_int(g_options.relief, 100) ||
         !register_int(g_options.windowLight, 100) ||
@@ -1411,6 +1461,9 @@ MOD_EXPORT ModResult mod_initialize(ModError* error) {
     GfxDrawTypeDesc furDesc = GFX_DRAW_TYPE_DESC_INIT;
     furDesc.label = "Fur";
     furDesc.draw = pt::draw_fur;
+    GfxDrawTypeDesc lawnDesc = GFX_DRAW_TYPE_DESC_INIT;
+    lawnDesc.label = "Grass";
+    lawnDesc.draw = pt::draw_lawn;
     GfxStageHookDesc beginDesc = GFX_STAGE_HOOK_DESC_INIT;
     beginDesc.callback = on_scene_begin;
     GfxStageHookDesc opaqueDesc = GFX_STAGE_HOOK_DESC_INIT;
@@ -1421,6 +1474,7 @@ MOD_EXPORT ModResult mod_initialize(ModError* error) {
         svc_gfx->register_draw_type(mod_ctx, &drawDesc, &g_compositeType) != MOD_OK ||
         svc_gfx->register_draw_type(mod_ctx, &reflectionDesc, &g_reflectionType) != MOD_OK ||
         svc_gfx->register_draw_type(mod_ctx, &furDesc, &g_furType) != MOD_OK ||
+        svc_gfx->register_draw_type(mod_ctx, &lawnDesc, &g_lawnType) != MOD_OK ||
         svc_gfx->register_stage_hook(
             mod_ctx, GFX_STAGE_SCENE_BEGIN, &beginDesc, &g_sceneBeginHook) != MOD_OK ||
         svc_gfx->register_stage_hook(
@@ -1491,12 +1545,13 @@ MOD_EXPORT ModResult mod_shutdown(ModError*) {
     pt::reset_scene();
     pt::close_material_files();
     pt::release_fur();
+    pt::release_lawn();
     g_renderer.shutdown();
     g_litComposite.release();
     g_reflectionComposite.release();
     g_options = {};
     g_traceType = 0;
-    g_compositeType = g_reflectionType = g_furType = 0;
+    g_compositeType = g_reflectionType = g_furType = g_lawnType = 0;
     g_sceneBeginHook = g_afterOpaqueHook = g_afterRefractionHook = 0;
     g_controlsWindow = 0;
     return MOD_OK;

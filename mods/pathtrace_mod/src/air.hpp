@@ -18,6 +18,14 @@ void fill_air(FrameConstants& constants, float groundFog, float motes);
 // How much light the darkest corners keep, 1 = usual.
 float air_fill();
 
+// How deep shade is, and how strong the sun, 1 = usual.
+float air_shade();
+float air_sun();
+// Under the open sky: the game counts Castle Town as indoors.
+bool open_air();
+// How strong the lights are that have no source in the room, 1 = usual.
+float air_hidden();
+
 // Color of the daylight that comes through windows, next to what windows.txt says.
 std::array<float, 3> air_window_light();
 

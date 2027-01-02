@@ -85,7 +85,7 @@ static const float kMist = 1 / 14000.0;     // more, right above the ground
 static const float kMistHeight = 130;
 static const float kIndoors = 1.5;         // rooms are small, so their air is thicker
 static const float kSkyLayer = 2200;       // how high the haze reaches
-static const float kAround = 0.17;         // light from all sides
+static const float kAround = 0.12;         // light from all sides
 static const float kSun = 0.16;
 static const float kBeams = 9;             // more of the sun where leaves, arches or roofs break it up
 static const float kLamps = 0.9;
@@ -201,13 +201,13 @@ float4 mistAlong(float3 view, float full) {
     }
     // One point stands for all, which evens out over the frames.
     const float3 pos = Eye + view * chosen + float3(0, 8, 0);
-    float3 light = 0.9 * Ambient;
+    float3 light = 0.5 * Ambient;
     const float3 up = cosineDirection(float3(0, 1, 0), rnd2());
     if (!occluded(pos, up, 1e5, MASK_ROOM)) {
-        light += 0.9 * skyRadiance(up);
+        light += 0.5 * skyRadiance(up);
     }
     if (SunBeams && !occluded(pos, coneDirection(SunDir, SunAngle, rnd2()), SunRange)) {
-        light += 3 * sunInFog(view);
+        light += 3 * cloudShade(pos) * sunInFog(view);
     }
     light += lampInFog(pos, view);
     return float4(softLimit(light * fogTint()) * total, through);
@@ -243,7 +243,7 @@ float4 fogAlong(float3 view, float full) {
             density *= kIndoors;
         }
         if (SunBeams && !occluded(pos, coneDirection(SunDir, SunAngle, rnd2()), SunRange)) {
-            light += sunInFog(view) * (covered ? kBeams : 1);
+            light += sunInFog(view) * (cloudShade(pos) * (covered ? kBeams : 1));
         }
         light += lampInFog(pos, view);
         const float lost = 1 - exp(-density * (end - last));
@@ -286,7 +286,7 @@ void main(uint3 id : SV_DispatchThreadID) {
         const float t = reach * (i + rnd()) / kSteps;
         if (!occluded(Eye + view * t, coneDirection(SunDir, SunAngle, rnd2()), SunRange)) {
             // Fades out towards the end, so the limit doesn't show.
-            lit += 1 - t / kReach;
+            lit += (1 - t / kReach) * cloudShade(Eye + view * t);
         }
     }
     float scatter = lit / kSteps * reach * kDensity * phase(dot(view, SunDir));

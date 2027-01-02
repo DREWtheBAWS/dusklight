@@ -4,6 +4,7 @@
 
 #include "display_list.hpp"
 #include "fur.hpp"
+#include "lawn.hpp"
 #include "gx_texture.hpp"
 #include "materials.hpp"
 #include "windows.hpp"
@@ -130,6 +131,8 @@ struct KnownShift {
 };
 std::map<std::pair<const J3DModel*, const J3DMaterial*>, KnownShift> g_shifts;
 bool g_useFur = true;
+bool g_useLawn = false;
+std::unordered_map<const uint8_t*, std::weak_ptr<const LawnImage>> g_lawnImages;  // by the original's data
 
 std::vector<DrawnShape> g_drawn;
 std::vector<DrawnShape> g_drawnWater;
@@ -449,6 +452,7 @@ CachedMesh& get_mesh(J3DModelData* modelData, FrameData& frame) {
     if (mesh.id == 0 || mesh.signature != signature) {
         if (mesh.id != 0) {
             frame.removedMeshes.push_back(mesh.id);
+            forget_lawn_mesh(mesh.id);
         }
         mesh = {};
         mesh.id = g_nextMeshId++;
@@ -1102,6 +1106,7 @@ void find_fade(const DrawnShape& drawn, J3DTevBlock* tev, Color vertex, FrameDat
         }
         const ResTIMG* timg = drawn.texture->getResTIMG(texNo);
         geometry.fadeTexture = texture->id;
+        geometry.fadeModelTexture = texNo;
         geometry.flags |= GeomFade | (shown == 0 ? GeomFadeInverse : 0) |
                           (coord->mTexGenSrc == GX_TG_TEX1 ? GeomFadeUv2 : 0) |
                           (timg->wrapS & 3) << GeomFadeWrapShiftS |
@@ -2160,6 +2165,87 @@ void add_fur(const DrawnShape& drawn, const CachedMesh& mesh, const Instance& in
         {cached.fur, instance.firstMatrix, instance.matrixCount, nearest * 0.5f, scale});
 }
 
+// ---- grass on the ground -----------------------------------------------------------------------
+
+std::shared_ptr<const LawnImage> lawn_image(J3DTexture* texture, uint32_t index) {
+    if (texture == nullptr || index >= texture->getNum()) {
+        return nullptr;
+    }
+    const ResTIMG* timg = texture->getResTIMG(static_cast<uint16_t>(index));
+    const uint8_t* image = texture->getImgDataPtr(static_cast<uint16_t>(index));
+    if (timg == nullptr || image == nullptr) {
+        return nullptr;
+    }
+    // Most are used by several shapes.
+    std::weak_ptr<const LawnImage>& known = g_lawnImages[image];
+    if (auto found = known.lock(); found != nullptr && found->width == timg->width && found->height == timg->height) {
+        return found;
+    }
+    const uint8_t* header = image - static_cast<int32_t>(timg->imageOffset);
+    auto made = std::make_shared<LawnImage>();
+    made->width = timg->width;
+    made->height = timg->height;
+    made->wrapS = timg->wrapS;
+    made->wrapT = timg->wrapT;
+    made->rgba = decode_gx_texture(timg->format, timg->width, timg->height, image, timg->colorFormat,
+        timg->indexTexture != 0 ? header + static_cast<int32_t>(timg->paletteOffset) : nullptr);
+    if (made->rgba.size() < static_cast<size_t>(made->width) * made->height * 4) {
+        return nullptr;
+    }
+    known = made;
+    return made;
+}
+
+void add_lawn(std::span<const DrawnShape> drawn, const CachedMesh& mesh, const Instance& instance, FrameData& frame) {
+    std::optional<std::pair<CachedMesh, MeshUpload>> read;
+    for (const DrawnShape& d : drawn) {
+        if (d.geometry < static_cast<int>(instance.firstGeometry) ||
+            lawn_knows(mesh.id, d.shape->getIndex(), instance.layer))
+        {
+            continue;
+        }
+        const Geometry& geometry = frame.geometries[d.geometry];
+        J3DModelData* data = d.model->getModelData();
+        LawnGround ground;
+        ground.mesh = mesh.id;
+        ground.shape = d.shape->getIndex();
+        ground.layer = instance.layer;
+        ground.geometry = geometry;
+        JUTNameTab* names = data->getMaterialName();
+        const bool leaves = (geometry.flags & (GeomAlphaTest | GeomLeaf)) != 0;
+        ground.bare = (geometry.flags & GeomSelfLit) != 0 ||
+                      lawn_leaves_out(geometry.modelTexture != ~0u ? texture_name(data, geometry.modelTexture) : nullptr,
+                          names != nullptr && d.material != nullptr ? names->getName(d.material->getIndex()) : nullptr);
+        if (!leaves) {
+            if (!read) {
+                read.emplace();
+                build_mesh(data, read->first, read->second);
+            }
+            ground.image = lawn_image(d.texture, geometry.modelTexture);
+            ground.fade = lawn_image(d.texture, geometry.fadeModelTexture);
+            const CachedShape& shape = read->first.shapes[ground.shape];
+            ground.vertices.reserve(shape.indexCount);
+            for (uint32_t i = 0; i < shape.indexCount; ++i) {
+                Vertex v = read->second.vertices[read->second.indices[shape.firstIndex + i]];
+                const auto& m = frame.matrices[instance.firstMatrix + std::min(v.mtx, instance.matrixCount - 1)].m;
+                const float n[3]{static_cast<float>(static_cast<int32_t>(v.nrm << 22) >> 22),
+                    static_cast<float>(static_cast<int32_t>(v.nrm << 12) >> 22),
+                    static_cast<float>(static_cast<int32_t>(v.nrm << 2) >> 22)};
+                float pos[3];
+                float normal[3];
+                for (int r = 0; r < 3; ++r) {
+                    pos[r] = m[r][0] * v.pos[0] + m[r][1] * v.pos[1] + m[r][2] * v.pos[2] + m[r][3];
+                    normal[r] = m[r][0] * n[0] + m[r][1] * n[1] + m[r][2] * n[2];
+                }
+                std::copy(std::begin(pos), std::end(pos), v.pos);
+                v.nrm = pack_normal(normal);
+                ground.vertices.push_back(v);
+            }
+        }
+        add_lawn_ground(std::move(ground));
+    }
+}
+
 void add_models(std::vector<DrawnShape>& drawn, Layer layer, FrameData& frame, SceneStats& stats) {
     std::stable_sort(drawn.begin(), drawn.end(), [](const DrawnShape& a, const DrawnShape& b) {
         return a.model != b.model ? a.model < b.model : a.shape->getIndex() < b.shape->getIndex();
@@ -2284,6 +2370,9 @@ void add_models(std::vector<DrawnShape>& drawn, Layer layer, FrameData& frame, S
                 add_fur(drawn[k], mesh, instance, frame);
             }
         }
+        if (g_useLawn && !instance.actor) {
+            add_lawn(std::span{drawn}.subspan(begin, end - begin), mesh, instance, frame);
+        }
         frame.hasWater |= layer == Layer::Water;
         frame.constants.hasPaint |= layer == Layer::Paint ? 1 : 0;
         ++stats.models;
@@ -2303,6 +2392,7 @@ void evict_unused(FrameData& frame) {
     for (auto it = g_meshes.begin(); it != g_meshes.end();) {
         if (g_frame - it->second.lastUsed > kEvictAfterFrames) {
             frame.removedMeshes.push_back(it->second.id);
+            forget_lawn_mesh(it->second.id);
             g_furry.erase(it->first);
             it = g_meshes.erase(it);
         } else {
@@ -2360,11 +2450,17 @@ void use_fur(bool on) {
     g_useFur = on;
 }
 
+void use_lawn(bool on) {
+    g_useLawn = on;
+}
+
 void forget_fur() {
     g_furs.clear();
 }
 
 void reset_scene() {
+    forget_lawn();
+    g_lawnImages.clear();
     g_furs.clear();
     g_furry.clear();
     g_shifts.clear();

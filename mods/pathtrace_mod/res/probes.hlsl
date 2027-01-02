@@ -42,10 +42,10 @@ void main(uint3 id : SV_DispatchThreadID) {
     float3 blocked = 0;
     if (any(SunColor > 0)) {
         for (i = 0; i < 4; ++i) {
-            blocked += SunColor * (0.6 / 4);
+            blocked += sunAt(pos) * (0.6 / 4);
             if (!occluded(pos, coneDirection(SunDir, 0.05, rnd2()), SunRange)) {
-                light += SunColor * (0.6 / 4);
-                blocked -= SunColor * (0.6 / 4);
+                light += sunAt(pos) * (0.6 / 4);
+                blocked -= sunAt(pos) * (0.6 / 4);
             }
         }
     }

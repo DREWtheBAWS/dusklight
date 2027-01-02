@@ -75,6 +75,7 @@ struct Geometry {
     uint32_t heightMap = 0;    // texture id, 0 = flat
     uint32_t surface = 255;    // from pack_surface
     uint32_t modelTexture = ~0u;  // number of the texture in its model
+    uint32_t fadeModelTexture = ~0u;
 };
 
 struct Matrix34 {
@@ -211,6 +212,8 @@ struct FrameConstants {
     float damp;      // wetness of the ground even where no rain falls, 0 to 1
     float relief;    // depth of walls and floors, 1 = as the height maps say, 0 = flat
     float roomFill;  // how much of roomLight counts for lamps without a visible source
+    float clouds;    // how dark the shadows of clouds are, 0 = none
+    float unused[3];
 };
 static_assert(sizeof(FrameConstants) % 16 == 0);
 

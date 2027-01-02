@@ -175,7 +175,7 @@ float3 grade(float3 c) {
     const float high = max(c.r, max(c.g, c.b));
     const float pale = 1 - smoothstep(0.15, 0.55, (high - min(c.r, min(c.g, c.b))) / max(high, 1e-4));
     float3 graded = c * (level / l) * lerp(1, lerp(cool, warm, smoothstep(0.1, 0.6, level)), 0.25 + 0.75 * pale);
-    graded = lerp(luma(graded), graded, 1 + 0.12 * pale);
+    graded = lerp(luma(graded), graded, 1.06 + 0.14 * pale);
     return lerp(c, saturate(graded), Look);
 }
 
