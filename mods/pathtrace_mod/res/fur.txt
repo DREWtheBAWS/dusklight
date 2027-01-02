@@ -150,7 +150,11 @@ ykM_body length=15 width=0.4 density=0.8 lie=0.85 droop=0.25 tuft=0.6 tuftsize=1
 #   below=0.3          after "on": only where the texture is darker than this
 #   wide=2             after "on": only on textures this many times as wide as high, for names that come in two shapes
 #   way=1,0            after "on": combed this way on the texture, whatever is painted there
+#   share=0.2          after "on": only this part of the strands grows there
+#   whole              after "on": in the partings as well, see parting
 #   paint=1            keeps the painted light and shade, for braids
+#   red=1.33           only where the texture is this many times as red as green: not on the skin around red or brown hair
+#   parting=0.95       not where the texture is darker than this next to what is around: partings between braids
 #   fine               over how many pixels the direction of the lines is averaged, 4 when left out
 #   size               how wide the texture is that the areas are given for, if it comes in several sizes
 #   fill=1             lets them go on over holes in the texture, where the original shows the hollow inside of the hair
@@ -225,9 +229,11 @@ bou_face length=10 width=0.13 density=7 follow=1 lift=0.25 loose=0.5 tuft=0.4 tu
   on 98,0 128,0 128,52 98,52
 
 # Telma, Shad, Auru, Luda, the doctor, Agitha, Impaz, Ganondorf
-the_body length=7 width=0.13 density=12 follow=1 lift=0.25 loose=0.5 tuft=0.4 tuftsize=3 wild=0.1 uneven=0.45 dark=0.55 bright=1.1 early=0 comb=0,-1,0 outward=1 size=256 paint=1
-  on 0,0 100,0 100,37 140,37 135,60 110,80 100,105 60,125 0,120
-  on 124,0 166,0 166,75 124,75
+# Telma's hair is all in braids. Those on her head are plaited on the picture, only the loose ones have strands.
+the_body length=3.5 density=26 loose=0.3 red=1.33 parting=0.97 fine=2.5 width=0.08 lift=0.15 tuft=0.12 tuftsize=2 wild=0.05 uneven=0.5 dark=0.6 bright=1.1 follow=1 early=0 comb=0,-1,0 outward=1 size=256 paint=1
+  on length=2.2 whole 0,0 99,0 99,30 76,42 52,55 0,57
+  on length=2.5 whole 117,0 142,0 142,37 117,37
+  on length=1.2 whole 142,0 166,0 166,74 142,74
 shad_body length=13 width=0.13 density=7 follow=1 lift=0.25 loose=0.5 tuft=0.4 tuftsize=3 wild=0.1 uneven=0.45 dark=0.55 bright=1.1 early=0 comb=0,-1,0 outward=1 size=256
   on 0,0 87,0 87,136 0,136
   on 75,124 143,124 143,218 75,218

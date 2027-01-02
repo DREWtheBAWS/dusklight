@@ -39,6 +39,8 @@ struct FurStyle {
     float fill = 0.0f;   // above 0 they also go on over holes in the texture
     float paint = 0.0f;  // 1 keeps the painted light and shade, for braids
     float fine = 4.0f;   // over how many pixels the direction of the painted lines is averaged
+    float red = 0.0f;      // only where the texture is this many times as red as green, to leave out skin
+    float parting = 0.0f;  // not where it is darker than this next to what is around: partings between braids
     float size = 0.0f;   // how wide the texture is that the areas are given for, if it comes in several sizes
 };
 
@@ -48,6 +50,8 @@ struct FurArea {
     float length = 1.0f;  // next to that of the style
     float below = 1.0f;   // only where the texture is darker than this, 0 to 1: hair with a light cord wound around it
     float wide = 0.0f;    // only on textures this many times as wide as high, 0 for any
+    float share = 1.0f;   // how many of the strands grow
+    bool whole = false;   // in the partings as well
     std::array<float, 2> way{};  // combed this way on the texture, instead of along the painted lines
     std::vector<std::array<float, 2>> outline;
 };
@@ -78,8 +82,9 @@ struct FurSource {
     std::array<float, 2> shift;  // of the texture on the model
     bool vertexColor;
     std::array<float, 3> color;  // the rest of the material does this to the texture
+    std::vector<uint8_t> bare;   // pixels that the style leaves out, found by grow_fur: 1 skin, 2 partings
 };
-std::shared_ptr<Fur> grow_fur(const FurRule& rule, const FurSource& source);
+std::shared_ptr<Fur> grow_fur(const FurRule& rule, FurSource source);
 uint32_t strand_count(const Fur& fur);
 
 // The draw type's callback, on the render worker.

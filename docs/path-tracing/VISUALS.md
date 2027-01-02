@@ -165,6 +165,8 @@ grow fur, on which parts, and how long, thick, dense and combed it is, so anothe
   light's true direction. Before, such triangles stayed bright in the shade of trees and walls.
 - The story characters, done the same way: Telma, Shad, Auru, Luda, Barnes, the doctor, Falbi, Iza, Agitha, Impaz and Ganondorf. Curls
   (Iza, Barnes) stay painted, as strands would straighten them. Barnes, Impaz, Talo and Midna have not been seen in the game yet.
+- Telma's braids: plaited on the picture (`braids`), with the painted hairline. `red` and `parting` in fur.txt keep strands off skin
+  and partings. Only her loose locks have strands.
 - Open: some strands show over Ashei's metal hair band; the townspeople, Gorons, Zoras, Yeto and Yeta, the postman, soldiers, sages and
   enemies; frame times with a crowd of people with strands.
 - Characters have several materials side by side on one picture. `PARTS` in the tool says which is where, for Epona, Ilia, Zelda and Midna.

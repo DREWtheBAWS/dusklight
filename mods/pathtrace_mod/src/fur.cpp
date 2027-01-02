@@ -207,6 +207,14 @@ const FurArea* area_at(const FurRule& rule, const FurSource& source, float x, fl
 // How long fur is at a pixel of the texture, 0 where none grows.
 float length_at(const FurRule& rule, const FurSource& source, float x, float y) {
     const FurArea* area = area_at(rule, source, x, y);
+    if (!source.bare.empty()) {
+        const int px = std::clamp(static_cast<int>(x), 0, static_cast<int>(source.width) - 1);
+        const int py = std::clamp(static_cast<int>(y), 0, static_cast<int>(source.height) - 1);
+        const uint8_t bare = source.bare[static_cast<size_t>(py) * source.width + px];
+        if (bare == 1 || (bare == 2 && (area == nullptr || !area->whole))) {
+            return 0.0f;
+        }
+    }
     if (area == nullptr) {
         return !rule.areas.empty() && rule.areas.front().grows ? 0.0f : 1.0f;
     }
@@ -284,6 +292,33 @@ std::vector<float> blurred(const std::vector<float>& image, int width, int heigh
         std::swap(from, to);
     }
     return from;
+}
+
+// Pixels where the style lets nothing grow: skin, and the partings between braids.
+std::vector<uint8_t> find_bare(const FurSource& source, const FurStyle& style) {
+    const int w = static_cast<int>(source.width);
+    const int h = static_cast<int>(source.height);
+    const size_t size = source.width * static_cast<size_t>(source.height);
+    const float scale = style.size > 0.0f ? static_cast<float>(source.width) / style.size : 1.0f;
+    std::vector<float> channels[3];
+    for (int c = 0; c < 3; ++c) {
+        channels[c].resize(size);
+        for (size_t i = 0; i < size; ++i) {
+            channels[c][i] = source.rgba[i * 4 + c] / 255.0f;
+        }
+        channels[c] = blurred(channels[c], w, h, 0.6f * scale);
+    }
+    std::vector<float> light(size);
+    for (size_t i = 0; i < size; ++i) {
+        light[i] = 0.3f * channels[0][i] + 0.59f * channels[1][i] + 0.11f * channels[2][i];
+    }
+    const std::vector<float> around = blurred(light, w, h, 2.6f * scale);
+    std::vector<uint8_t> bare(size);
+    for (size_t i = 0; i < size; ++i) {
+        const bool skin = light[i] > 0.18f && channels[0][i] < style.red * channels[1][i];
+        bare[i] = skin ? 1 : light[i] < style.parting * around[i] ? 2 : 0;
+    }
+    return bare;
 }
 
 Lines find_lines(const FurSource& source, float fine) {
@@ -427,6 +462,10 @@ void load_fur_rules(const std::string& text, std::string& error) {
                     area.below = std::strtof(word.c_str() + 6, nullptr);
                 } else if (word.starts_with("wide=")) {
                     area.wide = std::strtof(word.c_str() + 5, nullptr);
+                } else if (word.starts_with("share=")) {
+                    area.share = std::strtof(word.c_str() + 6, nullptr);
+                } else if (word == "whole") {
+                    area.whole = true;
                 } else if (std::sscanf(word.c_str(), "way=%f,%f", &x, &y) == 2) {
                     const float size = std::max(std::hypot(x, y), 1e-6f);
                     area.way = {x / size, y / size};
@@ -458,7 +497,8 @@ void load_fur_rules(const std::string& text, std::string& error) {
                 {"uneven", &s.uneven}, {"dark", &s.dark}, {"bright", &s.bright},
                 {"outward", &s.outward}, {"follow", &s.follow}, {"lift", &s.lift},
                 {"loose", &s.loose}, {"fill", &s.fill},
-                {"early", &s.early}, {"paint", &s.paint}, {"fine", &s.fine}, {"size", &s.size}};
+                {"early", &s.early}, {"paint", &s.paint}, {"fine", &s.fine}, {"size", &s.size},
+                {"red", &s.red}, {"parting", &s.parting}};
             const auto it = std::find_if(std::begin(numbers), std::end(numbers),
                 [&](const auto& entry) { return name == entry.first; });
             if (it != std::end(numbers)) {
@@ -777,7 +817,7 @@ private:
 
 }  // namespace
 
-std::shared_ptr<Fur> grow_fur(const FurRule& rule, const FurSource& source) {
+std::shared_ptr<Fur> grow_fur(const FurRule& rule, FurSource source) {
     auto fur = std::make_shared<Fur>();
     fur->style = rule.style;
     const FurStyle& style = rule.style;
@@ -785,6 +825,10 @@ std::shared_ptr<Fur> grow_fur(const FurRule& rule, const FurSource& source) {
         source.indices.empty())
     {
         return fur;
+    }
+
+    if (style.red > 0.0f || style.parting > 0.0f) {
+        source.bare = find_bare(source, style);
     }
 
     // Only the points this shape uses, numbered again.
@@ -895,6 +939,10 @@ std::shared_ptr<Fur> grow_fur(const FurRule& rule, const FurSource& source) {
             if (!rule.areas.empty()) {
                 const float ax = x + spread(random) * 1.5f;
                 length = length_at(rule, source, ax, y + spread(random) * 1.5f);
+                const FurArea* area = area_at(rule, source, x, y);
+                if (area != nullptr && area->share < 1.0f && any(random) > area->share) {
+                    continue;
+                }
             }
             if (length <= 0.0f) {
                 continue;

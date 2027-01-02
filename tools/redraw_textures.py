@@ -2005,8 +2005,68 @@ def hand(s):
     return r
 
 
+def braids(s, rough=0.62, long=1.9):
+    """Many thin braids close to the head: each is plaited along its way, the partings between them are deep, and the skin
+    below begins at a clear hairline. long: from one crossing to the next, in pixels of the original."""
+    k, px, n = s.scale, s.px, 16
+    rgb = s.rgba[..., :3]
+    # Hair is redder than skin.
+    red = blur(pad_source(rgb, s.wraps, n), 0.5)
+    red = red[..., 0] / np.maximum(red[..., 1], 0.02)
+    dark = smooth(0.24, 0.16, blur(luma(pad_source(rgb, s.wraps, n)), 0.5))
+    mine = np.clip(np.maximum(smooth(1.26, 1.40, red), dark), 0, 1)
+    mine = np.maximum(mine, smooth(0.70, 0.80, blur(mine, 2.5)))[n:-n, n:-n]  # without holes
+    line = s.shape_of(mine)
+    # Skin must not bleed into the braids, nor the other way round.
+    inner, outer = s.rgba.copy(), s.rgba.copy()
+    fill_in(inner, mine < 0.6)
+    fill_in(outer, mine > 0.1)
+    source = pad_source(inner[..., :3], s.wraps, n)
+    tx, ty, _, _ = flow(source, 0.8, 2.5)
+    # From the parting to the tips, which is down and a little to the right on the picture.
+    side = np.where(tx * 0.3 + ty < 0, -1, 1)
+    tx, ty = tx * side, ty * side
+    l = luma(along(source, tx, ty, 5, 0.8))
+    ridge = blur(l, 0.6) - blur(l, 2.6)
+    ridge = ridge / np.sqrt(blur(ridge * ridge, 7) + 1e-6)
+    # How far along its braid each place is: what has the directions as its slope.
+    way = np.zeros(l.shape, np.float32)
+    gx, gy = np.pad(tx, 1, mode="edge"), np.pad(ty, 1, mode="edge")
+    flux = (gx[1:-1, 2:] - gx[1:-1, :-2] + gy[2:, 1:-1] - gy[:-2, 1:-1]) / 2
+    for _ in range(4000):
+        p = np.pad(way, 1, mode="edge")
+        # At the rim it goes on the way it does inside.
+        p[0], p[-1] = p[0] - gy[0], p[-1] + gy[-1]
+        p[:, 0], p[:, -1] = p[:, 0] - gx[:, 0], p[:, -1] + gx[:, -1]
+        way = (p[1:-1, 2:] + p[1:-1, :-2] + p[2:, 1:-1] + p[:-2, 1:-1] - flux) / 4
+
+    def full(a):
+        return s.crop(enlarge(a.astype(np.float32), k), n)
+    ridge, fx, fy = full(ridge), full(tx), full(ty)
+    top = smooth(-1.0, 0.9, ridge)
+    # Across a braid: 0 in the middle, to one side and the other up to 1 in the partings.
+    gy, gx = np.gradient(ridge)
+    slope = gy * fx - gx * fy
+    across = np.arctan2(-slope / np.sqrt(blur(slope * slope, 7 * k) + 1e-9), ridge) / np.pi
+    # Strands come from both sides in turn, down to the middle, and dip under each other there.
+    right = smooth(-0.06, 0.06, across)
+    way = full(way) / long + 0.9 * np.abs(across)
+    bulge = mix(np.abs(np.sin(np.pi * way)), np.abs(np.sin(np.pi * (way + 0.5))), right) ** 0.7
+    fine = along(noise(s.shape, s.seed + 1, 5, 1.2, 0.0), fx, fy, 9, 1.5)
+    fine = np.clip(fine / fine.std(), -2, 2)
+    shade = (0.50 + 0.54 * top) * (0.58 + 0.50 * bulge) * (1 + 0.06 * fine)
+    color = full(blur(source, 1.3)) * 1.08 * shade[..., None]
+    # Single hairs at the hairline, and no step up to the braids there.
+    hairy = smooth(0.25, 0.85, blur(line, 0.35 * k) + 0.16 * fine)
+    top = top * smooth(0.5, 1.0, blur(line, 0.9 * k))
+    r = Result(color, (top * 2.6 + bulge * top * 1.5 + fine * 0.1) * px, rough + 0.15 * (1 - top))
+    below = s.part(0, 0, s.size[0], s.size[1])
+    below.rgba = outer
+    return paste(skin(below, pore=0.3), r, hairy)
+
+
 KINDS = {
-    "hand": hand, "skin": lambda s: skin(s, pore=0.3), "face": lambda s: eyelid(s, 0.3), "coat": coat, "cloth": cloth, "silk": silk, "stitched": stitched, "fine": lambda s: cloth(s, 0.8, 3.5), "leather": leather, "fur": fur,
+    "braids": braids, "hand": hand, "skin": lambda s: skin(s, pore=0.3), "face": lambda s: eyelid(s, 0.3), "coat": coat, "cloth": cloth, "silk": silk, "stitched": stitched, "fine": lambda s: cloth(s, 0.8, 3.5), "leather": leather, "fur": fur,
     "hair": lambda s: hair(s, dark_gaps=False), "metal": worn_metal, "plate": lambda s: worn_metal(s, 0.34, 1.3), "plain": plain,
     "stone": lambda s: carving(s, "stone", depth=1.2, rough=0.55, smallest=5, faint=0.8),
 }
@@ -2089,11 +2149,11 @@ ORDON = ("bou", "uri", "taro", "maro", "besu", "kolin", "jaga", "hanjo", "sera",
 PARTS.update({
     "the_body": ("stitched", [
         ("skin", box(0, 95, 142, 132)), ("skin", box(100, 37, 142, 100)), ("skin", box(133, 216, 163, 256)),
-        ("skin", [(166, 62), (215, 62), (175, 77), (166, 77)]), ("plain", [(0, 0), (100, 0), (100, 37), (140, 37), (135, 60), (110, 80),
-                 (100, 105), (60, 125), (0, 120)]),
-        ("plain", box(116, 0, 166, 75)), ("leather", box(138, 94, 256, 216)), ("leather", box(163, 200, 256, 256)),
+        ("skin", [(166, 62), (215, 62), (175, 77), (166, 77)]), ("braids", box(0, 0, 142, 127)),
+        ("plain", box(116, 0, 142, 38)), ("plain", box(142, 0, 166, 75)),
+        ("leather", box(138, 94, 256, 216)), ("leather", box(163, 200, 256, 256)),
         ("metal", box(86, 113, 135, 128)), ("metal", box(108, 92, 118, 104)), ("metal", box(120, 97, 134, 122)),
-                 ("metal", box(99, 0, 117, 37))]),
+        ("metal", box(99, 0, 117, 37))]),
     "shad_body": ("stitched", [
         ("hair", box(0, 0, 87, 136)), ("hair", box(75, 124, 143, 218)), ("leather", box(181, 200, 256, 256)),
         ("metal", box(211, 0, 256, 98)), ("metal", box(185, 90, 218, 136))]),
