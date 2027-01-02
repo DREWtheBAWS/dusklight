@@ -128,6 +128,8 @@ enum DlssMode : uint32_t {
 };
 
 // Mirrors cbuffer Frame in res/common.hlsl.
+constexpr uint32_t kMaxMistMovers = 24;
+
 struct FrameConstants {
     float worldFromProj[16];  // column-major
     float projFromWorld[16];
@@ -178,6 +180,17 @@ struct FrameConstants {
     uint32_t jitter[2];     // which screen pixel of each light pixel is traced this frame
     float look;  // how strongly the picture is graded, 0 = not at all
     float fog;   // how thick it is, 0 = none
+    // Fog on the ground, see mist.hlsl.
+    float fogTint[3];     // of all fog
+    float mistHeight;     // 0 = none
+    float mistCenter[3];  // the player's feet
+    float mistThickness;
+    int32_t mistCell[2];        // of the grid, in its middle
+    int32_t mistCellBefore[2];  // in the last frame
+    float mistWind[2];
+    float mistStep;  // seconds since the last frame
+    uint32_t mistMovers;
+    float movers[2 * kMaxMistMovers][4];  // position and radius, speed and height
 };
 static_assert(sizeof(FrameConstants) % 16 == 0);
 

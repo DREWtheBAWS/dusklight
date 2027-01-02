@@ -31,6 +31,7 @@
 #include "mods/svc/resource.h"
 #include "mods/svc/ui.h"
 
+#include "air.hpp"
 #include "dev.hpp"
 #include "fur.hpp"
 #include "materials.hpp"
@@ -110,6 +111,7 @@ struct Options {
     Option fur{"fur"};
     Option shafts{"shafts"};
     Option fog{"fog"};
+    Option groundFog{"groundFog"};
     Option particles{"particles"};
     Option reuse{"reuse"};
     Option debugView{"debugView"};
@@ -232,6 +234,9 @@ void load_materials() {
         pt::load_material_rules(text, error);
     } else {
         error = "materials.txt is missing";
+    }
+    if (load_text("air.txt", text)) {
+        pt::load_air_rules(text, error);
     }
     if (load_text("fur.txt", text)) {
         pt::load_fur_rules(text, error);
@@ -937,6 +942,7 @@ void on_scene_begin(ModContext*, const GfxStageContext* stage, void*) {
     c.debugView = static_cast<uint32_t>(get_int(g_options.debugView, 0, 0, 13));
     fill_camera(*frame, camera);
     fill_lighting(*frame);
+    pt::fill_air(c, static_cast<float>(get_int(g_options.groundFog, 100, 0, 300)) / 100.0f);
     c.gloss = get_bool(g_options.reflections, true) ? 1 : 0;
     c.reuse = get_bool(g_options.reuse, true) ? 1 : 0;
     apply_realism(*frame);
@@ -1198,6 +1204,9 @@ ModResult build_controls_tab(
     add_number(left, "Fog", g_options.fog, 0, 400, 10, "%",
         "Air that shows the light in it: sunbeams between leaves, halos around lamps, mist low over "
         "the ground. Thicker in the morning, in the evening and in rain.");
+    add_number(left, "Ground Fog", g_options.groundFog, 0, 300, 10, "%",
+        "Low fog in woods, dungeons and other damp places, which gets out of the way of whoever "
+        "walks through it.");
     add_toggle(left, "Reuse Light Samples", g_options.reuse,
         "Pixels remember which lamps reached them and pick those more often. Less noise where "
         "walls block some of the lamps.");
@@ -1277,6 +1286,7 @@ MOD_EXPORT ModResult mod_initialize(ModError* error) {
         !register_bool(g_options.autoExposure, true) ||
         !register_bool(g_options.reflections, true) ||
         !register_bool(g_options.materials, true) || !register_bool(g_options.fur, true) || !register_int(g_options.shafts, 100) || !register_int(g_options.fog, 100) ||
+        !register_int(g_options.groundFog, 100) ||
         !register_bool(g_options.particles, true) || !register_bool(g_options.reuse, true) ||
         !register_int(g_options.debugView, 0))
     {

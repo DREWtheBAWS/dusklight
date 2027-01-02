@@ -1,0 +1,43 @@
+# The mood of the air in each area. Read when the game starts, and by the "reload" command of the dev file.
+#
+# <area> <room> [night] [<word> <value>]...
+#   area    name of the game's stage, * stands for anything: D_MN05* is the Forest Temple with its boss rooms
+#   room    a number, or * for all of them
+#   night   only from 19:00 to 5:30; such a line has to stand above the one for the day
+#
+#   fog 100          haze, sunbeams and glow around lamps in percent, on top of the setting. 0 is clear air
+#   tint 1 1 1       color of all of it: red, green, blue; 1 leaves the light as it is
+#   ground 60        fog lying on the ground, this high. Link's knee is at 45, their waist at 85. 0 is none
+#   thick 100        how much the ground fog hides, in percent
+#   wind 6 2         how fast it drifts, along x and z
+#
+# The first line that fits counts. Areas without a line have fog 100 and nothing on the ground.
+
+# Woods
+F_SP108* * night    fog 110  ground 75  thick 110  tint 0.75 0.95 1.3  wind 7 3
+F_SP108* *          ground 50  thick 70   wind 7 3
+F_SP117* * night    fog 110  ground 80  thick 120  tint 0.75 0.95 1.3  wind 5 2
+F_SP117* *          ground 65  thick 100  wind 5 2
+
+# Ordon: the spring, and the village at night
+F_SP104* * night    ground 42  thick 40  tint 0.9 1.0 1.1
+F_SP104* *          ground 35  thick 35
+F_SP103* * night    ground 40  thick 50  tint 0.9 1.0 1.1
+
+# Water: Lake Hylia, Zora's Domain, the fishing hole
+F_SP115* * night    ground 55  thick 80  wind 14 5
+F_SP113* *          ground 35  thick 50  wind 10 4
+F_SP127* *          ground 35  thick 50  wind 8 3
+
+# Kakariko's graveyard, and Hyrule Field at night
+F_SP111* * night    fog 120  ground 70  thick 110  tint 0.9 1.05 1.0  wind 4 2
+F_SP111* *          ground 45  thick 70  wind 4 2
+F_SP121* * night    ground 45  thick 50  wind 15 6
+F_SP122* * night    ground 45  thick 50  wind 15 6
+
+# Dungeons: Forest Temple, Lakebed Temple, Arbiter's Grounds, Snowpeak Ruins, the sewers
+D_MN05* *           ground 60  thick 90   tint 1.1 1.0 0.65  wind 4 2
+D_MN01* *           ground 50  thick 80   wind 6 2
+D_MN10* *           ground 60  thick 110  wind 3 1
+D_MN11* *           ground 40  thick 70   tint 0.95 1.0 1.1  wind 6 3
+R_SP107* *          ground 42  thick 45   tint 0.7 0.75 0.8  wind 4 2

@@ -121,7 +121,7 @@ Lit lightFor(uint2 p) {
 // and how much of the surface shows through it.
 float3 shaftsFor(uint2 p, out float4 fog) {
     fog = float4(0, 0, 0, 1);
-    if (Shafts <= 0 && Fog <= 0) {
+    if (Shafts <= 0 && Fog <= 0 && MistHeight <= 0) {
         return 0;
     }
     float4 fogSum = float4(0, 0, 0, 1e-5);
@@ -146,7 +146,7 @@ float3 shaftsFor(uint2 p, out float4 fog) {
             weights += w;
         }
     }
-    if (Fog > 0) {
+    if (Fog > 0 || MistHeight > 0) {
         fog = fogSum / weights;
     }
     return (SunColor * sum + glow) * (Shafts / weights);
@@ -256,7 +256,7 @@ void main(uint3 id : SV_DispatchThreadID) {
             const float fog = saturate((clip.w - FogStart) / (FogEnd - FogStart));
             result = lerp(result, FogColor, fog);
         }
-        if (Shafts > 0 || Fog > 0) {
+        if (Shafts > 0 || Fog > 0 || MistHeight > 0) {
             float4 fog;
             const float3 beams = shaftsFor(id.xy, fog);
             result = toGamma(throughFog(toLinear(result), fog) + beams);

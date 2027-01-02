@@ -9,6 +9,7 @@ add_mod(pathtrace_mod
     FEATURES game webgpu fmt
     SOURCES  src/mod.cpp src/scene.cpp src/dev.cpp src/gx_texture.cpp src/renderer.cpp
              src/particles.cpp src/translucents.cpp src/dlss.cpp src/materials.cpp src/fur.cpp
+             src/air.cpp
     MOD_JSON mod.json
     RES_DIR  res
 )

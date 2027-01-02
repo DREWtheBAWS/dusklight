@@ -31,10 +31,12 @@ constexpr uint32_t kHeapSize = 32768;
 constexpr uint32_t kFixedDescriptors = 40;  // screen textures; bindless resources come after
 constexpr uint32_t kInputBase = 0;          // color, depth, normal SRVs
 constexpr uint32_t kOutputBase = 3;         // output UAV followed by the internal images
-constexpr uint32_t kImageCount = 32;
+constexpr uint32_t kImageCount = 35;
+constexpr uint32_t kMistImage = 25;        // two of them, and the ground
+constexpr uint32_t kMistCells = 512;       // as in mist.hlsli
 constexpr uint32_t kReflectionImage = 15;  // shared with the game's renderer
 // What DLSS reads and, last, writes. Only exist while it runs.
-constexpr uint32_t kDlssImages = 25;
+constexpr uint32_t kDlssImages = 28;
 constexpr DXGI_FORMAT kDlssFormats[] = {
     DXGI_FORMAT_R16G16B16A16_FLOAT,  // light
     DXGI_FORMAT_R16G16B16A16_FLOAT,  // normal and roughness
@@ -159,6 +161,7 @@ enum PassId {
     PassResolve,
     PassReflect,
     PassShafts,
+    PassMist,
     PassProbes,
     PassGuides,
     PassCount
@@ -207,6 +210,8 @@ struct Renderer::Impl {
     std::array<ComPtr<ID3D12Resource>, kImageCount> images;
     std::vector<Light> lastLights;
     bool historyValid = false;
+    bool mistFresh = true;  // nothing in its images yet
+    uint32_t mistIndex = 0;  // the one of its two images that counts
     uint32_t lightScale = 1;  // of the last frame
     Dlss dlss;
     uint32_t dlssMode = DlssOff;  // of the last frame
@@ -440,6 +445,7 @@ struct Renderer::Impl {
             !compile("resolve.hlsl", mainRoot.Get(), next[PassResolve], error) ||
             !compile("reflect.hlsl", mainRoot.Get(), next[PassReflect], error) ||
             !compile("shafts.hlsl", mainRoot.Get(), next[PassShafts], error) ||
+            !compile("mist.hlsl", mainRoot.Get(), next[PassMist], error) ||
             !compile("probes.hlsl", mainRoot.Get(), next[PassProbes], error) ||
             !compile("guides.hlsl", mainRoot.Get(), next[PassGuides], error) ||
             !compile("skin.hlsl", skinRoot.Get(), nextSkin, error))
@@ -740,6 +746,14 @@ struct Renderer::Impl {
             if (i == kReflectionImage) {
                 device->CreateUnorderedAccessView(reflection.resource.Get(), nullptr, nullptr,
                     cpu_descriptor(kOutputBase + 1 + i));
+            } else if (i >= kMistImage && i < kMistImage + 3) {
+                // The height of the ground needs the precision.
+                const DXGI_FORMAT numbers = i == kMistImage + 2 ? DXGI_FORMAT_R32G32B32A32_FLOAT :
+                                                                  DXGI_FORMAT_R16G16B16A16_FLOAT;
+                if (!create_image(i, numbers, kMistCells, kMistCells)) {
+                    return false;
+                }
+                mistFresh = true;
             } else if (!create_image(i, DXGI_FORMAT_R16G16B16A16_FLOAT, width, height)) {
                 return false;
             }
@@ -1260,6 +1274,9 @@ struct Renderer::Impl {
         const uint32_t shaftScale =
             static_cast<uint64_t>(width) * height > kFullBounceMaxPixels ? 4 : 2;
         frame.constants.shaftScale = shaftScale;
+        if (std::exchange(mistFresh, false)) {
+            std::ranges::fill(frame.constants.mistCellBefore, 1 << 20);
+        }
         frame.constants.historyValid = frame.constants.historyValid != 0 && historyValid ? 1 : 0;
         frame.constants.size[0] = width;
         frame.constants.size[1] = height;
@@ -1314,6 +1331,8 @@ struct Renderer::Impl {
                 list->Dispatch((a + 7) / 8, 1, 1);
             } else if (pass == PassBounce) {
                 list->Dispatch((lightWidth / stride + 8) / 8, (lightHeight + 7) / 8, 1);
+            } else if (pass == PassMist) {
+                list->Dispatch(kMistCells / 8, kMistCells / 8, 1);
             } else if (pass == PassShafts) {
                 const uint32_t group = 8 * shaftScale;
                 list->Dispatch((width + group - 1) / group, (height + group - 1) / group, 1);
@@ -1326,8 +1345,17 @@ struct Renderer::Impl {
         };
         dispatch(PassTrace);
         dispatch(PassBounce);
-        if (frame.constants.shafts > 0.0f || frame.constants.fog > 0.0f) {
-            dispatch(PassShafts);
+        if (frame.constants.mistHeight > 0.0f) {
+            constexpr uint32_t kSteps[] = {0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2};
+            for (const uint32_t step : kSteps) {
+                dispatch(PassMist, mistIndex, step);
+                mistIndex ^= 1;
+            }
+        }
+        if (frame.constants.shafts > 0.0f || frame.constants.fog > 0.0f ||
+            frame.constants.mistHeight > 0.0f)
+        {
+            dispatch(PassShafts, mistIndex);
         }
         if (const auto count = static_cast<uint32_t>(points.size()); count > 0) {
             transition(probeBuffer.resource.Get(), D3D12_RESOURCE_STATE_COMMON,

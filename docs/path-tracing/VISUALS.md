@@ -244,6 +244,19 @@ Andre found the lighting flat and asked for air like in Red Dead Redemption 2: l
 Setting "Fog", dev file `fog N`. About 1.5 ms per frame at 1216x896 with textures being redrawn at the same time. The sun doesn't reach into houses in the game, so
 their windows throw no beams.
 
+### Fog on the ground, and the air of each area
+
+`res/air.txt` sets the air per area and room, for the whole day or the night only: how strong the fog is, its color, and the height, thickness and drift of
+fog lying on the ground. Changes show after `reload` in the dev file. `ground N` and `thick N` there try out values. Andre wants effects as tools
+like this one, so the look stays a creative choice.
+
+The ground fog (`mist.hlsl`) is a flat fluid on a grid of 512 x 512 cells of 10 units around the player:
+- Rays down find the ground. Fog lies from a smoothed level of it, so it pools around steps instead of sitting on them.
+- Characters, enemies, the sword and anything that moves push it (`fill_movers` in `air.cpp`). Twelve rounds of evening out the pressure and a little added
+  spin turn that into trails and curls. It fills up again within about ten seconds.
+- `mistAlong` in `shafts.hlsl` looks it up at 28 points per view ray and lights one of them per frame with sun, sky and a lamp, all with shadows.
+- It doesn't know walls: fog pushed against one slides through. Water counts as ground.
+
 ## Budget
 
 - Video memory: four times the size with color, normal and packed roughness maps, compressed (BC7), is about 8 GB for the whole game, but only around 250 MB

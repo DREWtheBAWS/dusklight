@@ -1,4 +1,5 @@
 #include "paths.hlsli"
+#include "mist.hlsli"
 
 // Light caught by the air between the camera and what it sees: sunbeams under trees and in doorways, and
 // the glow around lamps.
@@ -82,7 +83,7 @@ static const float kFogReach = 9000;       // traced this far, a plain guess fro
 static const float kHaze = 1 / 42000.0;    // part of the light lost per unit of distance
 static const float kMist = 1 / 6000.0;     // more, right above the ground
 static const float kMistHeight = 130;
-static const float kIndoors = 2;           // rooms are small, so their air is thicker
+static const float kIndoors = 1.5;         // rooms are small, so their air is thicker
 static const float kSkyLayer = 2200;       // how high the haze reaches
 static const float kAround = 0.17;         // light from all sides
 static const float kSun = 0.16;
@@ -95,7 +96,7 @@ float3 fogTint() {
     const float3 c = toLinear(FogColor);
     const float level = luma(c);
     // Less of it under the sun, whose light has the color of the hour already.
-    return lerp(1, level > 0.002 ? min(c / level, 2.5) : 1, SunBeams ? 0.15 : 0.5);
+    return FogTint * lerp(1, level > 0.002 ? min(c / level, 2.5) : 1, SunBeams ? 0.15 : 0.5);
 }
 
 // Never brighter than a well lit wall, however strong the lamps of a place are.
@@ -144,6 +145,71 @@ float banks(float3 p) {
     const float a = wave((p + drift) / float3(420, 300, 420));
     const float b = wave((p.zyx + 1.6 * drift) / float3(150, 110, 150));
     return saturate(0.5 + 0.38 * a + 0.2 * b) * 2;
+}
+
+// Fog on the ground. PassA = which image of mist.hlsl counts.
+static const uint kMistSteps = 28;
+static const float kMistReach = 2500;
+
+// How much fog there is in the grid, and how high the ground is.
+float2 mistCellAt(int2 cell) {
+    if (!inWindow(cell, MistCell)) {
+        return float2(0, kNoGround);
+    }
+    const uint2 p = texelOf(cell);
+    return float2(Img[IMG_MIST + PassA][p].z, Img[IMG_GROUND][p].z);
+}
+
+float mistAt(float3 pos) {
+    const float2 at = pos.xz / kCell - 0.5;
+    const int2 base = int2(floor(at));
+    const float2 f = at - base;
+    const float2 mixed = lerp(lerp(mistCellAt(base), mistCellAt(base + int2(1, 0)), f.x),
+        lerp(mistCellAt(base + int2(0, 1)), mistCellAt(base + int2(1, 1)), f.x), f.y);
+    const float high = pos.y - mixed.y;
+    if (high < -30 || high > 2 * MistHeight) {
+        return 0;
+    }
+    // Ragged on top: higher where there is more of it.
+    const float top = MistHeight * (0.25 + 1.1 * mixed.x);
+    const float edge = smoothstep(kMistReach, 0.7 * kMistReach, distance(pos.xz, MistCenter.xz));
+    return mixed.x * edge * smoothstep(top, 0.15 * top, high);
+}
+
+float4 mistAlong(float3 view, float full) {
+    const float reach = min(full, distance(Eye, MistCenter) + kMistReach);
+    const float shift = rnd();
+    float through = 1;
+    float last = 0;
+    float chosen = 0;
+    float total = 0;
+    for (uint i = 0; i < kMistSteps; ++i) {
+        const float end = reach * pow((i + 1.0) / kMistSteps, 1.5);
+        const float t = lerp(last, end, shift);
+        const float lost = 1 - exp(-mistAt(Eye + view * t) * smoothstep(20, 120, t) * MistThickness * (end - last) / 75);
+        last = end;
+        const float w = through * lost;
+        total += w;
+        if (w > 0 && rnd() * total < w) {
+            chosen = t;
+        }
+        through *= 1 - lost;
+    }
+    if (total < 0.002) {
+        return float4(0, 0, 0, 1);
+    }
+    // One point stands for all, which evens out over the frames.
+    const float3 pos = Eye + view * chosen + float3(0, 8, 0);
+    float3 light = 0.9 * Ambient;
+    const float3 up = cosineDirection(float3(0, 1, 0), rnd2());
+    if (!occluded(pos, up, 1e5, MASK_ROOM)) {
+        light += 0.9 * skyRadiance(up);
+    }
+    if (SunBeams && !occluded(pos, coneDirection(SunDir, SunAngle, rnd2()), SunRange)) {
+        light += 3 * sunInFog(view);
+    }
+    light += lampInFog(pos);
+    return float4(softLimit(light * fogTint()) * total, through);
 }
 
 // Light towards the eye in rgb, and the part of what is behind that still shows.
@@ -226,6 +292,10 @@ void main(uint3 id : SV_DispatchThreadID) {
 
     float3 glow = lampGlow(view, full);
     float4 fog = Fog > 0 ? fogAlong(view, full) : float4(0, 0, 0, 1);
+    if (MistHeight > 0) {
+        const float4 mist = mistAlong(view, full);
+        fog = float4(mist.rgb + mist.a * fog.rgb, fog.a * mist.a);
+    }
 
     // Reprojects the middle of the lit air, and compares how far the view goes there.
     float length = 1;
@@ -258,7 +328,8 @@ void main(uint3 id : SV_DispatchThreadID) {
             length = min(sum.y / weights + 1, kMaxHistory);
             scatter = lerp(sum.x / weights, scatter, 1 / length);
             glow = lerp(glowSum / weights, glow, 1 / length);
-            fog = lerp(fogSum / weights, fog, 1 / length);
+            // Fog on the ground flows, and would smear.
+            fog = lerp(fogSum / weights, fog, 1 / (MistHeight > 0 ? min(length, 12) : length));
         }
     }
     Img[cur][id.xy] = float4(scatter, reach, length, 0);
