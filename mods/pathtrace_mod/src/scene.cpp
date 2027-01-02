@@ -1180,7 +1180,15 @@ Geometry make_geometry(const DrawnShape& drawn, const CachedShape& shape, FrameD
                                                   0;
     }
 
-    // The first stage that samples a texture is the base color in nearly every material.
+    // The first stage that samples a texture is the base color in nearly every material. Some add up
+    // their shine first, Zelda's hair for one.
+    JUTNameTab* names = drawn.model != nullptr && drawn.texture == drawn.model->getModelData()->getTexture() ?
+                            drawn.model->getModelData()->getTextureName() :
+                            nullptr;
+    const auto is_shine = [&](u16 texNo) {
+        const char* name = names != nullptr ? names->getName(texNo) : nullptr;
+        return name != nullptr && (name_fits("*spmap*", name) || name_fits("*spenv*", name));
+    };
     const CachedTexture* texture = nullptr;
     J3DTevBlock* tev = material->getTevBlock();
     uint32_t texMap = 0;
@@ -1193,7 +1201,7 @@ Geometry make_geometry(const DrawnShape& drawn, const CachedShape& shape, FrameD
                 continue;
             }
             const u16 texNo = tev->getTexNo(order->getTexMap());
-            if (texNo != 0xFFFF) {
+            if (texNo != 0xFFFF && !is_shine(texNo)) {
                 texture = get_texture(drawn.texture, texNo, frame);
                 if (texture != nullptr) {
                     texMap = order->getTexMap();

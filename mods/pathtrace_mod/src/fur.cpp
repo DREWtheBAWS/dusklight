@@ -187,6 +187,24 @@ float wrapped(float v, uint32_t size, uint32_t mode) {
     return std::clamp(v < n ? v : 2.0f * n - v, 0.0f, n - 0.01f);
 }
 
+// How long fur is at a pixel of the texture, 0 where none grows.
+float length_at(const FurRule& rule, float x, float y) {
+    float length = !rule.areas.empty() && rule.areas.front().grows ? 0.0f : 1.0f;
+    for (const FurArea& area : rule.areas) {
+        if (inside(area.outline, x, y)) {
+            length = area.grows ? area.length : 0.0f;
+        }
+    }
+    return length;
+}
+
+// At a place in pixels: whether the texture is not transparent there.
+bool solid(const FurSource& source, const std::array<float, 2>& at) {
+    const float x = wrapped(at[0] / static_cast<float>(source.width), source.width, source.wrapS);
+    const float y = wrapped(at[1] / static_cast<float>(source.height), source.height, source.wrapT);
+    return source.rgba[(static_cast<size_t>(y) * source.width + static_cast<size_t>(x)) * 4 + 3] >= 128;
+}
+
 Vec3 texture_color(const FurSource& source, float x, float y, int reach) {
     Vec3 sum{};
     int count = 0;
@@ -400,7 +418,7 @@ void load_fur_rules(const std::string& text, std::string& error) {
                 {"tuft", &s.tuft}, {"tuftsize", &s.tuftSize}, {"wild", &s.wild},
                 {"uneven", &s.uneven}, {"dark", &s.dark}, {"bright", &s.bright},
                 {"outward", &s.outward}, {"follow", &s.follow}, {"lift", &s.lift},
-                {"loose", &s.loose}};
+                {"loose", &s.loose}, {"fill", &s.fill}};
             const auto it = std::find_if(std::begin(numbers), std::end(numbers),
                 [&](const auto& entry) { return name == entry.first; });
             if (it != std::end(numbers)) {
@@ -802,14 +820,8 @@ std::shared_ptr<Fur> grow_fur(const FurRule& rule, const FurSource& source) {
             // Edges of areas are ragged.
             float length = 1.0f;
             if (!rule.areas.empty()) {
-                length = rule.areas.front().grows ? 0.0f : 1.0f;
                 const float ax = x + spread(random) * 1.5f;
-                const float ay = y + spread(random) * 1.5f;
-                for (const FurArea& area : rule.areas) {
-                    if (inside(area.outline, ax, ay)) {
-                        length = area.grows ? area.length : 0.0f;
-                    }
-                }
+                length = length_at(rule, ax, y + spread(random) * 1.5f);
             }
             if (length <= 0.0f) {
                 continue;
@@ -830,8 +842,20 @@ std::shared_ptr<Fur> grow_fur(const FurRule& rule, const FurSource& source) {
             strand.lean = signed_half(side * 0.5f) | signed_half(up * 0.5f) << 16;
             if (comb) {
                 const Ground::Place from{static_cast<uint32_t>(i / 3), {weights[0], weights[1], weights[2]}};
-                const std::vector<Ground::Place> places =
+                std::vector<Ground::Place> places =
                     comb->strand(from, style.length * length, any(random), style.loose * any(random));
+                // Locks can be cut out of their texture. Strands end with them.
+                const auto gone = [&](const Ground::Place& p) {
+                    const auto texel = ground.texel(p);
+                    if (style.fill <= 0.0f && !solid(source, texel)) {
+                        return true;
+                    }
+                    return !rule.areas.empty() &&
+                           length_at(rule, wrapped(texel[0] / static_cast<float>(source.width), source.width, source.wrapS),
+                               wrapped(texel[1] / static_cast<float>(source.height), source.height, source.wrapT)) <= 0.0f;
+                };
+                places.erase(places.begin(), std::find_if_not(places.begin(), places.end(), gone));
+                places.erase(std::find_if(places.begin(), places.end(), gone), places.end());
                 // Short ones, on small locks, are finer and stray less.
                 const float part = std::min(static_cast<float>(places.size()) / 15.0f, 1.0f);
                 if (part < 0.33f) {

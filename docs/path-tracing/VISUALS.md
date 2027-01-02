@@ -148,7 +148,10 @@ grow fur, on which parts, and how long, thick, dense and combed it is, so anothe
 - `camera` in the dev file places the camera around the player's head for close-ups, and `clothes` changes the outfit.
 - Left out: strands cast no shadows, as with fur. They only move with the joints.
 - Checked in Ordon by day and at sunset and in a torchlit temple. The magic armor only in its dark state, without rupees.
-- Open: Epona's mane, other characters' hair and skin, a real cutscene.
+- The same hair grows on Epona (mane, forelock, tail, above the hooves), Ilia and Zelda. Strands end where a lock is cut out of its texture. On Zelda they go on over the
+  holes: the original shows the hollow inside of her hair there, which is black with real light.
+- `watch` in the dev file points the camera at any actor, after `spawn` has made one.
+- Open: hair painted into other characters' body textures, other characters' skin and clothes, a real cutscene.
 - **Done when:** a close-up of Link in a cutscene holds up in torchlight and in daylight.
 
 ### V5. Shape
@@ -158,6 +161,8 @@ grow fur, on which parts, and how long, thick, dense and combed it is, so anothe
 
 ### V6. The rest of the game
 - Area by area, most shared textures first. Materials by name do a first pass for everything, then corrections.
+- `tools/read_textures.py` reads every model's textures from your disc image in about ten seconds: 6192, with the names of their materials and where they are
+  used. Nobody has to walk to every place to find them.
 - Order: Ordon and Faron, Forest Temple, Kakariko and Goron Mines, Hyrule Field, the castle town, the other dungeons, twilight last.
 
 ## Budget

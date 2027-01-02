@@ -5,7 +5,7 @@ Nothing is downloaded and no model is involved: layouts and colors come from the
 metal in them is drawn by the code below. What comes out is made from the game's textures, so it stays on your PC.
 
   1. Run the game with the path tracing mod and its dev file set to "dumpTextures 1" and "dump 1". The mod writes
-     what is drawn to <user folder>/mod_data/<mod>/textures.
+     what is drawn to <user folder>/mod_data/<mod>/textures. Or get all of them with read_textures.py.
   2. redraw_textures.py <user folder> [name ...]     names as in RECIPES; all of them when left out
 
 Needs numpy and OpenImageIO. The Python that comes with Blender has both.
@@ -2072,6 +2072,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("user", help="user folder of the game")
     parser.add_argument("names", nargs="*", help="textures to redraw, * stands for anything")
+    parser.add_argument("--archive", help="only textures from this archive, such as */Yelia.arc")
     parser.add_argument("--size", type=int, default=1024, help="longest side, default 1024")
     parser.add_argument("--preview", help="folder for pictures of old, new, and new in a light from the top left")
     parser.add_argument("--jobs", type=int, default=max((os.cpu_count() or 2) - 3, 1))
@@ -2084,9 +2085,17 @@ def main():
         if path:
             os.makedirs(path, exist_ok=True)
     jobs, seen = [], set()
-    with open(os.path.join(folder, "textures.tsv"), encoding="utf-8", errors="replace") as f:
-        for line in f:
-            file, name, _, wrap_s, wrap_t = line.rstrip("\n").split("\t")
+    # What the mod wrote while playing, and what read_textures.py found on the disc.
+    for listed in ("textures.tsv", "disc.tsv"):
+        if not os.path.exists(os.path.join(folder, listed)):
+            continue
+        with open(os.path.join(folder, listed), encoding="utf-8", errors="replace") as f:
+            lines = f.read().splitlines()
+        for line in lines:
+            file, name, _, wrap_s, wrap_t = line.split("\t")[:5]
+            where = (line.split("\t") + [""] * 7)[5]
+            if args.archive and not fnmatch.fnmatchcase(where, args.archive):
+                continue
             if file in seen or recipe_for(name) is None:
                 continue
             if args.names and not any(fnmatch.fnmatchcase(name, n) for n in args.names):

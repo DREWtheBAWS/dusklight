@@ -146,9 +146,24 @@ ykM_body length=15 width=0.4 density=0.8 lie=0.85 droop=0.25 tuft=0.6 tuftsize=1
 #                      tell which end of the lines is the root
 #   lift               how far the topmost strands are off the model
 #   loose              how far they go on past the end of a lock
+#   fill=1             lets them go on over holes in the texture, where the original shows the hollow inside of the hair
 
 # Link, bareheaded and under his cap. Not on the little wedges that hide under his locks.
 bl_hair length=17 width=0.13 density=7 follow=1 lift=0.9 loose=1.8 tuft=0.5 tuftsize=3 wild=0.16 uneven=0.45 dark=0.5 bright=1.2 comb=0,-1,0 outward=1
   off 113,60 128,60 128,80 113,80
 al_hair length=17 width=0.13 density=7 follow=1 lift=0.6 loose=1.8 tuft=0.5 tuftsize=3 wild=0.16 uneven=0.45 dark=0.5 bright=1.2 comb=0,-1,0 outward=1
   off 113,60 128,60 128,80 113,80
+
+# Epona's mane and tail. The buckle in the corner of the picture stays bare.
+hs_hair length=45 width=0.28 density=1.6 follow=1 lift=1.2 loose=5 tuft=0.5 tuftsize=8 wild=0.14 uneven=0.45 dark=0.55 bright=1.05 comb=0,-1,0
+  off 0,0 34,0 34,36 0,36
+hs_tail length=60 width=0.28 density=1.6 follow=1 lift=1.2 loose=6 tuft=0.5 tuftsize=8 wild=0.14 uneven=0.45 dark=0.55 bright=1.05 comb=0,-1,-0.2
+  off 0,116 64,116 64,128 0,128
+
+# Ilia and Zelda
+yelia_hair length=17 width=0.12 density=7 follow=1 lift=0.7 loose=1.5 tuft=0.5 tuftsize=3 wild=0.13 uneven=0.4 dark=0.55 bright=1.1 comb=0,-1,0 outward=1
+  off 136,0 156,0 156,26 136,26
+*zelda_hair length=30 width=0.13 density=7 follow=1 fill=1 lift=0.7 loose=1.5 tuft=0.45 tuftsize=3 wild=0.13 uneven=0.4 dark=0.5 bright=0.78 comb=0,-1,0 outward=1
+# the golden twig in it, and a bit of something else
+  off 94,228 97,240 145,242 197,238 228,208 229,194 216,194 198,210 170,219 145,230
+  off 46,106 56,106 56,118 46,118

@@ -35,6 +35,7 @@ struct FurStyle {
     float follow = 0.0f;
     float lift = 0.5f;   // how far the topmost ones are off the surface
     float loose = 1.0f;  // how far they go on past the end of a lock
+    float fill = 0.0f;   // above 0 they also go on over holes in the texture
 };
 
 // Part of a texture, in its pixels. Without any, fur grows everywhere.

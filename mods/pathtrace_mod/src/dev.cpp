@@ -35,8 +35,9 @@ struct Spawn {
     float side = 0.0f;  // to the right of the view
 } g_spawn;
 
-// Around the player's head.
+// Around the player's head, or that of another actor.
 struct View {
+    int actor = 0;          // process number, 0 is the player
     float distance = 0.0f;  // 0 leaves the camera to the game
     float angle = 0.0f;     // degrees, 0 looks into the face
     float height = 0.0f;    // of the eye over the head
@@ -139,6 +140,8 @@ bool poll() {
             dComIfGs_setSelectEquipShield(dItemNo_HYLIA_SHIELD_e);
         } else if (key == "camera") {
             in >> g_view.distance >> g_view.angle >> g_view.height >> g_view.fov >> g_view.drop;
+        } else if (key == "watch") {
+            in >> g_view.actor;
         } else if (key == "stage") {
             std::string name;
             int point = 0;
@@ -194,6 +197,11 @@ void override_camera(void* raw) {
     const fopAc_ac_c* player = dComIfGp_getPlayer(0);
     if (g_view.distance <= 0.0f || player == nullptr) {
         return;
+    }
+    if (fopAc_ac_c* other = nullptr; g_view.actor != 0 &&
+        fopAcM_SearchByName(static_cast<s16>(g_view.actor), &other) && other != nullptr)
+    {
+        player = other;
     }
     const float angle = player->shape_angle.y * 3.14159265f / 32768.0f + g_view.angle * 3.14159265f / 180.0f;
     cXyz center = player->eyePos;
