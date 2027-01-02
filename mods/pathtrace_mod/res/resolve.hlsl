@@ -149,9 +149,10 @@ float3 shaftsFor(uint2 p) {
 float3 grade(float3 c) {
     static const float kMiddle = 0.33;
     static const float kContrast = 1.2;
+    static const float kHighlights = 1.05;  // more would bleach sunlit ground
     const float l = max(luma(c), 1e-4);
     const float curved = l < kMiddle ? kMiddle * pow(l / kMiddle, kContrast)
-                                     : 1 - (1 - kMiddle) * pow(saturate(1 - l) / (1 - kMiddle), kContrast);
+                                     : 1 - (1 - kMiddle) * pow(saturate(1 - l) / (1 - kMiddle), kHighlights);
     // Black stays readable.
     const float level = lerp(l, curved, smoothstep(0.02, 0.12, l));
     const float3 cool = float3(0.93, 1.0, 1.10);

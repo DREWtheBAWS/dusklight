@@ -191,6 +191,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     const float wet = roomAmbient ? wetAt(pos, n, geoN) : 0;
     const float3 albedo = toLinear(InColor[screenPixel(id.xy)].rgb);
     Material m = {1, 0, 0};
+    float shade = 1;
     if (fur) {
         const bool hair = isHairPixel(screenPixel(id.xy));
         m.roughness = hair ? 0.34 : 0.5;
@@ -200,6 +201,7 @@ void main(uint3 id : SV_DispatchThreadID) {
         Corner c = cornerOf(g, under.primitive, under.corners.bary.yz);
         const float pixelSize = distance(worldAt(uv + float2(0, 1.0 / Size.y), depth), pos);
         m = materialAt(g, c, under.corners, pos, view, pixelSize, max(abs(dot(geoN, view)), 0.05), n);
+        shade = actor ? 1 : paintedShade(g, c, m);
         // The dark parts of painted textures are deep or matte: black fur, soot, joints. An even sheen would turn them
         // gray. Polished black stays as it is.
         m.f0 *= lerp(1, saturate(0.1 + 8 * luma(albedo)), smoothstep(0.35, 0.6, m.roughness));
@@ -225,7 +227,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     for (uint sampleIndex = 0; sampleIndex < Samples; ++sampleIndex) {
         direct += flesh ? sunLightOnFlesh(pos, n, geoN) : sunLight(pos, n, geoN);
     }
-    direct *= response(m, albedo, share, n, view, SunShadeDir, 2 * SunAngle, true);
+    direct *= shade * response(m, albedo, share, n, view, SunShadeDir, 2 * SunAngle, true);
     const float leaf = Look > 0 && !fur && (flags & GEOM_LEAF) != 0 ? leafiness(albedo) : 0;
     if (leaf > 0) {
         direct += leaf * Samples * sunLightThroughLeaf(pos, geoN);

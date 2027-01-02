@@ -223,6 +223,15 @@ Every place now has its rules in `NATURE`, one block for each area. New ways to 
 
 The small text on the gravestones cannot be read. It keeps its shapes.
 
+## Not sharper than real (2027-01-02, checked with captures only)
+
+Andre found sunlit ground and rock oversharpened. Captures with one thing off at a time showed two causes, both fixed in the shading:
+- Fine relief broke sunlight into black and white specks. On rough surfaces the broad shapes stay and the grain keeps a third (`materialAt`).
+- Blotches in the color stayed dark in full sun. They are painted shade, so the sun lights them closer to what is around them (`paintedShade`).
+
+The color grading also bleached bright ground, so its curve is nearly straight up there now. More haze was tried and left out: it bleaches the view towards
+the sun and does nothing for a wall nearby. All of it follows the `look` setting.
+
 ## Budget
 
 - Video memory: four times the size with color, normal and packed roughness maps, compressed (BC7), is about 8 GB for the whole game, but only around 250 MB

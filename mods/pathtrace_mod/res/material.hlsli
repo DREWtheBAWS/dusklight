@@ -88,6 +88,26 @@ float3 mirrorDirection(Material m, float3 albedo, float3 n, float3 view, float2 
     return normalize(t * l.x + b * l.y + n * max(l.z, 0.01));
 }
 
+// Dark blotches and cracks in the color of rough surfaces are shade that was painted in, the original's and ours. Full
+// sun would light them too. How much more of it they get, and bright spots less: 1 is as painted.
+float paintedShade(Geom g, Corner c, Material m) {
+    const float soft = Look * smoothstep(0.55, 0.8, m.roughness) * (1 - m.metal);
+    if (soft <= 0 || g.texture == ~0u || (g.flags & (GEOM_ALPHA_TEST | GEOM_FADE)) != 0) {
+        return 1;
+    }
+    float2 size;
+    Textures[NonUniformResourceIndex(g.texture)].GetDimensions(size.x, size.y);
+    const float2 uv = uvOf(g, c);
+    const uint wrapS = g.flags >> GEOM_WRAP_SHIFT_S;
+    const uint wrapT = g.flags >> GEOM_WRAP_SHIFT_T;
+    // Compares with an eighth of the texture around it, which leaves the picture's own layout alone.
+    const float coarse = max(log2(max(size.x, size.y)) - 3, 0);
+    const float here = luma(toLinear(sampleTexture(g.texture, uv, wrapS, wrapT, max(coarse - 4, 0)).rgb));
+    const float around = luma(toLinear(sampleTexture(g.texture, uv, wrapS, wrapT, coarse).rgb));
+    // A little under, as lifting the dark spots makes the whole brighter.
+    return pow(clamp((around + 0.01) / (here + 0.01), 0.4, 2.5), 0.5 * soft) * lerp(1, 0.86, soft);
+}
+
 // How steep the relief of a surface is at a point, as a new normal, and what it is made of. pixelSize is how wide a pixel
 // is there, slant how much of the surface faces the viewer: at flat angles a pixel covers a long strip of it.
 Material materialAt(Geom g, Corner c, Triangle corners, float3 pos, float3 view, float pixelSize, float slant, inout float3 n) {
@@ -139,7 +159,15 @@ Material materialAt(Geom g, Corner c, Triangle corners, float3 pos, float3 view,
     m.roughness = reflects ? clamp(m.roughness + (map.b - 0.5) * variation, 0.04, 1) : 1;
     m.metal *= map.a;
 
-    float2 slope = (map.xy * 2 - 1) * bump;
+    float2 slope = map.xy * 2 - 1;
+    // On rough ground and rock, grain in full relief breaks sunlight into hard black and white specks, which looks
+    // sharpened. The broad shapes stay, the grain mostly goes.
+    const float soft = Look * smoothstep(0.45, 0.75, m.roughness) * (1 - m.metal);
+    if (soft > 0) {
+        const float2 broad = sampleTexture(g.materialMap, uv, wrapS, wrapT, lod + 2.5).xy * 2 - 1;
+        slope = lerp(slope, broad * 0.95 + (slope - broad) * 0.35, soft);
+    }
+    slope *= bump;
     // Where the texture is mirrored, so is its relief.
     slope.x *= wrapS == 2 && frac(uv.x * 0.5) > 0.5 ? -1 : 1;
     slope.y *= wrapT == 2 && frac(uv.y * 0.5) > 0.5 ? -1 : 1;
