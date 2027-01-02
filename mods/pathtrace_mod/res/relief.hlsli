@@ -4,6 +4,8 @@
 // Parts of the texture's longer side between the highest and the lowest value, as in tools/redraw_textures.py.
 static const float kReliefRange = 0.05;
 
+static const float kDeepest = 9;  // Link is 170 tall
+
 struct Relief {
     Geom g;
     float2 uv;
@@ -42,7 +44,9 @@ bool reliefOf(Geom g, Corner c, Triangle corners, float3 view, float pixelSize, 
     r.lod = clamp(log2(pixelSize * max(size.x, size.y) / max(longest, 1e-4)), 0, 8);
     // Nothing to see in the distance, or where it is hardly wider than a pixel.
     r.deepest = ReliefDepth * kReliefRange * longest;
-    r.deepest = min(r.deepest * smoothstep(1.5, 6, r.deepest / pixelSize), 30);
+    // Large pictures would be cut absurdly deep.
+    r.deepest = kDeepest * (1 - exp(-r.deepest / kDeepest));
+    r.deepest *= smoothstep(1.5, 6, r.deepest / pixelSize);
     return r.deepest > 0.1;
 }
 

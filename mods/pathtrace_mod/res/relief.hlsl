@@ -5,7 +5,7 @@
 // the height map. What belongs there is on the screen already, a little to the side, as the game draws the triangle flat.
 // Writes for every screen pixel the way to that spot, in pixels, and how deep it lies.
 
-static const uint kSteps = 14;
+static const uint kSteps = 18;
 
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
@@ -53,9 +53,21 @@ void main(uint3 id : SV_DispatchThreadID) {
     float deep = 0;
     float gap = below(r, r.uv);
     for (uint i = 1; i <= kSteps && gap > 0; ++i) {
-        const float next = r.deepest * i / kSteps;
-        const float left = below(r, r.uv + way * next) - next;
+        float next = r.deepest * i / kSteps;
+        float left = below(r, r.uv + way * next) - next;
         if (left <= 0) {
+            // It is between the two.
+            for (uint k = 0; k < 4; ++k) {
+                const float between = 0.5 * (deep + next);
+                const float there = below(r, r.uv + way * between) - between;
+                if (there <= 0) {
+                    next = between;
+                    left = there;
+                } else {
+                    deep = between;
+                    gap = there;
+                }
+            }
             deep += (next - deep) * gap / max(gap - left, 1e-4);
             break;
         }
