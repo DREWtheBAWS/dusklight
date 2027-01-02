@@ -23,6 +23,7 @@ import zlib
 import numpy as np
 
 import hylian_letters
+import bc7
 import texture_outlines
 
 MOD = "dev.drewthebaws.pathtrace_mod"
@@ -362,6 +363,7 @@ class Result:
         self.alpha = np.ones(shape, np.float32)
         self.emblem = None  # x0, y0, x1, y1 of a symbol in otherwise new stone
         self.by_hand = False  # parts of it are drawn by hand
+        self.own_outline = False  # the recipe has made alpha already
         self.drawn = False  # follows the shapes of the original, rather than being new stone
 
 
@@ -455,12 +457,13 @@ class Source:
         n *= self.scale
         return a[n:a.shape[0] - n, n:a.shape[1] - n]
 
-    def exact(self, metal=None, smallest=2.5, faint=1.0):
+    def exact(self, metal=None, smallest=2.5, faint=1.0, quick=False):
         """The original with exact outlines: lines and arcs instead of steps. Each place takes its color from pixels of
         the original on its side of the outlines. Second, with metal: where gold is, 0 to 1.
 
         metal: "mixed" looks for what is yellow. A function gets the source and returns where gold is inlaid.
-        smallest: area of the smallest shapes that are only lighter or darker. faint below 1 also follows weaker outlines."""
+        smallest: area of the smallest shapes that are only lighter or darker. faint below 1 also follows weaker outlines.
+        quick: smooth outlines instead of fitted lines and arcs, for what has thousands of specks and no design."""
         n, rim = 6, 16
         k = self.scale
         gold = metal(self) if callable(metal) else None  # may tidy up the original first
@@ -473,7 +476,11 @@ class Source:
         base = np.maximum(blur(l, max(min(self.size) / 18, 4)), 0.03)
         detail = ((l - base) / np.maximum(base, 0.15))[rim:-rim, rim:-rim]
         levels = [faint * level for level in (-0.24, -0.09, 0.09, 0.24)]
-        light = sum(texture_outlines.redraw(detail, level, k, clear=0.10 * faint, smallest=smallest) for level in levels)
+        if quick:
+            field = enlarge(blur(detail, 0.6), k)
+            light = sum(smooth(level - 0.04, level + 0.04, field) for level in levels)
+        else:
+            light = sum(texture_outlines.redraw(detail, level, k, clear=0.10 * faint, smallest=smallest) for level in levels)
         guides = [light * 3]
         if gold is not None:
             guides.append(pad_source(gold, self.wraps, n * k) * 4)
@@ -1487,6 +1494,21 @@ def worn_metal(s, rough=0.32, depth=1.0):
     return Result(color, height + scratches * 0.08 * px, np.clip(rough + 0.08 * stains - 0.08 * np.tanh(detail) + 0.02 * scratches, 0.12, 0.8), 1.0)
 
 
+def iron(s):
+    """Plates, pipes and bars that have stood outside for long. Rust is a crust on the metal, and not metal itself."""
+    r = worn_metal(s, 0.4, 1.1)
+    px = s.px
+    red = (r.color[..., 0] - r.color[..., 2]) / np.maximum(r.color[..., 0], 0.06)
+    spots = noise(s.shape, s.seed + 11, 90 * px, 2 * px, 0.5)
+    rust = smooth(0.35, 0.75, red + 0.16 * spots)
+    grit = noise(s.shape, s.seed + 12, 9 * px, 1.1, 0.2)
+    r.color = r.color * (1 + rust * 0.07 * grit)[..., None]
+    r.height = r.height + rust * grit * 0.5 * px
+    r.rough = np.clip(r.rough + rust * 0.42, 0.1, 0.95)
+    r.metal = 1 - 0.9 * rust
+    return r
+
+
 def box(x0, y0, x1, y1):
     return [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
 
@@ -2065,14 +2087,516 @@ def braids(s, rough=0.62, long=1.9):
     return paste(skin(below, pore=0.3), r, hairy)
 
 
+# ---- nature and village ---------------------------------------------------------------------------
+
+def scatter(shape, x, y, angle, length, width, bend, outline, seed):
+    """Lays many small pieces over each other, the last on top, on something that repeats. All in pixels: where each
+    begins, which way it points, its length, half its width, and how far its end is bent sideways. outline: half the
+    width along the piece, from 0 to 1. Gives the number of the piece at each pixel or -1, how far along it, and how far
+    across, -1 to 1."""
+    h, w = shape
+    who = np.full(h * w, -1, np.int32)
+    far, side = np.zeros(h * w, np.float32), np.zeros(h * w, np.float32)
+    # Pieces of about one size go together, or the largest one would set the steps of all.
+    order = np.arange(len(x))
+    block = 3000
+    for start in range(0, len(x), block):
+        i = order[start:start + block]
+        steps = int(np.ceil(length[i].max() * 1.3)) + 2
+        rows = int(np.ceil(width[i].max() * 2.6)) + 2
+        t = ((np.arange(steps) + 0.5) / steps).astype(np.float32)[None, :, None]
+        v = np.linspace(-1, 1, rows, dtype=np.float32)[None, None, :]
+        half = outline(t) * width[i][:, None, None]
+        along_, across = t * length[i][:, None, None], v * half + bend[i][:, None, None] * t * t
+        c, d = np.cos(angle[i])[:, None, None], np.sin(angle[i])[:, None, None]
+        px = np.floor(x[i][:, None, None] + along_ * c - across * d).astype(np.int64) % w
+        py = np.floor(y[i][:, None, None] + along_ * d + across * c).astype(np.int64) % h
+        at = (py * w + px).ravel()
+        full = px.shape
+        who[at] = np.broadcast_to(i[:, None, None], full).ravel()
+        far[at] = np.broadcast_to(t, full).ravel()
+        side[at] = np.broadcast_to(v, full).ravel()
+    return who.reshape(shape), far.reshape(shape), side.reshape(shape)
+
+
+def same_light(s, color, sigma=2.2):
+    """From afar it keeps the colors of the original."""
+    k = s.scale
+    far = blur(color, sigma * k)
+    return color * np.clip(s.enlarged(sigma) / np.maximum(far, 0.02), 0.3, 3)
+
+
+def colors_at(s, x, y, soft=0.6):
+    """Colors of the original at places given in pixels of the large picture."""
+    n = 8
+    a = pad_source(s.rgba[..., :3], s.wraps, n)
+    return sample(blur(a, soft), x / s.scale - 0.5 + n, y / s.scale - 0.5 + n)
+
+
+def green(s, soft=0.8):
+    """Where grass and moss grow, 0 to 1."""
+    c = s.enlarged(soft)
+    r, g, b = (np.maximum(c[..., i], 0.02) for i in range(3))
+    return smooth(0.74, 0.58, b / g) * smooth(0.93, 1.0, g / r)
+
+
+def places(s, count, seed):
+    rng = np.random.default_rng(s.seed + seed)
+    return rng, (rng.random(count) * s.shape[1]).astype(np.float32), (rng.random(count) * s.shape[0]).astype(np.float32)
+
+
+def grass(s, long=6.0, wide=0.34, rough=0.85):
+    """Blades of grass over each other, each in the color the original has at its root. long, wide: of a blade, in
+    pixels of the original."""
+    k = s.scale
+    unit = min(k, 8)
+    size = long * unit
+    count = int(s.shape[0] * s.shape[1] / (size * max(wide * unit, 1.0) * 2) * 3.4)
+    rng, x, y = places(s, count, 1)
+    angle = (rng.random(count) * 2 * np.pi).astype(np.float32)
+    length = (size * (0.55 + 0.75 * rng.random(count))).astype(np.float32)
+    width = np.maximum(wide * unit * (0.7 + 0.6 * rng.random(count)), 0.8).astype(np.float32)
+    bend = (rng.normal(0, 0.28, count) * length).astype(np.float32)
+    who, far, side = scatter(s.shape, x, y, angle, length, width, bend, lambda t: (1 - t) ** 0.6 * (0.55 + 0.45 * t), s.seed)
+    roots = colors_at(s, x, y)
+    tone = (0.72 + 0.5 * rng.random(count) ** 1.3).astype(np.float32)
+    # Some are dry, some fresh.
+    dry = rng.normal(0, 1, count).astype(np.float32)[:, None] * np.float32([0.05, 0.015, -0.03])
+    colors = roots * tone[:, None] * (1 + dry)
+    depth = (np.arange(count) / count).astype(np.float32)
+    ground = s.enlarged(1.2) * 0.45
+    hit = (who >= 0)[..., None]
+    new = np.where(hit, colors[who] * ((0.50 + 0.62 * far) * (0.72 + 0.28 * depth[who]) * (1 - 0.16 * np.abs(side)))[..., None], ground)
+    height = np.where(hit[..., 0], depth[who] * 0.6 + far * 0.7 + (1 - side * side) * 0.25, 0)
+    new, height = blur(new, 0.45), blur(height, 0.6)
+    tufts = noise(s.shape, s.seed + 5, 30 * unit, 5 * unit, 0.9)
+    new = same_light(s, new * (1 + 0.07 * tufts)[..., None])
+    return Result(new, (height * 0.75 * unit + tufts * 0.8 * unit) * 0.8, rough)
+
+
+def meadow(s):
+    """Grass on ground that is stretched far: smaller blades, so that they have the size of real ones there."""
+    return grass(s, 2.4, 0.17)
+
+
+def pebbles(s, share, size, seed):
+    """Small stones: where (0 to 1), their color, and height in pixels. size: the usual one, in pixels of the original."""
+    unit = min(s.scale, 8)
+    usual = size * unit
+    count = int(s.shape[0] * s.shape[1] * share / (usual * usual * 3.4))
+    rng, x, y = places(s, count, seed)
+    # Large ones are rare and lie on top of the small ones.
+    radius = np.sort(np.clip(usual * np.exp(rng.normal(0, 0.45, count)), 1.0, usual * 3.2)).astype(np.float32)
+    angle = (rng.random(count) * np.pi).astype(np.float32)
+    ratio = (0.62 + 0.38 * rng.random(count)).astype(np.float32)
+    who, far, side = scatter(s.shape, x, y, angle, radius * 2, radius * ratio, np.zeros(count, np.float32),
+                             lambda t: np.sqrt(np.maximum(1 - (2 * t - 1) ** 2, 0)) ** 0.8, s.seed)
+    dome = np.maximum(1 - (2 * far - 1) ** 2, 0) * np.maximum(1 - side * side, 0)
+    hit = who >= 0
+    colors = colors_at(s, x, y, 0.5)
+    gray = luma(colors)[:, None]
+    colors = mix(colors, gray, 0.35) * (0.74 + 0.62 * rng.random(count)).astype(np.float32)[:, None]
+    return np.where(hit, smooth(0.0, 0.25, dome), 0), colors[who] * (0.62 + 0.45 * np.sqrt(dome))[..., None], np.where(hit, np.sqrt(dome) * radius[who], 0)
+
+
+def soil(s, stones=0.12, size=0.36, rough=0.95):
+    """Trodden earth: crumbs, grit and small stones, with the roots and tracks of the original."""
+    k = s.scale
+    unit = min(k, 8)
+    base, relief = broken(s, 0.5)
+    crumbs = noise(s.shape, s.seed + 1, 3.5 * unit, 0.16 * unit, 0.25)
+    lumps = noise(s.shape, s.seed + 2, 16 * unit, 1.2 * unit, 0.8)
+    color = base * (1 + 0.10 * np.clip(crumbs, -2, 2) + 0.05 * lumps)[..., None]
+    height = (crumbs * 0.16 + lumps * 0.45) * unit + relief * 1.3 * unit
+    where, tint, high = pebbles(s, stones, size, 3)
+    patches = smooth(-0.9, 0.5, noise(s.shape, s.seed + 4, 30 * unit, 4 * unit, 0.8))
+    where = where * smooth(0.35, 0.65, patches + 0.2 * where)
+    color = mix(color * (1 - 0.35 * np.clip(blur(where, 0.35 * unit) - where, 0, 1))[..., None], tint, where[..., None] * 0.85)
+    return Result(same_light(s, color), height + high * 0.55 * where, rough - 0.12 * where)
+
+
+def streaks(a, tx, ty, sigma, spacing=1.8):
+    """Soft blur along the lines, like `along`, but quick: each round reaches twice as far as the one before. Lines may
+    bend only slowly."""
+    rounds = 1
+    while spacing * np.sqrt((4 ** rounds - 1) / 6) < sigma and rounds < 7:
+        rounds += 1
+    step = sigma / np.sqrt((4 ** rounds - 1) / 6)
+    x, y = grid(a.shape[:2])
+    for i in range(rounds):
+        dx, dy = tx * step * 2 ** i, ty * step * 2 ** i
+        a = 0.5 * a + 0.25 * (sample(a, x + dx, y + dy) + sample(a, x - dx, y - dy))
+    return a
+
+
+def ways(s, sigma=0.6, rho=2.0, axis=None):
+    """Which way the lines of the original run, at full size. axis: the one way that counts where they run across it,
+    as for planks; "main" finds it. Third, where they do run across it, 0 to 1."""
+    n, k = 16, s.scale
+    source = pad_source(s.rgba[..., :3], s.wraps, n)
+    tx, ty, strength, _ = flow(source, sigma, rho)
+    level, slope = (tx * tx - ty * ty), 2 * tx * ty
+    off = np.zeros(level.shape, np.float32)
+    if axis is not None:
+        if axis == "main":
+            axis = 0.0 if np.sum(level * strength) > 0 else np.pi / 2
+        off = smooth(0.75, 0.2, level * np.cos(2 * axis) + slope * np.sin(2 * axis))
+        # Boards are straight. Only around knots does the grain give way a little.
+        level, slope = (mix(a, b, np.maximum(off, 0.8)) for a, b in ((level, np.cos(2 * axis)), (slope, np.sin(2 * axis))))
+    level, slope, off = (s.crop(enlarge(blur(a.astype(np.float32), 0.8), k), n) for a in (level, slope, off))
+    angle = 0.5 * np.arctan2(slope, level)
+    return np.cos(angle).astype(np.float32), np.sin(angle).astype(np.float32), off
+
+
+def broken(s, rugged=0.8, across=1.0, smallest=3, faint=1.0):
+    """The original with its edges broken up the way those of stone and earth are, instead of soft steps. Second, the
+    relief out of its light and shade, about -1 to 1. across: more than 1 breaks up only what runs up and down."""
+    k = s.scale
+    exact = s.exact(None, smallest, faint, True)[0]
+    x, y = grid(s.shape)
+    jag = [noise(s.shape, s.seed + 21 + i, 3.0 * k, 0.07 * k, 0.35) * rugged * 0.34 * k for i in (0, 1)]
+    wide, high = s.shape[1], s.shape[0]
+    at = np.clip(x + jag[0], -wide, 2 * wide), np.clip(y + jag[1] * across, -high, 2 * high)
+    # Pulled along the lines, steps turn into streaks and thin edges.
+    fx, fy, _ = ways(s)
+    color = streaks(sample(s.enlarged(0.35), *at), fx, fy, 0.8 * k)
+    color = mix(color, sample(exact, *at), 0.4)
+    color = np.clip(color + 0.9 * (color - blur(color, 0.7 * k)), 0.3 * color, 1.2)
+    l = luma(color)
+    far = np.maximum(blur(l, 7 * k), 0.03)
+    near = np.maximum(blur(l, 1.6 * k), 0.03)
+    relief = 0.7 * np.tanh(1.6 * (blur(l, 0.25 * k) - far) / far) + 0.5 * np.tanh(2.2 * (blur(l, 0.08 * k) - near) / near)
+    # Some of the light that is painted on it goes, as light is traced.
+    color = color * ((far * (np.maximum(l, 0) / far) ** 0.85) / np.maximum(l, 0.02))[..., None]
+    return color, relief
+
+
+def cliff(s, rough=0.88, depth=1.0, rugged=0.95):
+    """Rock in the shapes of the original: layers that broke off, sharp edges, cracks and grain."""
+    k = s.scale
+    unit = min(k, 8)
+    color, relief = broken(s, rugged)
+    face, pits = rock(s.shape, s.seed + 2, 26 * unit)
+    small, _ = rock(s.shape, s.seed + 9, 7 * unit)
+    dust = noise(s.shape, s.seed + 1, 1.6 * unit, 0.14 * unit, 0.15)
+    gaps = veins(s.shape, s.seed + 40, 30 * unit, 0.13 * unit, 2.4 * unit, 0.9)
+    tone = 1 + 0.07 * np.clip(face, -1.5, 1.5) + 0.06 * np.clip(small, -1.5, 1.5) + 0.05 * dust - 0.22 * pits - 0.42 * gaps
+    color = same_light(s, color * np.clip(tone, 0.3, 1.6)[..., None], 3)
+    height = relief * 3.2 * unit * depth + (face * 0.55 + small * 0.22 + dust * 0.04 - gaps * 0.7) * unit
+    return Result(color, blur(height, 0.5), rough + 0.05 * np.clip(-face, -1, 1))
+
+
+def overgrown(s, base, blade=4.0, soft=0.8):
+    """base, with grass where the original is green."""
+    where = green(s, soft)
+    if where.max() < 0.3:
+        return base
+    plants = grass(s, blade, 0.34 if blade > 3 else 0.17)
+    unit = min(s.scale, 8)
+    # Tufts end blade by blade, not in a soft line.
+    edge = smooth(0.38, 0.62, where + 0.045 * (plants.height - blur(plants.height, 2 * unit)) + 0.06 * noise(s.shape, s.seed + 31, 5 * unit, 0.5 * unit, 0.5))
+    plants.height = plants.height + 1.0 * unit + 0.35 * blur(base.height, 1.5 * unit)
+    return paste(base, plants, edge)
+
+
+def bark(s, rough=0.9, depth=1.0):
+    """Bark and shingles: plates with deep gaps, and fibers that run up and down in them."""
+    k = s.scale
+    unit = min(k, 8)
+    color, relief = broken(s, 0.55, 1.8, 3, 0.9)
+    fiber = noise(s.shape, s.seed + 1, 12 * unit, 0.18 * unit, 0.2, 0.0, 0.10)
+    flakes = noise(s.shape, s.seed + 2, 5 * unit, 0.4 * unit, 0.7, 0.0, 0.35)
+    step = np.tanh(3 * flakes)
+    color = color * (1 + 0.09 * np.clip(fiber, -2, 2) + 0.07 * step)[..., None]
+    height = (relief * 3.6 * depth + 0.13 * fiber + 0.3 * step) * unit
+    return Result(same_light(s, color, 3), blur(height, 0.5), rough - 0.04 * step)
+
+
+def planks(s, rough=0.62, depth=1.0, fine=1.0):
+    """Sawn and worn wood: the grain of the original combed along its own way, finer grain in between, deep gaps."""
+    k = s.scale
+    unit = min(k, 8)
+    fx, fy, joint = ways(s, 0.6, 2.0, "main")
+    grain = np.stack([noise(s.shape, s.seed + 1, 0.9 * unit, 0.13 * unit, 0.0), noise(s.shape, s.seed + 2, 3.5 * unit, 0.5 * unit, 0.2)], -1)
+    grain = streaks(grain, fx, fy, 3.9 * unit, 3)
+    thin, wide = (np.clip(grain[..., i] / grain[..., i].std(), -2.5, 2.5) for i in (0, 1))
+    exact = blur(s.exact(None, 4, 0.9, True)[0], 0.10 * k)
+    soft = streaks(s.enlarged(0.35), fx, fy, 1.4 * k)
+    soft = np.clip(soft + 0.8 * (soft - blur(soft, 0.7 * k)), 0.3 * soft, 1.2)
+    color = mix(soft, exact, np.maximum(0.35, joint)[..., None])
+    l = luma(color)
+    far = np.maximum(blur(l, 5 * k), 0.03)
+    relief = np.tanh(1.8 * (blur(l, 0.25 * k) - far) / far)
+    gaps = smooth(0.25, 0.65, 1 - l / far)
+    color = color * (1 + fine * (0.075 * thin + 0.06 * wide))[..., None]
+    height = (relief * 1.0 - gaps * 1.8 + fine * (0.035 * thin + 0.07 * wide)) * unit * depth
+    return Result(same_light(s, color, 3), blur(height, 0.5), rough + 0.05 * thin * fine + 0.2 * gaps)
+
+
+def plaster(s, rough=0.92):
+    """Clay and plaster on walls: trowel marks, fine cracks, and the stains of the original."""
+    unit = min(s.scale, 8)
+    color = mix(s.enlarged(1.0), blur(s.exact(None, 8, 1.2, True)[0], 0.3 * s.scale), 0.35)
+    trowel = noise(s.shape, s.seed + 1, 22 * unit, 1.6 * unit, 1.0, 0.3, 0.8)
+    grain = noise(s.shape, s.seed + 2, 1.6 * unit, 0.16 * unit, 0.1)
+    cracks = veins(s.shape, s.seed + 3, 34 * unit, 0.07 * unit, 2 * unit, 0.5) * 0.8
+    l = luma(color)
+    far = np.maximum(blur(l, 6 * s.scale), 0.03)
+    relief = np.tanh(1.6 * (l - far) / far)
+    color = color * (1 + 0.035 * trowel + 0.03 * grain - 0.25 * cracks)[..., None]
+    return Result(same_light(s, color, 3), (trowel * 0.28 + grain * 0.05 + relief * 0.7 - cracks * 0.4) * unit, rough + 0.03 * trowel)
+
+
+def leaves(s, size=1.9, rough=0.6, slim=0.5):
+    """Foliage that is too small in the original to show its leaves: real ones, where and in the colors it has them."""
+    k = s.scale
+    unit = k
+    alpha = s.rgba[..., 3]
+    solid = np.argwhere(alpha > 0.5)
+    rng = np.random.default_rng(s.seed + 1)
+    count = int(len(solid) * 2.6)
+    at = solid[rng.integers(0, len(solid), count)] + rng.random((count, 2))
+    y, x = (at[:, i].astype(np.float32) * unit for i in (0, 1))
+    angle = (rng.normal(0.5 * np.pi, 1.0, count)).astype(np.float32)
+    length = (size * unit * (0.7 + 0.6 * rng.random(count))).astype(np.float32)
+    # Around its middle, so that the outline stays where it is.
+    x, y = x - np.cos(angle) * length * 0.5, y - np.sin(angle) * length * 0.5
+    width = (length * slim * (0.75 + 0.4 * rng.random(count)) * 0.62).astype(np.float32)
+    bend = (rng.normal(0, 0.10, count) * length).astype(np.float32)
+    who, far, side = scatter(s.shape, x, y, angle, length, width, bend, lambda t: np.sin(np.pi * t ** 0.75) ** 0.8, s.seed)
+    hit = who >= 0
+    middle = colors_at(s, x + np.cos(angle) * length * 0.5, y + np.sin(angle) * length * 0.5, 0.4)
+    colors = middle * (0.78 + 0.42 * rng.random(count)).astype(np.float32)[:, None]
+    depth = (np.arange(count) / count).astype(np.float32)
+    rib = np.exp(-(side / 0.16) ** 2)
+    veins_ = np.sin((far * 7 + np.abs(side) * 1.6) * 2 * np.pi)
+    shade = (0.66 + 0.34 * depth[who]) * (1 + 0.13 * rib + 0.04 * veins_ + 0.08 * np.sign(side) * (1 - rib))
+    color = np.where(hit[..., None], colors[who] * shade[..., None], s.enlarged(1.0))
+    height = np.where(hit, depth[who] * 2.0 + (1 - np.abs(side)) * 0.5 - 0.2 * rib, 0) * 0.35 * unit
+    r = Result(blur(color, 0.4), blur(height, 0.5), rough)
+    if s.cut_out:
+        r.alpha = np.clip(blur(hit.astype(np.float32), 0.5), 0, 1)
+        r.own_outline = True
+    return r
+
+
+def sheet(s, rough=0.7, quick=False):
+    """Plants one by one on a sheet: every leaf as it was, with exact outlines."""
+    unit = min(s.scale, 8)
+    color = mix(blur(s.exact(None, 2, 0.7, quick)[0], 0.12 * s.scale), s.enlarged(0.45), 0.35)
+    l = luma(color)
+    far = np.maximum(blur(l, 2.5 * s.scale), 0.04)
+    fiber = noise(s.shape, s.seed + 1, 1.5 * unit, 0.16 * unit, 0.2)
+    return Result(color * (1 + 0.03 * fiber)[..., None], np.tanh(1.5 * (l - far) / far) * 1.3 * unit, rough)
+
+
+def straw(s, rough=0.8, across=False, wide=0.45):
+    """Straw and thatch: stalks over each other, along the lines of the original."""
+    k, n = s.scale, 16
+    unit = min(k, 8)
+    source = pad_source(s.rgba[..., :3], s.wraps, n)
+    tx, ty, _, _ = flow(source, 0.6, 2.5)
+    count = int(s.shape[0] * s.shape[1] / (9 * unit * wide * unit * 2) * 3.2)
+    rng, x, y = places(s, count, 1)
+    double = np.stack([tx * tx - ty * ty, 2 * tx * ty], -1)
+    here = sample(blur(double, 1.0), x / k - 0.5 + n, y / k - 0.5 + n)
+    angle = 0.5 * np.arctan2(here[:, 1], here[:, 0]) + rng.normal(0, 0.10, count)
+    angle = (angle + np.pi * rng.integers(0, 2, count)).astype(np.float32)
+    length = (9 * unit * (0.6 + 0.8 * rng.random(count))).astype(np.float32)
+    x, y = x - np.cos(angle) * length / 2, y - np.sin(angle) * length / 2
+    width = np.maximum(wide * unit * (0.6 + 0.5 * rng.random(count)), 0.9).astype(np.float32)
+    who, far, side = scatter(s.shape, x, y, angle, length, width, (rng.normal(0, 0.03, count) * length).astype(np.float32),
+                             lambda t: np.ones_like(t), s.seed)
+    colors = colors_at(s, x + np.cos(angle) * length / 2, y + np.sin(angle) * length / 2, 0.5) * \
+        (0.75 + 0.5 * rng.random(count)).astype(np.float32)[:, None]
+    depth = (np.arange(count) / count).astype(np.float32)
+    hit = who >= 0
+    new = np.where(hit[..., None], colors[who] * ((0.66 + 0.34 * depth[who]) * (1 - 0.3 * side * side))[..., None], s.enlarged(1) * 0.5)
+    height = np.where(hit, depth[who] * 1.6 + np.sqrt(np.maximum(1 - side * side, 0)) * 0.6, 0) * wide * unit
+    return Result(same_light(s, blur(new, 0.4)), blur(height, 0.5), rough)
+
+
+def glazed(s, rough=0.28):
+    """Pottery: smooth, with the specks of its clay and glaze."""
+    r = plain(s, rough)
+    unit = min(s.scale, 8)
+    specks = noise(s.shape, s.seed + 1, 4 * unit, 0.25 * unit, 0.5, 0.0, 1.8) + 0.6 * noise(s.shape, s.seed + 2, 1.2 * unit, 0.15 * unit, 0.2)
+    l = s.rgba[..., :3]
+    lively = np.clip(float(np.abs(luma(l) - blur(luma(l), 1)).mean()) * 0.8, 0.008, 0.035)
+    r.color = np.clip(r.color * (1 + lively * specks)[..., None], 0, 1)
+    r.rough = np.clip(r.rough + 0.04 * specks, 0.1, 0.9)
+    return r
+
+
+def plants(s):
+    """A sheet of plants. Crowns and bushes, where the original only has specks, get real leaves."""
+    r = sheet(s, 0.65, True)
+    alpha = np.float32(s.rgba[..., 3] > 0.5)
+    if not s.cut_out:
+        return r
+    wide = pad_source(alpha, s.wraps, 16)
+    specks = blur(np.abs(wide - blur(wide, 1.2)), 3.5) / np.maximum(blur(wide, 3.5), 0.15)
+    color = s.rgba[..., :3]
+    living = blur(pad_source(np.float32(color[..., 1] > color[..., 0] * 0.97) * alpha, s.wraps, 16), 3) / np.maximum(blur(wide, 3), 0.1)
+    crown = s.crop(enlarge(smooth(0.16, 0.24, specks) * smooth(0.5, 0.75, living), s.scale), 16)
+    full = leaves(s, 1.5)
+    outline = s.shape_of(s.rgba[..., 3])
+    r = paste(r, full, smooth(0.4, 0.6, crown))
+    r.alpha = mix(outline, full.alpha, smooth(0.4, 0.6, crown))
+    r.own_outline = True
+    return r
+
+
+# Bushes and crowns between plants whose leaves the original does show, in pixels.
+CROWNS = {
+    "e_plantset": [(0, 78, 128, 163), (0, 192, 65, 235), (129, 165, 228, 236), (0, 236, 256, 256)],
+    "c_uri_green0": [(64, 64, 128, 128)],
+    "z_leaf": [(0, 0, 160, 40)], "f_leaf_s": [(0, 0, 80, 20)],
+}
+
+
+def herbs(s):
+    r = sheet(s, 0.65, True)
+    if s.cut_out and s.name.lower() in CROWNS:
+        r.alpha = s.shape_of(s.rgba[..., 3])
+        r.own_outline = True
+        full = leaves(s, 1.5)
+        for box in CROWNS[s.name.lower()]:
+            where = inside(s, box)
+            r = paste(r, full, where)
+            r.alpha = mix(r.alpha, full.alpha, where)
+    return r
+
+
+def carved_wood(s):
+    """Ornaments cut into wood, with moss in the grooves."""
+    return carving(s, "stone", depth=1.3, rough=0.78, smallest=4, faint=0.8)
+
+
+def rings(s):
+    """The end of a sawn trunk. Its rings are drawn as lines, and it is cut smooth."""
+    return carving(s, "stone", depth=0.5, rough=0.75, smallest=8, faint=0.7)
+
+
+def ivory(s):
+    return plain(s, 0.5)
+
+
+def natural(s, base=cliff, blade=4.0):
+    return overgrown(s, base(s), blade)
+
+
+def wall_of_stones(s, rough=0.85):
+    """Stones laid by people: each with its exact outline, worn faces, and deep joints."""
+    unit = min(s.scale, 8)
+    color, relief = broken(s, 0.5, smallest=5)
+    face, pits = rock(s.shape, s.seed + 2, 12 * unit)
+    dust = noise(s.shape, s.seed + 1, 1.6 * unit, 0.14 * unit, 0.15)
+    color = color * (1 + 0.10 * np.clip(face, -1.5, 1.5) + 0.05 * dust - 0.2 * pits)[..., None]
+    height = (relief * 3.0 + face * 0.45 + dust * 0.06) * unit
+    return Result(same_light(s, color, 3), blur(height, 0.5), rough)
+
+
+# ---- Hylian writing --------------------------------------------------------------------------------
+
+def each(word, *boxes_):
+    """Letters where the original has them: left, top, right and bottom of each in its pixels."""
+    return list(zip(word, boxes_))
+
+
+def line(words, left, top, right, bottom, gap=40):
+    """Letters that share a line as wide as the one in the original."""
+    total = sum(gap if c == " " else hylian_letters.width(c) for c in words)
+    k, x, found = (right - left) / total, left, []
+    for c in words:
+        wide = (gap if c == " " else hylian_letters.width(c)) * k
+        if c != " ":
+            found.append((c, (x, top, x + wide, bottom)))
+        x += wide
+    return found
+
+
+# What the signs of the game say. Each text: where the old letters are cleared away, whether they are darker than what they
+# are on, the new ones, and whether the text runs upwards. Read with the help of zeldawiki.wiki, Hylian Language Translations.
+WRITING = {
+    "h_kanban07": [((11, 12, 118, 53), True, each("SHOP", (12.8, 16.5, 34.5, 51), (34.8, 13.5, 62, 47.5), (63, 16, 91.5, 47.5),
+                                                  (93, 16, 115, 50.5)), False)],
+    "h_kanbanall02": [((10, 20, 60, 53), False, each("BOMB", (11.3, 28.7, 20.5, 51.5), (22, 26.5, 33, 47.5), (33.8, 23, 46.8, 46),
+                                                     (48, 21.5, 58.3, 43)), False)],
+    "h_kanbans_hotel": [
+        ((22, 80, 106, 112), True, each("HOTEL", (23.5, 84, 40, 109), (41, 83.5, 59.5, 109), (61, 83.5, 76, 109),
+                                        (77, 84, 89, 109), (91, 84, 104.5, 109)), False),
+        ((8, 15, 92, 34), False, each("HOTEL", (9, 17.5, 20.5, 31), (21, 17, 30, 31), (31, 17, 39, 31), (39.5, 17, 45.5, 31),
+                                      (46, 17, 52, 31))
+         + each("ORUDE", (53, 17, 61.5, 31), (62, 17, 69, 31), (69.5, 17, 76, 31), (76.8, 17, 83.3, 31), (84, 17, 90.5, 31)), False)],
+    "l_bill": [((5, 10, 60, 24), True, each("EXTINCT", (7, 11.5, 13, 22.5), (14, 11.5, 22.5, 22), (23, 11.5, 29, 22.5), (29.5, 12, 33.5, 22),
+                                            (35.5, 11.5, 44, 22.5), (45, 11.5, 51, 22.5), (52, 11.5, 58.5, 22.5)), False)],
+    "c_a_hm_kanban": [((51, 2, 68, 127), True, line("THE APPROACH", 1, 53, 124, 66), True),
+                      ((72, 5, 90, 113), True, line("TO A SHRINE", 17, 74, 120.5, 87.5), True),
+                      ((93, 12, 110, 112), True, line("OF FOREST", 18.5, 95, 113.5, 108), True)],
+}
+
+
+def without_writing(s):
+    """Takes the old letters off, and gives where the new ones go with the color they had."""
+    found = []
+    x, y = grid(s.rgba.shape[:2])
+    for box_, dark, letters, upwards in WRITING.get(s.name.lower(), ()):
+        l = luma(s.rgba[..., :3])
+        where = (x >= box_[0]) & (x < box_[2]) & (y >= box_[1]) & (y < box_[3])
+        off = (l - blur(l, 7)) * (-1 if dark else 1)
+        old = where & (off > 0.035)
+        strong = where & (off > max(np.percentile(off[where], 88), 0.05))
+        ink = np.median(s.rgba[strong][:, :3], 0)
+        fill_in(s.rgba, where & (spread_out(np.float32(old)) > 0))
+        mask = np.zeros(s.shape, np.float32)
+        high = s.rgba.shape[0]
+        for letter, (left, top, right, bottom) in letters:
+            wide = hylian_letters.width(letter)
+            # Capitals are 137 units high, and the margins on both sides of a letter are about 10.
+            def place(p):
+                a = left + (p[:, 0] - 8) * (right - left) / (wide - 16)
+                b = bottom + (p[:, 1] - hylian_letters.LINE) * (bottom - top) / 137
+                return (np.stack([b, high - a], 1) if upwards else np.stack([a, b], 1)) * s.scale
+            mask = np.maximum(mask, hylian_letters.draw(letter, s.shape, place))
+        # Brushed on, so a little bolder than in print.
+        found.append((smooth(0.1, 0.4, blur(mask, 0.3 * s.scale)), ink))
+    return found
+
+
+def write(s, r, letters):
+    for mask, ink in letters:
+        # Paint that has worn where its ground shows through.
+        worn_off = smooth(0.9, 1.9, noise(s.shape, s.seed + 21, 60 * s.px, 2 * s.px, 0.6))
+        mask = mask * (1 - 0.5 * worn_off)
+        l = luma(r.color)
+        grain = np.clip(l / np.maximum(blur(l, 12 * s.px), 0.02), 0.6, 1.5)
+        r.color = mix(r.color, ink * grain[..., None], 0.94 * mask[..., None])
+        r.height = r.height + mask * 0.6 * s.px
+        r.metal = r.metal * (1 - mask)
+    return r
+
+
 KINDS = {
     "braids": braids, "hand": hand, "skin": lambda s: skin(s, pore=0.3), "face": lambda s: eyelid(s, 0.3), "coat": coat, "cloth": cloth, "silk": silk, "stitched": stitched, "fine": lambda s: cloth(s, 0.8, 3.5), "leather": leather, "fur": fur,
     "hair": lambda s: hair(s, dark_gaps=False), "metal": worn_metal, "plate": lambda s: worn_metal(s, 0.34, 1.3), "plain": plain,
     "stone": lambda s: carving(s, "stone", depth=1.2, rough=0.55, smallest=5, faint=0.8),
+    "planks": planks, "bark": bark, "plaster": plaster, "straw": straw, "grass": grass, "sheet": sheet, "stones": wall_of_stones,
 }
 
 # What is where on pictures with several materials, in 256ths of their width and height: first what the rest is.
 PARTS = {
+    "c_tuchikabe": ("plaster", [("planks", [(0, 222), (256, 222), (256, 256), (0, 256)])]),
+    "c_uri_tuchikabe": ("plaster", [("planks", [(0, 222), (256, 222), (256, 256), (0, 256)])]),
+    "c_isikabe": ("plaster", [("stones", [(0, 198), (256, 198), (256, 256), (0, 256)])]),
+    "c_uri_tuti00": ("plaster", [("planks", [(0, 139), (256, 139), (256, 256), (0, 256)])]),
+    "c_tana": ("planks", [("sheet", [(128, 142), (256, 142), (256, 256), (128, 256)])]),
+    "c_uri_tana": ("planks", [("sheet", [(128, 142), (256, 142), (256, 256), (128, 256)])]),
+    "c_umawara": ("bark", [("sheet", box(128, 0, 192, 256)), ("sheet", box(0, 80, 128, 105)), ("sheet", box(190, 70, 256, 95)),
+                          ("sheet", box(0, 0, 256, 44))]),
+    "c_shopkanban": ("planks", [("sheet", box(37, 140, 64, 228)), ("sheet", box(66, 56, 105, 228)), ("sheet", box(150, 50, 218, 230))]),
+    "c_nawahasigo": ("planks", [("sheet", box(0, 0, 63, 256)), ("sheet", box(126, 24, 192, 62)), ("sheet", box(64, 190, 192, 240))]),
+    "i_hasigo": ("planks", [("sheet", box(0, 24, 128, 62)), ("sheet", box(0, 190, 128, 240))]),
     "hs_body": ("coat", [
         ("cloth", [(0, 90), (10, 90), (30, 110), (42, 132), (69, 136), (70, 240), (52, 256), (0, 256)]),
         ("metal", [(0, 96), (18, 102), (28, 120), (33, 151), (54, 152), (54, 177), (48, 178), (48, 204), (55, 208), (55, 230), (0, 230)]),
@@ -2236,7 +2760,9 @@ def figure(s):
 BENT = ("R_lv6stoppal*", "E_lv6_obj_swgate*", "l6_gold*", "R_goldami*", "Q_MaruMado*", "R_sindenwind*", "Q_saku*", "goma2_hair*",
         "al_hair*", "bl_hair*", "al_eye.*", "hs_hair*", "hs_tail*", "*_eye.*", "*zelda_eye*", "zelda", "hzelda*", "ml_tiara*", "ml_accessory*")
 # Seen from close by for the size of the original.
-LARGE = ("zelda", "hzelda", "hzelda_2", "midona_mask*", "al_upbody*", "bl_upbody*", "bl_lowbody*", "cs_boss*", "cs_obj_body*", "cs_body_line", "goma2_body*")
+LARGE = ("zelda", "hzelda", "hzelda_2", "midona_mask*", "al_upbody*", "bl_upbody*", "bl_lowbody*", "cs_boss*", "cs_obj_body*", "cs_body_line", "goma2_body*",
+         # Ground and cliffs, stretched so far in the game that one pixel of the original is as wide as a hand.
+         "M_kusa", "I_kusa", "I_Kusa2", "I_kusakabe*", "C_IwaKabe_*", "I_TuchiMichi", "C_tuchi*", "C_TuchiMichi*", "E_tuchi*")
 TILES = {"vein": 0.42, "polish": 0.10, "keep": 0.45, "contrast": 1.15}
 
 # First match wins. None leaves a texture alone: glows, masks, characters and what moves.
@@ -2330,9 +2856,128 @@ RECIPES = [
 ]
 
 
+# Ordon and what else is made of the same things.
+NATURE = [
+    # The ranch has a few textures whose names say little.
+    ("M_kusa", meadow), ("I_kusa", meadow), ("I_Kusa2", meadow),
+    ("I_Tuchi2", lambda s: natural(s, soil)), ("C_tuchi", lambda s: natural(s, soil, 2.2)), ("C_tuchi2", lambda s: natural(s, soil, 2.2)),
+    ("C_tuchiwood", lambda s: natural(s, soil)), ("C_TuchiMichi*", lambda s: natural(s, soil, 2.2)), ("E_tuchi*", lambda s: natural(s, soil, 2.2)),
+    ("C_GroundMoriWood", lambda s: natural(s, soil)), ("I_TuchiMichi", lambda s: natural(s, soil, 2.2)), ("I_hatake2", soil),
+    ("I_mizusoko", lambda s: soil(s, 0.3, 0.6)), ("E_IzumiJimen", lambda s: soil(s, 0.06, 0.3)), ("V_suna_*", lambda s: soil(s, 0.02)),
+    ("I_IwaKabe", natural), ("C_IwaKabe_*", lambda s: natural(s, cliff, 2.2)), ("I_iwaObj2", natural), ("I_kusakabe*", lambda s: natural(s, cliff, 2.2)), ("Z_kusakabe2", natural),
+    ("E_iwa", natural), ("E_Rock", natural), ("I_rock128", natural), ("I_IshiKabe2", natural), ("E_Ishikabe", natural),
+    ("E_MountainMiddle", natural), ("Z_MountainTop", natural), ("C_Zeppeki", lambda s: natural(s, lambda s: cliff(s, rugged=3.0))), ("M_WoodMoriWood_*", lambda s: natural(s, cliff, 2.5)),
+    ("C_Ishiyuka", lambda s: natural(s, wall_of_stones, 2.5)), ("I_ishidatami2", lambda s: natural(s, wall_of_stones, 2.5)),
+    ("C_Kichin", wall_of_stones), ("C_Uri_Kichin", wall_of_stones), ("H_fire", wall_of_stones), ("V_renga_*", wall_of_stones),
+    ("I_KawaraYane*", wall_of_stones), ("C_Tyana", planks),
+    ("I_miki3", bark), ("I_KokeWood", lambda s: natural(s, bark, 2.5)), ("I_SugiMiki", bark), ("C_Hashira", bark), ("C_kihasira", bark),
+    ("C_umasaku", bark), ("C_dooruekazari", bark), ("C_koyasaku", bark), ("H_wood_hari_gara*", bark), ("H_wood_hibi", bark), ("H_fire_front", bark),
+    ("V_hasira_*", bark), ("I_kihasira*", bark), ("I_SakuWood*", bark),
+    ("C_wara", straw), ("C_wara3", straw), ("C_umawara", figure), ("C_wara4", straw), ("H_wara01", straw),
+    ("I_woodtile2", planks), ("C_Kiyuka", planks), ("C_Kikabe", planks), ("C_Kihashira", planks), ("C_Kibako", planks), ("kibako", planks),
+    ("I_Kibako", planks), ("C_yane", planks), ("I_yaneki", planks), ("I_kiwaku", planks), ("I_SonDoor", planks), ("M_SonDoor", planks),
+    ("M_TDoor", planks), ("H_woodenwall*", planks), ("H_wood0*", planks), ("H_wood_Link", planks), ("H_wood_yuka*", planks), ("H_hashira", planks),
+    ("H_shelf", planks), ("H_tansu*", planks), ("H_redmetal_lv01", planks), ("H_mirror", planks), ("V_kinoyuka_*", planks), ("V_ita_01", planks),
+    ("C_Tana", figure), ("C_Uri_Tana", figure), ("C_shopkanban", figure),
+    ("C_Tuchikabe", figure), ("C_Uri_Tuchikabe", figure), ("C_Uri_Tuti00", figure), ("C_isikabe", figure), ("C_isikabe2", plaster),
+    ("H_WoodWall", plaster), ("H_tuchiwall", plaster), ("H_tuti_wall", plaster), ("V_kabe_07", wall_of_stones), ("V_kabe_mip", wall_of_stones), ("V_kabe_*", plaster),
+    ("H_curtain", cloth), ("H_cloth*", cloth), ("H_carpets02", stitched), ("V_tapestry_*", stitched), ("V_yuka04", stitched), ("H_lace", cloth),
+    ("C_Nuno", stitched), ("C_Uri_Nuno*", stitched), ("H_books", leather), ("H_kitchen_small", worn_metal),
+    ("H_photo_all", plain), ("H_Komono00", plain), ("H_Sara", glazed), ("H_Tsubo02", glazed),
+    ("H_Ttsubo", glazed), ("H_lamp", lambda s: plain(s, 0.4)), ("H_toaruyagi", plain),
+    ("V_iroio_00", sheet), ("V_maruta_00", sheet), ("V_kazari_00", sheet), ("V_hirahira_00", sheet), ("V_hon_0*", plain), ("V_houchou_00", worn_metal),
+    ("V_tuna_*", sheet), ("C_Komono", sheet), ("C_Uri_Komono", sheet), ("H_komono*", sheet), ("H_Zakka", sheet), ("H_rope", sheet),
+    ("C_nawahasigo", figure), ("I_hasigo", figure), ("C_simenawaset2", sheet), ("I_simenawaset2", sheet), ("I_SakuNenrin", sheet), ("C_koyaesa", sheet),
+    ("M_LeafMOriWood*", leaves), ("H_Leaf", leaves), ("C_Leaf02", leaves),
+    ("I_KusanukiSet*", plants), ("C_KusaNuki_Ranpu", herbs), ("E_Mon", sheet), ("E_PlantSet", herbs), ("E_Sugi", plants), ("C_Shinyoujyu", plants),
+    ("C_CrossTree", plants), ("C_Uri_Green0", herbs), ("Q_Ivy", herbs),
+    # Faron Woods
+    ("C_HM_Kusa02*", lambda s: natural(s, soil)), ("C_Kusa_A", grass), ("C_KusaKabe_A", lambda s: natural(s, soil)), ("C_a_HM_Kusa00", grass),
+    ("C_a_HM_Kusa01", lambda s: natural(s, soil)), ("C_a_HM_Miti", lambda s: natural(s, soil)), ("C_a_HM_Tuti00", soil),
+    ("C_a_HM_Kabe0*", lambda s: natural(s, soil)), ("C_HM_Tuti01*", lambda s: cliff(s, 0.95)),
+    ("C_HM_Rock01", natural), ("C_a_HM_Mountain", natural), ("C_a_HM_Rock00", natural), ("U_isi", natural), ("sita_iwa_*", wall_of_stones),
+    ("C_a_HM_Wood0*", lambda s: natural(s, bark, 2.5)), ("C_woodskin", bark), ("Sjuhi00", bark), ("Skikoke", bark), ("Q_Eda_InnerSkin*", bark),
+    ("C_HM_Eda00", bark), ("C_HM_Nenrin*", planks), ("Q_kirikabu256", planks), ("C_a_HM_Kiita*", planks), ("C_KKoyaDoor", planks),
+    ("C_SM_Gake*", lambda s: straw(s, 0.85)), ("C_a_HM_Leaf000", leaves), ("C_a_HM_Kikabe", leaves), ("C_a_HM_Kilow", leaves),
+    ("C_a_HM_Sida", herbs), ("C_a_HM_Iriguchi", herbs), ("C_koyojyu4", plants), ("Q_Leaf2", herbs), ("C_a_HM_Kanban", sheet),
+    ("C_HM_Rupy", sheet), ("C_HM_Tubo", plain), ("C_a_HM_Cloth00", cloth), ("C_a_HM_Kidanmen00", plaster), ("C_a_chimney3", worn_metal),
+    ("C_DunYuka", lambda s: carving(s, "stone", depth=1.3, rough=0.8, smallest=6)),
+    ("Q_kibori_*", lambda s: carving(s, "stone", depth=1.3, rough=0.7, smallest=4)),
+    ("cs_f_wall_field", lambda s: carving(s, "stone", depth=1.3, rough=0.7, smallest=6)),
+    # Forest Temple
+    *[(name, lambda s: natural(s, soil)) for name in """K_miti02 Kkoke02 S_minasoko00 R_Ground R_GroundMark R_koke03
+      Skoke00 Q_koke_Lv1_r03 F_tuti F11_tuti S_kuasti00 R_ground_r22 Q_Moss_* R_deepground Z_Ground
+      Z_GroundMark""".split()],
+    *[(name, lambda s: natural(s, bark, 2.5)) for name in """K_wood_FI* F11_kabe0* F09_kabe01 Q_WallUnder_*
+      Q_WoodSkin_* Q_ceil_crack R_WoodInWall R_WoodSkin02 R_woodskin R_kokeki02 Q_WoodnWal* Q_WoodnWall*
+      S_WoodInWall_0422 S_WoodSkin_* F_wood_s01 F11_Skins F_ita02 F19_kabe01 F19_wood_s01 R_Bossw R_Bwoodnew12
+      R_turuwood Q_Godtree_* Q_Wall_?T Q_Wall_?K Z_Hole Z_WoodInWall* Z_WoodSkin R_minipole12 Q_tenjou_Lv1_r03
+      Q_WoodWaku_*""".split()],
+    *[(name, lambda s: natural(s, planks, 2.0)) for name in """K_kabe00 Khasirat00 R_mart0* Q_plank_R01 S_Fita00*
+      S_ita02 S_ita01_0422 F09_ita0* Q_WoodBaum_R05 F_ki0* Q_board_* r_rope02 Q_nenrinwaku""".split()],
+    *[(name, carved_wood) for name in """K_tyuka00 Kkirik00 S_moyou0* Q_Gate01 Q_Gate_* Q_moyou01 Q_kibori R_moyoucha
+      F_moyou0* F_obi01 Q_MotifWood_* F11_yuka01 khasi00""".split()],
+    *[(name, rings) for name in """R00_kabus Q_Woodnenrin_R01 R_kirikabusmall Q_Wood_Danmen_E05 F11_kabu02 R_kinoko
+      R_kosikakeurah12 F_r14kabu02 F_r19_musi Q_Nenrin_* F_yane""".split()],
+    *[(name, natural) for name in """r_insidewall22 Q_rock00""".split()],
+    *[(name, wall_of_stones) for name in """R_outsidewall22""".split()],
+    *[(name, herbs) for name in """F_leaf_s Z_leaf F_r11leaf F19_ha F19_ha02 S_rootleaf Q_flower_mini_biolet
+      R_deadtuta""".split()],
+    *[(name, sheet) for name in """Krope01 Srope_al Q_Rope_* R_doorstop esyoku02 mori_door00""".split()],
+    *[(name, plaster) for name in """F_19kino""".split()],
+    *[(name, worn_metal) for name in """doorn00""".split()],
+    # Kakariko, its graveyard, Death Mountain
+        *[(name, KINDS["stone"]) for name in """D_Haka_back D_haka_shita E_suimon02 I_hakaJyokyuMoji I_hakaKakyu*
+      I_hakaishi Q_tegata R_doorbori_lv208 R_katiboshi L_bomb H_gara H_hasira""".split()],
+        *[(name, plaster) for name in """D_stairs001 D_wall00* H_Church01 H_iou01 house_test03 H_hekiga
+      H_kazari02""".split()],
+        *[(name, sheet) for name in """D_stairs002 D_wood001 H_Kanbans_hotel H_church_entrance01 H_door0* H_etc
+      H_etc_* H_kanban07 H_kanbanall02 H_rope I_sakuTessen L_RiderGate01 L_bill D_gomi2 U_gomi J_huti01
+      D_wood004""".split()],
+        *[(name, stitched) for name in """D_tapestry* U_cloth_* kolin_bed V_nuno*""".split()],
+        *[(name, carved_wood) for name in """D_wood002 H_Kanban""".split()],
+        *[(name, wall_of_stones) for name in """E_spkaidan03 H_GroundRenga H_house02 H_renga01 H_tsutikabe H_yane06
+      U_sita U_gata04 V_block_00""".split()],
+        *[(name, lambda s: natural(s, soil)) for name in """H_Koke H_TuchiKusa H_field0* H_road0* C_woodsita
+      R_dohyofloor D_wood005""".split()],
+        *[(name, leaves) for name in """H_Leaf M_KiKabeMori""".split()],
+        *[(name, herbs) for name in """H_grass0* I_tuta""".split()],
+        *[(name, plants) for name in """I_PlantSet I_TreeEdaLeaf*""".split()],
+        *[(name, natural) for name in """D_floor001 H_Rock H_kake H_rock_ue01 H_rock_wall03 H_wall0* H_waterwall03
+      H_yuka I_rengaKoware D_isi""".split()],
+        *[(name, lambda s: natural(s, bark, 2.5)) for name in """H_hibi_mipmap I_Wood02""".split()],
+        *[(name, planks) for name in """H_bomb H_bomb_2 H_itabari H_kikabe H_wood02 H_woodwithrope01 Q_Nuno
+      R_hasira_01 Z_Lv2wood00 I_woodtile3 U_hariita_* H_wood V_ki_kabe_00 V_wood_0* wood_00_1 D_wood003""".split()],
+        *[(name, worn_metal) for name in """D_Shokudai0* U_tetu_03 kanaami kusari sara""".split()],
+        *[(name, iron) for name in """E_iron E_scoop H_Iron H_tetsugoshi Q_Kacchuu Q_chain_alpha R_iron
+      R_planemetal_lv200 R_redmetal_* handle E_redmetal_* U_sabi01 D_sabi01 D_tetu_01 U_chimney H_tetsu Q_pipe_*
+      V_tetu_01 U_tetu_01""".split()],
+        *[(name, cloth) for name in """Q_fundosi R_goronsuitu tuna_01 U_rope V_asa_00 V_himo""".split()],
+        ("U_book_0*", leather),
+        *[(name, plain) for name in """U_maruta V_tizu_00 U_bom U_oil""".split()],
+    # Goron Mines
+        *[(name, iron) for name in """Q_PipeSilver Q_Pipecopper R_amiLv2R17 R_pipewaku Z_Lv2_IronPlate Z_Lv2_RedMetal
+      Q_Maglift_Tekkotsu Q_Moyou Q_Wire0* E_pipe_* Z_iron Z_Wire01 E_bmshole E_kazari Z_ami L_doorstop""".split()],
+        *[(name, KINDS["stone"]) for name in """Z_Lv2_aroundswith Z_Lv2_doorhori Q_souti E_magnetome R_aroundswith
+      Z_souti R_floormizo_Lv250 Z_Boss_mark Z_Lv2gatepole Q_HandPrint""".split()],
+        *[(name, natural) for name in """Q_RockWall* R_kezureiwa* Z_Lv2_funkawall Z_Lv2_rockwall Q_RockGround0*
+      R_RockGround01 R_funkawall E_kezureiwahada Z_Lv2Ground00 Z_Lv2ground Z_Lv2tenjou Z_RockGround02 Z_RockWall01
+      E_GroundGoron* Q_GroundGoron* E_RockGround* E_redwalll128 R_redwalllv200 R_floorlv200 Q_RockBig R_RockWall_lv250
+      P_floor01 P_wall02""".split()],
+        *[(name, wall_of_stones) for name in """Z_Lv2_gatestone Q_WhiteWall* E_RockWall03 E_RockWall128
+      R_bossfloor_Lv250 R_whitewall_Lv250 P_magneFloor""".split()],
+        *[(name, planks) for name in """E_Box E_plank_* S_plank_r03""".split()],
+        *[(name, sheet) for name in """R_wallhori_Lv250 Q_Wallfigure Q_Wani R_wallkake_Lv250""".split()],
+        ("Q_IroNuno", cloth),
+        ("Q_MoyouHashira", stitched),
+        *[(name, plain) for name in """F_magne03_02 Q_ishimoyou R_Marb""".split()],
+        *[(name, None) for name in """R_lava* suisyou* cloud_32* BxWoodFall*""".split()],
+]
+
+
 RECIPES = [rule for name in PEOPLE for rule in (
     (name + "_body", figure), (name + "_face*", figure), (name + "_eye.*", eyelid), (name + "_eyeball*", eyeball),
-    (name + "_*hand", hand), (name + "_mant", cloth), (name + "_sheath", worn_metal))] + list(RECIPES)
+    (name + "_*hand", hand), (name + "_mant", cloth), (name + "_sheath", worn_metal))] + NATURE + RECIPES
 
 
 def recipe_for(name):
@@ -2376,17 +3021,18 @@ def halve(a):
 
 
 def write_dds(path, rgba):
-    """Plain RGBA with all its smaller versions."""
+    """Compressed, with all its smaller versions."""
     levels, linear = [], np.concatenate([rgba[..., :3] ** 2.2, rgba[..., 3:]], -1)
     while True:
-        levels.append(to_bytes(np.concatenate([linear[..., :3] ** (1 / 2.2), linear[..., 3:]], -1)).tobytes())
+        levels.append(bc7.compress(np.clip(np.concatenate([linear[..., :3] ** (1 / 2.2), linear[..., 3:]], -1), 0, 1)))
         if linear.shape[0] == 1 and linear.shape[1] == 1:
             break
         linear = halve(linear)
     h, w = rgba.shape[:2]
-    header = struct.pack("<4s7I44x", b"DDS ", 124, 0x2100F, h, w, w * 4, 0, len(levels))
-    header += struct.pack("<2I4s5I", 32, 0x41, b"\0\0\0\0", 32, 0xFF, 0xFF00, 0xFF0000, 0xFF000000)
+    header = struct.pack("<4s7I44x", b"DDS ", 124, 0xA1007, h, w, len(levels[0]), 0, len(levels))
+    header += struct.pack("<2I4s5I", 32, 0x4, b"DX10", 0, 0, 0, 0, 0)
     header += struct.pack("<5I", 0x401008, 0, 0, 0, 0)
+    header += struct.pack("<5I", 98, 3, 0, 1, 0)  # BC7, flat
     with open(path, "wb") as f:
         f.write(header + b"".join(levels))
 
@@ -2430,12 +3076,15 @@ def redraw(job):
     if any(fnmatch.fnmatchcase(name.lower(), n.lower()) for n in LARGE):
         target *= 2
     s = Source(name, file, wraps, folder, target)
+    letters = without_writing(s)
     r = recipe_for(name)(s)
+    if letters:
+        r = write(s, r, letters)
     if s.cut_out and not s.stain:
         alpha = s.rgba[..., 3]
         if fnmatch.fnmatchcase(name, "E_wallpole*"):
             alpha = (alpha + alpha[:, ::-1]) / 2  # a window, the same on both sides
-        r.alpha = s.shape_of(alpha, curved=any(fnmatch.fnmatchcase(name.lower(), n.lower()) for n in BENT))
+        r.alpha = r.alpha if r.own_outline else s.shape_of(alpha, curved=any(fnmatch.fnmatchcase(name.lower(), n.lower()) for n in BENT))
         # Rounded towards its edges.
         for wide, high in ((0.35, 6), (0.8, 8), (1.5, 8)):
             r.height = r.height + high * s.px * blur(r.alpha, s.scale * wide)
@@ -2446,6 +3095,8 @@ def redraw(job):
     about = "%s %dx%d %.1f s, shapes %.2f, worst %.2f" % (name, s.shape[1], s.shape[0], time.time() - started, whole, worst)
     # What is drawn by hand has no painted light around it, unlike the original, so it only has to lie in the same place.
     lost = whole < 0.5 if r.emblem or r.by_hand else r.drawn and (whole < 0.8 or worst < 0.55)
+    if not all(np.isfinite(a).all() for a in (r.color, r.height, r.alpha, r.rough, r.metal)):
+        raise ValueError("has holes")
     files = [os.path.join(looks, file + ".dds")] + [os.path.join(maps, file + end) for end in ("_material.png", "_color.png")]
     across, down = slopes(r.height, wraps)
     if preview:
@@ -2498,10 +3149,15 @@ def main():
             continue
         with open(os.path.join(folder, listed), encoding="utf-8", errors="replace") as f:
             lines = f.read().splitlines()
+        # Rooms have placeholders full of noise for textures that the game takes from the archive of the stage.
+        shared = {(os.path.dirname(c[5]), c[1].lower()) for c in (line.split("\t") for line in lines)
+                  if len(c) > 5 and c[5].endswith("/STG_00.arc")}
         for line in lines:
             file, name, _, wrap_s, wrap_t = line.split("\t")[:5]
             where = (line.split("\t") + [""] * 7)[5]
             if args.archive and not fnmatch.fnmatchcase(where, args.archive):
+                continue
+            if "/Stage/" in where and not where.endswith("/STG_00.arc") and (os.path.dirname(where), name.lower()) in shared:
                 continue
             if file in seen or recipe_for(name) is None:
                 continue

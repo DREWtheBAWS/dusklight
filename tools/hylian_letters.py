@@ -1,6 +1,6 @@
 """The Hylian alphabet of Twilight Princess as shapes, for redrawing lettering. Used by redraw_textures.py.
 
-It stands for the Latin letters one to one. A to V are here, which is what the Temple of Time needs. Capitals are 137
+It stands for the Latin letters one to one. Capitals are 137
 units high from y = 28 to the line they stand on at y = 165, with x and y as in a picture."""
 
 import re
@@ -110,6 +110,16 @@ LETTERS = {
     "V": (129, [oval(34, 75, 20, 13), "M 13 96 C 22 99 34 98 50 97 L 59 165 L 34 165 L 34 162 C 44 162 45 158 43 148 L 36 106 "
                 "C 24 105 16 102 13 96 Z",
                 "M 80 30 L 96 30 C 106 31 112 29 118 28 C 116 36 106 39 95 38 L 88 140 C 87 154 92 161 110 162 L 110 165 L 72 165 Z"]),
+    "W": (205, [stem(30, 46, 31, 25, (22, 22)),
+                "M 113 37 L 113 146 C 113 158 106 162 90 162 L 90 165 L 150 165 L 150 162 C 134 162 128 158 128 146 L 128 37 "
+                "C 170 24 206 10 210 -2 L 183 -2 C 165 14 135 30 113 37 Z", "M 76 102 L 94 131 L 59 131 Z"]),
+    "X": (100, [("M 13 25 Q 25 28 38 28 L 51 28 L 51 146 C 70 134 80 122 76 117 C 66 116 58 112 55 105 Q 66 108 80 108 L 93 108 "
+                 "C 94 132 70 156 44 164 C 20 170 5 158 5 140 C 5 120 18 108 36 108 L 36 36 C 24 35 17 32 13 25 Z",
+                 "M 36 121 C 26 122 18 130 18 140 C 18 150 26 155 36 155 Z")]),
+    "Y": (92, [stem(24, 40, 90, 22, (11, 22)), "M 36 90 C 46 82 66 58 67 50 L 66 35 C 76 34 84 30 89 26 C 88 46 66 74 40 93 Z"]),
+    "Z": (96, ["M 20 63 Q 30 65 42 65 L 57 64 C 56 100 30 140 2 165 C 18 136 34 100 36 72 C 28 71 22 68 20 63 Z",
+               "M 45 26 C 56 29 70 29 81 27 C 80 42 62 52 36 51 L 36 48 C 48 47 58 42 61 34 C 54 33 48 30 45 26 Z",
+               (oval(68, 153, 27, 16), oval(68, 153, 9.5, 12))]),
 }
 
 

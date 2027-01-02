@@ -186,6 +186,27 @@ grow fur, on which parts, and how long, thick, dense and combed it is, so anothe
   used. Nobody has to walk to every place to find them.
 - Order: Ordon and Faron, Forest Temple, Kakariko and Goron Mines, Hyrule Field, the castle town, the other dungeons, twilight last.
 
+Ordon (started 2027-01-01, checked with captures only): the village, the spring, the ranch and all houses, about 170 textures. The same things
+grow and stand everywhere in the game, so each material is one function in `tools/redraw_textures.py` that can be used again:
+- `grass`, `leaves`, `straw`, `pebbles`: single blades, leaves, stalks and stones laid over each other, each in the color the original has in that
+  place. Averaged over a few pixels the picture stays the original's.
+- `cliff`, `soil`, `bark`, `wall_of_stones`: the original's own edges, broken up as stone breaks, with the relief worked out from its light and shade.
+- `natural` puts grass on any of these where the original is green.
+- `planks` combs the grain along the boards and leaves the joints alone. `plaster` has trowel marks and fine cracks. `sheet` is for pictures with many
+  small things, which only get exact outlines.
+- Left as they are: sky, clouds, water, shadows, light.
+
+The files are compressed (BC7, `tools/bc7.py`), a quarter of the size on disk and in video memory.
+
+Ground and cliffs are stretched so far that one pixel of the original is as wide as a hand. Those are drawn at 2048 (`LARGE`), with blades of grass that
+have their real size there.
+
+Signs: `WRITING` in `tools/redraw_textures.py` lists what each says and where. The old letters are cleared away, the surface is drawn, and the real
+letters are painted on. All 26 letters are in `tools/hylian_letters.py` now.
+
+- Open: light through leaves and grass. Skin has it, plants don't. A leaf lit from behind should glow green.
+- Open: a bright line beside the door in Sera's shop, where the model of the room has a gap.
+
 ## Budget
 
 - Video memory: four times the size with color, normal and packed roughness maps, compressed (BC7), is about 8 GB for the whole game, but only around 250 MB
