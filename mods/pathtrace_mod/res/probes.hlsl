@@ -51,7 +51,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     }
     float3 lamps = 0;
     for (i = 0; i < LightCount; ++i) {
-        const float3 to = normalize(Lights[i].pos - pos);
+        const float3 to = wayToLight(Lights[i], pos);
         float3 d;
         float dist;
         const float3 e = lightIrradiance(Lights[i], pos, to, d, dist);

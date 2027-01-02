@@ -291,7 +291,55 @@ float3 offsetOrigin(float3 pos, float3 n) {
     return pos + n * (0.5 + 0.0008 * distance(pos, Eye));
 }
 
+// What a window lets through at a place, spread over blur units.
+float3 throughWindow(Light l, float2 at, float blur) {
+    const float2 uv = l.uv + l.uvAcross * at.x + l.uvDown * at.y;
+    float2 size;
+    Textures[NonUniformResourceIndex(l.texture)].GetDimensions(size.x, size.y);
+    const float perTexel = max(length(l.uvAcross * size), length(l.uvDown * size));
+    const float4 seen = sampleTexture(l.texture, uv, l.wrap, l.wrap >> 2, clamp(log2(max(blur * perTexel, 1)), 0, 6));
+    // Within one picture, as its edges say where the wall starts.
+    const float2 whole = float2((l.wrap & 3) == 0 ? saturate(uv.x) : frac(uv.x),
+                                (l.wrap >> 2 & 3) == 0 ? saturate(uv.y) : frac(uv.y));
+    const bool2 back = bool2((l.wrap & 3) == 2 && frac(uv.x * 0.5) >= 0.5, (l.wrap >> 2 & 3) == 2 && frac(uv.y * 0.5) >= 0.5);
+    const float2 in1 = float2(back.x ? 1 - whole.x : whole.x, back.y ? 1 - whole.y : whole.y);
+    const float2 soft = max(blur * float2(length(float2(l.uvAcross.x, l.uvDown.x)), length(float2(l.uvAcross.y, l.uvDown.y))),
+                            0.004);
+    const float2 low = select(l.pane.xy <= 0, 1.0, saturate((in1 - l.pane.xy) / soft + 0.5));
+    const float2 high = select(l.pane.zw >= 1, 1.0, saturate((l.pane.zw - in1) / soft + 0.5));
+    return (1 - seen.a + seen.a * l.glass * toLinear(seen.rgb)) * (low.x * low.y * high.x * high.y);
+}
+
+// Towards the light from a point, without a surface there.
+float3 wayToLight(Light l, float3 pos) { return l.halfWidth > 0 ? -l.dir : normalize(l.pos - pos); }
+
+// How far apart the rays to a light are.
+float spreadOf(Light l, float dist) { return l.halfWidth > 0 ? 0.015 : min(0.3, 8 / max(dist, 1)); }
+
+float3 windowIrradiance(Light l, float3 pos, float3 n, out float3 dir, out float dist) {
+    dir = -l.dir;
+    const float3 plane = cross(l.across, l.down);
+    dist = dot(pos - l.pos, plane) / dot(l.dir, plane);
+    const float facing = dot(n, dir);
+    if (dist <= 1 || facing <= 0) {
+        dist = max(dist, 1);
+        return 0;
+    }
+    const float3 from = pos - l.dir * dist - l.pos;
+    const float2 at = float2(dot(from, l.across), dot(from, l.down));
+    const float blur = 2 + 0.03 * dist;
+    const float2 inside = saturate((float2(l.halfWidth, l.halfHeight) - abs(at)) / blur + 0.5);
+    if (inside.x * inside.y <= 0) {
+        return 0;
+    }
+    const float r = dist / l.halfDistance;
+    return l.color * throughWindow(l, at, blur) * (inside.x * inside.y * facing / (1 + r * r));
+}
+
 float3 lightIrradiance(Light l, float3 pos, float3 n, out float3 dir, out float dist) {
+    if (l.halfWidth > 0) {
+        return windowIrradiance(l, pos, n, dir, dist);
+    }
     const float3 d = l.pos - pos;
     const float d2 = dot(d, d);
     dist = sqrt(d2);

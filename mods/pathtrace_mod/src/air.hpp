@@ -2,6 +2,7 @@
 
 // The mood of the air in each area (res/air.txt), and what moves through fog on the ground.
 
+#include <array>
 #include <string>
 
 #include "frame.hpp"
@@ -16,5 +17,8 @@ void fill_air(FrameConstants& constants, float groundFog, float motes);
 
 // How much light the darkest corners keep, 1 = usual.
 float air_fill();
+
+// Color of the daylight that comes through windows, next to what windows.txt says.
+std::array<float, 3> air_window_light();
 
 }  // namespace pt

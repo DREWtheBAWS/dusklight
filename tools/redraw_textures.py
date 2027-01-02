@@ -1983,6 +1983,28 @@ def stitched(s):
     return Result(r.color * (1 + 0.9 * line)[..., None], r.height + yarn * 7 * px, r.rough - 0.12 * yarn)
 
 
+def carpet(s, fields, border=stitched):
+    """Short, thick wool. The plain part (rectangles in pixels of the original) is one color there, with noise from
+    shrinking the picture; only the rest has a pattern."""
+    px, n = s.px, 16
+    r = border(s)
+    source = pad_source(s.rgba[..., :3], s.wraps, n)
+    y, x = np.mgrid[0:source.shape[0], 0:source.shape[1]].astype(np.float32) - n + 0.5
+    for left, top, right, bottom in fields:
+        # Its color without that of the border: how worn it is in places.
+        within = ((x > left) & (x < right) & (y > top) & (y < bottom)).astype(np.float32)
+        near = blur(within, 5.0)
+        color = s.crop(enlarge(blur(source * within[..., None], 5.0) / np.maximum(near, 0.02)[..., None], s.scale), n)
+        tufts = np.clip(noise(s.shape, s.seed + 1, 9 * px, 2.2 * px, -0.4), -2.2, 2.2)
+        pressed = noise(s.shape, s.seed + 2, 300 * px, 60 * px, 0.6)
+        # Yarn is never dyed quite evenly.
+        yarn = np.clip(noise(s.shape, s.seed + 3, 40 * px, 7 * px, 0.3), -2, 2)
+        pile = Result(color * (1 + 0.085 * tufts + 0.045 * yarn + 0.03 * pressed)[..., None], tufts * 0.45 * px + pressed * 0.3 * px,
+                      np.full(s.shape, 0.94, np.float32))
+        r = paste(r, pile, inside(s, (left, top, right, bottom), 2 * px))
+    return r
+
+
 def coat(s, rough=0.5):
     """A short, smooth coat, like that of a horse: muscles and folds are soft, and only fine hairs run along them."""
     k, px, n = s.scale, s.px, 16
@@ -3517,7 +3539,10 @@ RECIPES = [rule for name in PEOPLE for rule in (
 RECIPES = [(name, inscription) for name in ("s_Yam_tile01", "F_z_sango01", "L8_R50_gyokuza_wall")] + [
     ("L8_R50_DLBallSW_p", lambda s: cut_lines(s, (
         (32, 32, 21), (32, 32, 11.9), (32, 32, 9.8),
-        (40.5, 4.5, 1.15), (45.5, 23.5, 1.15), (47.5, 32.5, 1.15), (43.5, 58.5, 1.15), (8.5, 47.5, 1.15)))), ("Z_Pole", plaster), ("Lv4_door_rbt", cliff)] + RECIPES
+        (40.5, 4.5, 1.15), (45.5, 23.5, 1.15), (47.5, 32.5, 1.15), (43.5, 58.5, 1.15), (8.5, 47.5, 1.15)))), ("Z_Pole", plaster), ("Lv4_door_rbt", cliff),
+    ("Z_BlueCarpet01", lambda s: carpet(s, [(-9, -9, 999, 49)])), ("Z_RedCarpet01", lambda s: carpet(s, [(-9, -9, 999, 49)])),
+    ("W_Carpet00", lambda s: carpet(s, [(11.5, -9, 999, 52.5)])), ("W_RedCarpet00", lambda s: carpet(s, [(18, -9, 999, 999)])),
+    ("Z_Carpet00", lambda s: carpet(s, [(11, 0, 999, 51)])), ("w_redcarpet00", lambda s: carpet(s, [(18, -9, 999, 999)]))] + RECIPES
 
 
 def recipe_for(name):

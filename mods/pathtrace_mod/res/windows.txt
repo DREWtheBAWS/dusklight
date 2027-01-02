@@ -1,0 +1,40 @@
+# Windows that daylight falls through. It throws the pattern of the window on floor and walls, and shows as a beam in the
+# air. Read when the game starts, and by the "reload" command of the dev file.
+#
+# <area> <texture> [<word> <value>]...
+#   area       name of the game's stage, * stands for anything
+#   texture    what the game calls the window's picture, * stands for anything
+#
+#   bright 100       how strong the light is, in percent
+#   tint 1 1 1       its color: red, green, blue
+#   slant 42         how steeply it falls, in degrees: 0 is level, 90 straight down
+#   turn 18          how far it comes from the side, in degrees; below 0 from the other one
+#   glass 0          light that the solid parts of the picture let through, in their own color. In percent.
+#                    Holes in the picture always let it through
+#   pane 0 0 1 1     the part of the picture that isn't wall: left, top, right, bottom, each from 0 to 1
+#
+# The first line that fits counts. Areas that aren't here have no light from windows. air.txt has the amount for a whole
+# area ("windows"). Outside dungeons the light follows the time of day.
+
+# Temple of Time: tall barred windows, a round one, and the boss hall
+D_MN06B*  E_r51window       bright 160  slant 38
+D_MN06*   R_sindenwind3     bright 110  slant 40
+D_MN06*   Q_MaruMado_00     bright 110  slant 40
+# The same place in the past, with stained glass
+F_SP117   C_SM_R02mado01    bright 130  glass 220  slant 38
+F_SP117   C_SM_R02mado*     bright 90   glass 60   slant 38
+
+# City in the Sky
+D_MN07*   R_tenmados        bright 90   slant 55
+D_MN07*   mado_waku2        bright 90   slant 45
+
+# Hyrule Castle
+D_MN09*   Z_Window00        bright 110  slant 35
+D_MN09A   Q_Madowaku02      bright 110  slant 35  pane 0.35 0.2 1 0.82
+D_MN09*   Q_Madowaku02      bright 110  slant 35  pane 0.35 0.2 1 0.82
+R_SP301   Q_Madowaku02      bright 100  slant 35  pane 0.35 0.2 1 0.82
+
+# Snowpeak Ruins: cold light
+D_MN11*   Z_yasikiwindow    bright 80  tint 0.8 0.92 1.15  slant 35  pane 0.25 0.18 0.75 0.95
+D_MN11*   Q_yasikiwindowHalf bright 80 tint 0.8 0.92 1.15  slant 35  pane 0.5 0.18 1 0.95
+D_MN11*   Z_mado4           bright 80  tint 0.8 0.92 1.15  slant 35  pane 0.27 0.18 0.73 0.95

@@ -120,7 +120,21 @@ struct Light {
     // Filled in by the renderer, and not about this light: where the light with this index in the
     // last frame is now, or -1.
     float successor;
+    // Windows: daylight comes through a rectangle around pos, all in the direction dir.
+    float across[3];  // unit length, like down
+    float halfWidth;  // 0 = a lamp
+    float down[3];
+    float halfHeight;
+    float uv[2];  // of the texture in the middle, and how it changes per unit
+    float uvAcross[2];
+    float uvDown[2];
+    uint32_t texture;  // id, which the renderer turns into a slot. Its holes let the light through
+    uint32_t wrap;     // as in GeomWrapShiftS and T
+    float pane[4];     // the part of the texture that isn't wall: left, top, right, bottom
+    float glass;       // how much the rest of it lets through, in its color
+    float unused[3];
 };
+static_assert(sizeof(Light) == 160);
 
 // What NVIDIA's Ray Reconstruction gets to clean up.
 enum DlssMode : uint32_t {

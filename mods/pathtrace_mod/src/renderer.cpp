@@ -1304,6 +1304,17 @@ struct Renderer::Impl {
                                                                                      1;
         frame.constants.bounceStride = stride;
         frame.constants.lightCount = static_cast<uint32_t>(frame.lights.size());
+        for (Light& light : frame.lights) {
+            if (light.halfWidth <= 0.0f) {
+                continue;
+            }
+            const auto seen = textures.find(light.texture);
+            if (seen == textures.end()) {
+                light = {};
+            } else {
+                light.texture = seen->second.descriptor;
+            }
+        }
         follow_lights(frame.lights);
         slot->probes.clear();
         std::vector<std::array<float, 4>> points;

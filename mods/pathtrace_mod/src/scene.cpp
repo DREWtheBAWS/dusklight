@@ -6,6 +6,7 @@
 #include "fur.hpp"
 #include "gx_texture.hpp"
 #include "materials.hpp"
+#include "windows.hpp"
 
 #include "JSystem/J3DGraphAnimator/J3DJoint.h"
 #include "JSystem/J3DGraphAnimator/J3DModel.h"
@@ -66,6 +67,7 @@ struct CachedShape {
     bool billboard = false;
     float vertexAlpha = 1.0f;  // average
     std::array<Vertex, kSamplePoints> samples{};
+    std::vector<Pane> panes;  // when it may be a window
 };
 
 struct CachedMesh {
@@ -287,7 +289,28 @@ bool has_attr(const GXVtxDescList* desc, GXAttr attr) {
     return false;
 }
 
+// Name of a texture in the model, or null.
+const char* texture_name(J3DModelData* modelData, uint32_t texture) {
+    JUTNameTab* names = modelData != nullptr ? modelData->getTextureName() : nullptr;
+    return names != nullptr && texture < 0xFFFF ? names->getName(static_cast<u16>(texture)) : nullptr;
+}
+
+std::unordered_set<const J3DShape*> window_shapes(J3DModelData* modelData) {
+    std::unordered_set<const J3DShape*> found;
+    for (u16 i = 0; i < modelData->getMaterialNum(); ++i) {
+        J3DMaterial* material = modelData->getMaterialNodePointer(i);
+        J3DTevBlock* tev = material != nullptr ? material->getTevBlock() : nullptr;
+        for (u32 k = 0; k < 8 && tev != nullptr; ++k) {
+            if (may_be_window(texture_name(modelData, tev->getTexNo(k)))) {
+                found.insert(material->getShape());
+            }
+        }
+    }
+    return found;
+}
+
 void build_mesh(J3DModelData* modelData, CachedMesh& cached, MeshUpload& upload) {
+    const auto windows = window_shapes(modelData);
     J3DVertexData& vtx = modelData->getVertexData();
     const AttrFormat pos = attr_format(vtx, GX_VA_POS, vtx.getVtxPosArray());
     const AttrFormat nrm = attr_format(vtx, GX_VA_NRM, vtx.getVtxNrmArray());
@@ -393,6 +416,9 @@ void build_mesh(J3DModelData* modelData, CachedMesh& cached, MeshUpload& upload)
             }
         }
         out.indexCount = static_cast<uint32_t>(upload.indices.size()) - out.firstIndex;
+        if (windows.contains(shape)) {
+            out.panes = find_panes(upload.vertices, std::span{upload.indices}.subspan(out.firstIndex));
+        }
         if (out.indexCount != 0) {
             uint64_t alpha = 0;
             for (size_t i = out.firstIndex; i < upload.indices.size(); ++i) {
@@ -414,6 +440,7 @@ CachedMesh& get_mesh(J3DModelData* modelData, FrameData& frame) {
     signature = hash_value(signature, modelData->getShapeNum());
     signature = hash_value(signature, vtx.getVtxNum());
     signature = hash_value(signature, vtx.getVtxPosArray());
+    signature = hash_value(signature, window_rules_version());
     if (vtx.getVtxPosArray() != nullptr) {
         signature = hash_samples(signature, vtx.getVtxPosArray(), vtx.getVtxArrByteSize(GX_VA_POS));
     }
@@ -2234,6 +2261,24 @@ void add_models(std::vector<DrawnShape>& drawn, Layer layer, FrameData& frame, S
             continue;
         }
         frame.instances.push_back(instance);
+        for (size_t k = begin; k < end && layer != Layer::Water; ++k) {
+            const uint16_t index = drawn[k].shape->getIndex();
+            if (drawn[k].geometry < static_cast<int>(instance.firstGeometry) || index >= mesh.shapes.size() ||
+                mesh.shapes[index].panes.empty())
+            {
+                continue;
+            }
+            const Geometry& geometry = frame.geometries[drawn[k].geometry];
+            const WindowRule* rule = window_rule(texture_name(data, geometry.modelTexture));
+            for (const Pane& pane : mesh.shapes[index].panes) {
+                if (rule != nullptr && pane.mtx < instance.matrixCount) {
+                    const bool front = (geometry.flags & GeomCullBack) != 0;
+                    const bool back = (geometry.flags & GeomCullFront) != 0;
+                    add_window(pane, frame.matrices[instance.firstMatrix + pane.mtx], *rule, geometry,
+                        front ? -1.0f : back ? 1.0f : 0.0f, frame.constants.eye);
+                }
+            }
+        }
         for (size_t k = begin; k < end && layer == Layer::Solid; ++k) {
             if (drawn[k].geometry >= static_cast<int>(instance.firstGeometry)) {
                 add_fur(drawn[k], mesh, instance, frame);
@@ -2372,6 +2417,7 @@ void forget_ground_layers() {
 
 void capture_scene(FrameData& frame, SceneStats& stats) {
     ++g_frame;
+    begin_windows();
     g_drawn.clear();
     g_handDrawn.clear();
     for (LoadedImage& image : take_material_files()) {

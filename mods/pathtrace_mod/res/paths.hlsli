@@ -94,7 +94,7 @@ bool occludedAbove(float3 origin, float3 along, float3 pos, float3 d, float rang
 bool lampReaches(Lamp lamp, float3 origin, float3 geoN, bool flesh = false) {
     const float reach = Lights[lamp.index].shadowRange;
     const bool sunShadow = Lights[lamp.index].sunShadow != 0;
-    float3 d = coneDirection(lamp.dir, min(0.3, 8 / max(lamp.dist, 1)), rnd2());
+    float3 d = coneDirection(lamp.dir, spreadOf(Lights[lamp.index], lamp.dist), rnd2());
     // Stop short of the source: lamps sit inside their own model. A random range fades
     // the shadows of fill lights out instead of cutting them off.
     const float range = reach * (0.3 + 0.7 * rnd());
@@ -102,7 +102,7 @@ bool lampReaches(Lamp lamp, float3 origin, float3 geoN, bool flesh = false) {
     // go by those: the true shape would shadow itself to black. Not on skin, where single triangles of a face would
     // stay bright in the shadow of a wall.
     const bool lent = !flesh && reach < 1e5 && dot(geoN, d) <= 0;
-    const float far = clamp(lamp.dist - 40, 0.1, range);
+    const float far = clamp(lamp.dist - (Lights[lamp.index].halfWidth > 0 ? 8 : 40), 0.1, range);
     const uint mask = sunShadow ? MASK_ROOM : MASK_ALL;
     bool blocked = false;
     if (flesh && dot(geoN, d) < 0.25) {

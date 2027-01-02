@@ -33,7 +33,7 @@ float3 lampGlow(float3 view, float reach) {
     float total = 0;
     for (uint i = 0; i < LightCount; ++i) {
         const Light l = Lights[i];
-        if (l.shadowRange < 1e5) {
+        if (l.shadowRange < 1e5 || l.halfWidth > 0) {
             continue;
         }
         float along;
@@ -63,7 +63,7 @@ float3 lampGlow(float3 view, float reach) {
         const float3 pos = Eye + view * clamp(along + s, 0, reach);
         float3 dir;
         float dist;
-        const float3 light = lightIrradiance(l, pos, normalize(l.pos - pos), dir, dist);
+        const float3 light = lightIrradiance(l, pos, wayToLight(l, pos), dir, dist);
         // Lamps sit inside their own model.
         if (luma(light) > 0 && !occluded(pos, coneDirection(dir, min(0.3, 8 / max(dist, 1)), rnd2()),
                                     max(dist - 40, 0.1)))
@@ -89,6 +89,7 @@ static const float kAround = 0.17;         // light from all sides
 static const float kSun = 0.16;
 static const float kBeams = 9;             // more of the sun where leaves, arches or roofs break it up
 static const float kLamps = 0.9;
+static const float kWindows = 2;           // their beams
 static const float kFill = 0.15;           // lamps without a source in the room
 
 // The fog keeps the hue the game gives each place, at the brightness of the light in it.
@@ -108,7 +109,7 @@ float3 softLimit(float3 light) {
 float3 sunInFog(float3 view) { return SunColor * (kSun * clamp(phase(dot(view, SunDir)), 0.7, 2)); }
 
 // One lamp's light in the air at a point, picked by how much each would give.
-float3 lampInFog(float3 pos) {
+float3 lampInFog(float3 pos, float3 view) {
     uint chosen = 0;
     float total = 0;
     float weight = 0;
@@ -116,8 +117,8 @@ float3 lampInFog(float3 pos) {
     float dist;
     for (uint i = 0; i < LightCount; ++i) {
         const Light l = Lights[i];
-        const float w = luma(lightIrradiance(l, pos, normalize(l.pos - pos), dir, dist)) *
-                        (l.shadowRange < 1e5 ? kFill : kLamps);
+        const float w = luma(lightIrradiance(l, pos, wayToLight(l, pos), dir, dist)) *
+                        (l.shadowRange < 1e5 ? kFill : l.halfWidth > 0 ? kWindows * clamp(phase(dot(view, -l.dir)), 0.7, 2) : kLamps);
         total += w;
         if (w > 0 && rnd() * total < w) {
             chosen = i;
@@ -128,8 +129,8 @@ float3 lampInFog(float3 pos) {
         return 0;
     }
     const Light l = Lights[chosen];
-    const float3 light = lightIrradiance(l, pos, normalize(l.pos - pos), dir, dist);
-    if (occluded(pos, coneDirection(dir, min(0.3, 8 / max(dist, 1)), rnd2()),
+    const float3 light = lightIrradiance(l, pos, wayToLight(l, pos), dir, dist);
+    if (occluded(pos, coneDirection(dir, spreadOf(l, dist), rnd2()),
             clamp(dist - 40, 0.1, l.shadowRange)))
     {
         return 0;
@@ -208,7 +209,7 @@ float4 mistAlong(float3 view, float full) {
     if (SunBeams && !occluded(pos, coneDirection(SunDir, SunAngle, rnd2()), SunRange)) {
         light += 3 * sunInFog(view);
     }
-    light += lampInFog(pos);
+    light += lampInFog(pos, view);
     return float4(softLimit(light * fogTint()) * total, through);
 }
 
@@ -244,7 +245,7 @@ float4 fogAlong(float3 view, float full) {
         if (SunBeams && !occluded(pos, coneDirection(SunDir, SunAngle, rnd2()), SunRange)) {
             light += sunInFog(view) * (covered ? kBeams : 1);
         }
-        light += lampInFog(pos);
+        light += lampInFog(pos, view);
         const float lost = 1 - exp(-density * (end - last));
         last = end;
         sum += softLimit(light * tint) * (through * lost);

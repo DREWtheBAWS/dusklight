@@ -118,6 +118,19 @@ struct Light {
     float sunShadow;  // not 0: shadows of objects fall the way those of the sun do
     float3 cone;  // brightness by cosine off the axis: x + y * cos + z * cos^2
     float successor;  // not about this light: where the one with this index in the last frame is now, or -1
+    // Windows: daylight comes through a rectangle around pos, all in the direction dir.
+    float3 across;
+    float halfWidth;  // 0 = a lamp
+    float3 down;
+    float halfHeight;
+    float2 uv;
+    float2 uvAcross;
+    float2 uvDown;
+    uint texture;
+    uint wrap;
+    float4 pane;
+    float glass;
+    float3 unused;
 };
 
 #define GEOM_ALPHA_TEST 1

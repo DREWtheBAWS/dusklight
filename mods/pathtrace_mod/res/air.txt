@@ -22,6 +22,8 @@
 #
 #   fill 100         light that the darkest corners keep, so shapes can be made out. 0 is pitch black
 #
+#   windows 100      daylight that falls in through windows, see windows.txt. In percent
+#
 # The first line that fits counts. Areas without a line have fog 100, dust 60 and nothing else.
 
 # Woods
@@ -52,11 +54,13 @@ F_SP122* * night    ground 45  thick 50  wind 15 6  fireflies 40
 F_SP122* *          pollen 40
 
 # Dungeons: Forest Temple, Goron Mines, Lakebed Temple, Arbiter's Grounds, Snowpeak Ruins, Temple of Time, Hyrule
-# Castle, the sewers
+# Castle, the sewers. Rooms 1 and 2 of Snowpeak are lived in and heated
 D_MN05* *           ground 60  thick 90   tint 1.1 1.0 0.65  wind 4 2  dust 100  pollen 50  wet 35
 D_MN04* *           embers 130  ash 40
 D_MN01* *           ground 50  thick 80   wind 6 2  wet 80
 D_MN10* *           ground 60  thick 110  wind 3 1  dust 150
+D_MN11* 1           dust 90
+D_MN11* 2           dust 90
 D_MN11* *           ground 40  thick 70   tint 0.95 1.0 1.1  wind 6 3
 D_MN06* *           dust 150
 D_MN09* *           dust 120

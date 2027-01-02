@@ -32,6 +32,7 @@
 #include "mods/svc/ui.h"
 
 #include "air.hpp"
+#include "windows.hpp"
 #include "dev.hpp"
 #include "fur.hpp"
 #include "materials.hpp"
@@ -114,6 +115,7 @@ struct Options {
     Option groundFog{"groundFog"};
     Option motes{"motes"};
     Option relief{"relief"};
+    Option windowLight{"windowLight"};
     Option particles{"particles"};
     Option reuse{"reuse"};
     Option debugView{"debugView"};
@@ -239,6 +241,9 @@ void load_materials() {
     }
     if (load_text("air.txt", text)) {
         pt::load_air_rules(text, error);
+    }
+    if (load_text("windows.txt", text)) {
+        pt::load_window_rules(text, error);
     }
     if (load_text("fur.txt", text)) {
         pt::load_fur_rules(text, error);
@@ -859,6 +864,12 @@ void log_stats() {
                     light.color[2], light.halfDistance, light.shadowRange, light.cone[0],
                     light.cone[1], light.cone[2])
                     .c_str());
+            if (light.halfWidth > 0.0f) {
+                svc_log->info(mod_ctx,
+                    fmt::format("  window {:.0f}x{:.0f} towards {:.2f},{:.2f},{:.2f}", 2.0f * light.halfWidth,
+                        2.0f * light.halfHeight, light.dir[0], light.dir[1], light.dir[2])
+                        .c_str());
+            }
         }
     }
     svc_log->info(mod_ctx,
@@ -974,6 +985,11 @@ void on_scene_begin(ModContext*, const GfxStageContext* stage, void*) {
     pt::use_materials(get_bool(g_options.materials, true));
     pt::use_fur(get_bool(g_options.fur, true));
     pt::capture_scene(*frame, g_stats);
+    auto daylight = pt::air_window_light();
+    for (float& v : daylight) {
+        v *= static_cast<float>(get_int(g_options.windowLight, 100, 0, 300)) / 100.0f;
+    }
+    pt::finish_windows(*frame, daylight);
     frame->hasWater = frame->hasWater && get_bool(g_options.reflections, true);
     c.hasWater = frame->hasWater ? 1 : 0;
     if (get_bool(g_options.particles, true)) {
@@ -1225,6 +1241,9 @@ ModResult build_controls_tab(
         "the ground. Thicker in the morning, in the evening and in rain.");
     add_number(left, "Depth of Stone", g_options.relief, 0, 300, 10, "%",
         "How deep joints and carvings of walls and floors are. Needs redrawn textures.");
+    add_number(left, "Window Light", g_options.windowLight, 0, 300, 10, "%",
+        "Daylight that falls into rooms through windows. res/windows.txt says which, how bright and from "
+        "which side, res/air.txt how much there is in an area.");
     add_number(left, "Dust and Embers", g_options.motes, 0, 300, 10, "%",
         "Small things adrift in the air. res/air.txt says what there is in which area.");
     add_number(left, "Ground Fog", g_options.groundFog, 0, 300, 10, "%",
@@ -1311,6 +1330,7 @@ MOD_EXPORT ModResult mod_initialize(ModError* error) {
         !register_bool(g_options.materials, true) || !register_bool(g_options.fur, true) || !register_int(g_options.shafts, 100) || !register_int(g_options.fog, 100) ||
         !register_int(g_options.groundFog, 100) || !register_int(g_options.motes, 100) ||
         !register_int(g_options.relief, 100) ||
+        !register_int(g_options.windowLight, 100) ||
         !register_bool(g_options.particles, true) || !register_bool(g_options.reuse, true) ||
         !register_int(g_options.debugView, 0))
     {

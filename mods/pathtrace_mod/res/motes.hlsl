@@ -65,7 +65,7 @@ float3 lightOn(float3 pos, float3 view) {
         }
         float3 dir;
         float dist;
-        const float3 c = lightIrradiance(l, pos, normalize(l.pos - pos), dir, dist);
+        const float3 c = lightIrradiance(l, pos, wayToLight(l, pos), dir, dist);
         if (luma(c) > best) {
             best = luma(c);
             lamp = c;

@@ -12,6 +12,7 @@
 
 #include "d/actor/d_a_player.h"
 #include "d/d_com_inf_game.h"
+#include "d/d_kankyo.h"
 #include "dev.hpp"
 #include "f_op/f_op_actor.h"
 #include "f_op/f_op_actor_iter.h"
@@ -32,6 +33,7 @@ struct Air {
     std::array<float, 5> motes{0.6f, 0.0f, 0.0f, 0.0f, 0.0f};
     float wet = 0.0f;
     float fill = 1.0f;
+    float windows = 1.0f;
 };
 constexpr std::array<std::string_view, 5> kMotes{"dust", "pollen", "embers", "fireflies", "ash"};
 
@@ -81,6 +83,7 @@ Air air_here() {
     override_percent("thick", air.thick, 0.01f);
     override_percent("wet", air.wet, 0.01f);
     override_percent("fill", air.fill, 0.01f);
+    override_percent("windows", air.windows, 0.01f);
     for (size_t i = 0; i < kMotes.size(); ++i) {
         override_percent(kMotes[i].data(), air.motes[i], 0.01f);
     }
@@ -195,6 +198,9 @@ void load_air_rules(const std::string& text, std::string& error) {
             } else if (word == "fill") {
                 good = static_cast<bool>(in >> air.fill);
                 air.fill = std::clamp(air.fill, 0.0f, 1000.0f) * 0.01f;
+            } else if (word == "windows") {
+                good = static_cast<bool>(in >> air.windows);
+                air.windows = std::clamp(air.windows, 0.0f, 1000.0f) * 0.01f;
             } else if (word == "wet") {
                 good = static_cast<bool>(in >> air.wet);
                 air.wet = std::clamp(air.wet, 0.0f, 100.0f) * 0.01f;
@@ -220,6 +226,28 @@ float air_fill() {
     return g_now.fill;
 }
 
+std::array<float, 3> air_window_light() {
+    const char* stage = dComIfGp_getStartStageName();
+    std::array<float, 3> color{1.0f, 0.95f, 0.86f};
+    if (stage != nullptr && !std::string_view{stage}.starts_with("D_")) {
+        // Time passes here. In dungeons it stands still.
+        const float hour = dComIfGs_getTime() / 15.0f;
+        const float day = std::clamp(std::min(hour - 5.0f, 19.0f - hour), 0.0f, 1.0f);
+        const float low = 1.0f - std::clamp(std::min(hour - 6.0f, 18.0f - hour) / 2.0f, 0.0f, 1.0f);
+        const std::array<float, 3> moon{0.05f, 0.07f, 0.11f};
+        color[1] *= 1.0f - 0.25f * low;
+        color[2] *= 1.0f - 0.5f * low;
+        for (size_t i = 0; i < 3; ++i) {
+            color[i] = moon[i] + (color[i] - moon[i]) * day;
+        }
+    }
+    const float amount = g_now.windows * (dKy_darkworld_check() ? 0.25f : 1.0f);
+    for (float& v : color) {
+        v *= amount;
+    }
+    return color;
+}
+
 void fill_air(FrameConstants& c, float groundFog, float motes) {
     const float before = std::exchange(g_lastTime, c.time);
     const float step = std::clamp(c.time - before, 0.0f, 0.05f);
@@ -243,6 +271,7 @@ void fill_air(FrameConstants& c, float groundFog, float motes) {
     g_now.wind = wanted.wind;
     fade(g_now.wet, wanted.wet);
     fade(g_now.fill, wanted.fill);
+    fade(g_now.windows, wanted.windows);
     for (size_t i = 0; i < kMotes.size(); ++i) {
         fade(g_now.motes[i], wanted.motes[i]);
         c.motes[i] = g_now.motes[i] * motes;
