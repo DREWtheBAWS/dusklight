@@ -1898,6 +1898,14 @@ def coat(s, rough=0.5):
     return paste(short, long, pale)
 
 
+def silk(s, rough=0.58):
+    """Fine cloth: the folds and the embroidery of the original, and threads too thin to see one by one."""
+    color = worn(s)
+    height, color, detail = folds(s, color, 0.4)
+    weave = noise(s.shape, s.seed + 3, 40 * s.px, 1.2, 0.3, 0.0, 0.1) + noise(s.shape, s.seed + 4, 40 * s.px, 1.2, 0.3, np.pi / 2, 0.1)
+    return Result(color * (1 + 0.008 * weave)[..., None], height + weave * 0.05 * s.px, rough + 0.02 * weave - 0.08 * np.clip(detail, 0, 1))
+
+
 def plain(s, rough=0.45):
     """Only the shapes, with exact outlines and a little life in the surface."""
     px = s.px
@@ -1907,7 +1915,7 @@ def plain(s, rough=0.45):
 
 
 KINDS = {
-    "skin": lambda s: skin(s, pore=0.3), "face": lambda s: eyelid(s, 0.3), "coat": coat, "cloth": cloth, "stitched": stitched, "fine": lambda s: cloth(s, 0.8, 3.5), "leather": leather, "fur": fur,
+    "skin": lambda s: skin(s, pore=0.3), "face": lambda s: eyelid(s, 0.3), "coat": coat, "cloth": cloth, "silk": silk, "stitched": stitched, "fine": lambda s: cloth(s, 0.8, 3.5), "leather": leather, "fur": fur,
     "hair": lambda s: hair(s, dark_gaps=False), "metal": worn_metal, "plate": lambda s: worn_metal(s, 0.34, 1.3), "plain": plain,
     "stone": lambda s: carving(s, "stone", depth=1.2, rough=0.55, smallest=5, faint=0.8),
 }
@@ -1933,18 +1941,16 @@ PARTS = {
         ("skin", [(195, 110), (256, 110), (256, 256), (195, 256)]), ("skin", [(154, 0), (217, 0), (217, 15), (154, 15)]),
         ("leather", [(156, 15), (217, 15), (217, 0), (256, 0), (256, 110), (156, 110)]),
         ("leather", [(136, 95), (154, 95), (154, 127), (136, 127)]), ("leather", [(179, 110), (199, 110), (199, 161), (179, 161)])]),
-    "*zelda": ("fine", []),
-    "hzelda_2": ("fine", []),
     "midona_body": ("plain", [("leather", [(0, 124), (47, 124), (47, 172), (0, 172)]), ("face", [(0, 178), (100, 190), (100, 256), (0, 256)])]),
 }
-PARTS["*zelda"] = PARTS["hzelda_2"] = ("fine", [
+PARTS["*zelda"] = PARTS["hzelda_2"] = ("silk", [
     ("metal", [(72, 0), (171, 0), (171, 84), (116, 50), (100, 40)]), ("metal", [(165, 0), (197, 0), (197, 50), (168, 40)]),
     ("metal", [(26, 16), (51, 16), (51, 54), (26, 54)]), ("metal", [(172, 54), (188, 64), (222, 54), (234, 70), (232, 98), (206, 105), (176, 96)]),
     ("metal", [(188, 51), (212, 51), (212, 61), (188, 61)]), ("metal", [(0, 155), (19, 155), (19, 198), (0, 198)]),
     ("metal", [(24, 134), (37, 134), (37, 155), (24, 155)]), ("metal", [(208, 220), (245, 240), (245, 256), (208, 256)]),
     ("metal", [(243, 48), (256, 48), (256, 86), (250, 86)]),
     ("hair", [(86, 140), (154, 140), (154, 200), (128, 208), (116, 227), (92, 208)]),
-    ("hair", [(128, 205), (170, 196), (198, 206), (212, 256), (130, 256)]), ("hair", [(0, 197), (27, 197), (27, 256), (0, 256)]),
+    ("hair", [(128, 205), (170, 196), (198, 206), (212, 256), (130, 256)]), ("plain", [(0, 197), (27, 197), (27, 256), (0, 256)]),
     ("metal", [(98, 222), (123, 222), (123, 253), (98, 253)]), ("metal", [(123, 214), (134, 210), (141, 256), (123, 256)]),
     ("face", [(27, 168), (70, 168), (88, 190), (96, 225), (115, 256), (27, 256)]),
     ("skin", [(197, 0), (256, 0), (256, 33), (197, 33)]), ("skin", [(155, 88), (175, 86), (190, 106), (186, 118), (170, 132), (155, 132)]),
