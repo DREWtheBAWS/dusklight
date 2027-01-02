@@ -53,6 +53,8 @@ public:
     }
 
     [[nodiscard]] bool failed() const { return m_failed; }
+    // Whether anything but draws was in the list so far.
+    [[nodiscard]] bool states() const { return m_states; }
 
     [[nodiscard]] uint32_t attr_index(const DlDraw& draw, uint32_t vertex, GXAttr attr) const {
         const uint8_t* p = draw.vertices + static_cast<size_t>(vertex) * m_stride + m_offsets[attr];
@@ -80,12 +82,15 @@ public:
             case GX_LOAD_INDX_B:
             case GX_LOAD_INDX_C:
             case GX_LOAD_INDX_D:
+                m_states = true;
                 skip(5);
                 continue;
             case GX_LOAD_CP_REG:
+                m_states = true;
                 skip(6);
                 continue;
             case GX_LOAD_XF_REG:
+                m_states = true;
                 skip(left < 5 ? 5 : 5 + (be16(p + 1) + 1) * 4);
                 continue;
             case GX_AURORA: {
@@ -151,6 +156,7 @@ private:
     uint32_t m_pos = 0;
     uint32_t m_stride = 0;
     bool m_failed = false;
+    bool m_states = false;
     GXAttrType m_types[GX_VA_TEX7 + 1]{};
     uint32_t m_offsets[GX_VA_TEX7 + 1]{};
 };

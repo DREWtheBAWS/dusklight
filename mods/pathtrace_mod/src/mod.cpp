@@ -10,7 +10,9 @@
 
 #include "global.h"
 
+#include "JSystem/J3DGraphAnimator/J3DModel.h"
 #include "JSystem/J3DGraphBase/J3DDrawBuffer.h"
+#include "JSystem/J3DGraphLoader/J3DModelLoader.h"
 #include "JSystem/J3DU/J3DUClipper.h"
 #include "JSystem/JParticle/JPABaseShape.h"
 #include "JSystem/JParticle/JPAResource.h"
@@ -38,6 +40,7 @@
 #include "materials.hpp"
 #include "particles.hpp"
 #include "renderer.hpp"
+#include "round.hpp"
 #include "scene.hpp"
 #include "translucents.hpp"
 
@@ -83,6 +86,9 @@ DEFINE_HOOK(&JPABaseShape::setGX, ParticleSetup);
 DEFINE_HOOK(&J3DMatPacket::draw, MaterialDraw);
 DEFINE_HOOK(&J3DModel::entry, ModelEntry);
 DEFINE_HOOK(&J3DShape::drawFast, ShapeDraw);
+DEFINE_HOOK(&J3DModelLoaderDataBase::load, ModelLoad);
+DEFINE_HOOK(&J3DModelLoaderDataBase::loadBinaryDisplayList, ModelLoadLists);
+DEFINE_HOOK(&J3DModel::setDeformData, ModelDeform);
 DEFINE_HOOK(static_cast<int (J3DUClipper::*)(f32 const (*)[4], Vec, f32) const>(&J3DUClipper::clip),
     ClipperSphereClip);
 DEFINE_HOOK(
@@ -116,6 +122,7 @@ struct Options {
     Option motes{"motes"};
     Option relief{"relief"};
     Option windowLight{"windowLight"};
+    Option roundShapes{"roundShapes"};
     Option particles{"particles"};
     Option reuse{"reuse"};
     Option debugView{"debugView"};
@@ -896,6 +903,11 @@ void log_stats() {
                      gpu.temporalMs, gpu.atrousMs[0], gpu.atrousMs[1], gpu.atrousMs[2],
                      gpu.atrousMs[3], gpu.atrousMs[4], gpu.resolveMs, gpu.reflectMs)
                      .c_str());
+    if (const pt::RoundStats round = pt::take_round_stats(); round.trianglesBefore != 0) {
+        svc_log->info(mod_ctx, fmt::format("rounded {} models: {} triangles became {}", round.models,
+                                   round.trianglesBefore, round.trianglesAfter)
+                                   .c_str());
+    }
 }
 
 // Average time between frames, with the effect on or off.
@@ -1144,6 +1156,22 @@ void on_camera_run_post(ModContext*, void* args, void*, void*) {
     pt::dev::override_camera(mods::arg<dCamera_c*>(args, 0));
 }
 
+void on_model_load_post(ModContext*, void*, void* retval, void*) {
+    if (retval != nullptr && get_bool(g_options.roundShapes, true)) {
+        pt::round_model(*static_cast<J3DModelData**>(retval));
+    }
+}
+
+// Faces in cutscenes move corner by corner.
+HookAction on_model_deform_pre(ModContext*, void* args, void*, void*) {
+    if (auto* model = mods::arg<J3DModel*>(args, 0);
+        model != nullptr && mods::arg<J3DDeformData*>(args, 1) != nullptr)
+    {
+        pt::restore_model(model->getModelData());
+    }
+    return HOOK_CONTINUE;
+}
+
 HookAction on_link_create_pre(ModContext*, void*, void*, void*) {
     pt::dev::override_clothes();
     return HOOK_CONTINUE;
@@ -1241,6 +1269,8 @@ ModResult build_controls_tab(
         "the ground. Thicker in the morning, in the evening and in rain.");
     add_number(left, "Depth of Stone", g_options.relief, 0, 300, 10, "%",
         "How deep joints and carvings of walls and floors are. Needs redrawn textures.");
+    add_toggle(left, "Rounder Shapes", g_options.roundShapes,
+        "Pots, pillars, arches and rocks lose their corners. Shows once an area loads.");
     add_number(left, "Window Light", g_options.windowLight, 0, 300, 10, "%",
         "Daylight that falls into rooms through windows. res/windows.txt says which, how bright and from "
         "which side, res/air.txt how much there is in an area.");
@@ -1331,6 +1361,7 @@ MOD_EXPORT ModResult mod_initialize(ModError* error) {
         !register_int(g_options.groundFog, 100) || !register_int(g_options.motes, 100) ||
         !register_int(g_options.relief, 100) ||
         !register_int(g_options.windowLight, 100) ||
+        !register_bool(g_options.roundShapes, true) ||
         !register_bool(g_options.particles, true) || !register_bool(g_options.reuse, true) ||
         !register_int(g_options.debugView, 0))
     {
@@ -1405,6 +1436,9 @@ MOD_EXPORT ModResult mod_initialize(ModError* error) {
         mods::hook::add_post<ParticleDraw>(on_particle_draw_post) != MOD_OK ||
         mods::hook::add_pre<MaterialDraw>(on_material_draw_pre) != MOD_OK ||
         mods::hook::add_pre<ShapeDraw>(on_shape_draw_pre) != MOD_OK ||
+        mods::hook::add_post<ModelLoad>(on_model_load_post) != MOD_OK ||
+        mods::hook::add_post<ModelLoadLists>(on_model_load_post) != MOD_OK ||
+        mods::hook::add_pre<ModelDeform>(on_model_deform_pre) != MOD_OK ||
         mods::hook::add_post<MaterialDraw>(on_material_draw_post) != MOD_OK)
     {
         return mods::set_error(error, MOD_ERROR, "failed to hook the game renderer");
