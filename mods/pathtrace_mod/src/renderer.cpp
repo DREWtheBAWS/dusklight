@@ -164,6 +164,7 @@ enum PassId {
     PassMist,
     PassProbes,
     PassGuides,
+    PassMotes,
     PassCount
 };
 
@@ -448,6 +449,7 @@ struct Renderer::Impl {
             !compile("mist.hlsl", mainRoot.Get(), next[PassMist], error) ||
             !compile("probes.hlsl", mainRoot.Get(), next[PassProbes], error) ||
             !compile("guides.hlsl", mainRoot.Get(), next[PassGuides], error) ||
+            !compile("motes.hlsl", mainRoot.Get(), next[PassMotes], error) ||
             !compile("skin.hlsl", skinRoot.Get(), nextSkin, error))
         {
             return false;
@@ -1327,6 +1329,8 @@ struct Renderer::Impl {
             list->SetComputeRoot32BitConstants(1, 4, constants, 0);
             if (pass == PassExposure) {
                 list->Dispatch(1, 1, 1);
+            } else if (pass == PassMotes) {
+                list->Dispatch((b + 63) / 64, 1, 1);
             } else if (pass == PassProbes) {
                 list->Dispatch((a + 7) / 8, 1, 1);
             } else if (pass == PassBounce) {
@@ -1385,6 +1389,15 @@ struct Renderer::Impl {
         }
         dispatch(PassExposure, ping);
         dispatch(PassResolve, ping);
+        if (frame.constants.debugView == 0) {
+            constexpr float kUsual[] = {1500.0f, 900.0f, 450.0f, 150.0f, 700.0f};
+            for (uint32_t kind = 0; kind < std::size(kUsual); ++kind) {
+                const float count = std::min(kUsual[kind] * frame.constants.motes[kind], 8192.0f);
+                if (count >= 1.0f) {
+                    dispatch(PassMotes, kind, static_cast<uint32_t>(count));
+                }
+            }
+        }
         timestamp(10);
         if (frame.hasWater) {
             dispatch(PassReflect, ping);

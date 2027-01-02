@@ -11,33 +11,53 @@
 #   thick 100        how much the ground fog hides, in percent
 #   wind 6 2         how fast it drifts, along x and z
 #
-# The first line that fits counts. Areas without a line have fog 100 and nothing on the ground.
+# Adrift in the air, in percent of a usual amount; 0 is none:
+#   dust 60          shows where sunbeams and lamps catch it
+#   pollen 0         larger, greenish gold, drifting up
+#   embers 0         glowing, rising fast
+#   fireflies 0      glowing up and dying down, low over the ground
+#   ash 0            falling flakes
+#
+#   wet 0            how wet the ground is even where no rain falls: dark, with puddles that mirror. In percent
+#
+#   fill 100         light that the darkest corners keep, so shapes can be made out. 0 is pitch black
+#
+# The first line that fits counts. Areas without a line have fog 100, dust 60 and nothing else.
 
 # Woods
-F_SP108* * night    fog 110  ground 75  thick 110  tint 0.75 0.95 1.3  wind 7 3
-F_SP108* *          ground 50  thick 70   wind 7 3
-F_SP117* * night    fog 110  ground 80  thick 120  tint 0.75 0.95 1.3  wind 5 2
-F_SP117* *          ground 65  thick 100  wind 5 2
+F_SP108* * night    fog 110  ground 75  thick 110  tint 0.75 0.95 1.3  wind 7 3  dust 20  fireflies 100  wet 25
+F_SP108* *          ground 50  thick 70   wind 7 3  pollen 100  wet 15
+F_SP117* * night    fog 110  ground 80  thick 120  tint 0.75 0.95 1.3  wind 5 2  dust 20  fireflies 130  wet 25
+F_SP117* *          ground 65  thick 100  wind 5 2  pollen 120  wet 15
 
-# Ordon: the spring, and the village at night
-F_SP104* * night    ground 42  thick 40  tint 0.9 1.0 1.1
-F_SP104* *          ground 35  thick 35
-F_SP103* * night    ground 40  thick 50  tint 0.9 1.0 1.1
+# Ordon: the spring, and the village
+F_SP104* * night    ground 42  thick 40  tint 0.9 1.0 1.1  fireflies 120
+F_SP104* *          ground 35  thick 35  pollen 70
+F_SP103* * night    ground 40  thick 50  tint 0.9 1.0 1.1  fireflies 50
+F_SP103* *          pollen 50
 
 # Water: Lake Hylia, Zora's Domain, the fishing hole
 F_SP115* * night    ground 55  thick 80  wind 14 5
-F_SP113* *          ground 35  thick 50  wind 10 4
-F_SP127* *          ground 35  thick 50  wind 8 3
+F_SP113* *          ground 35  thick 50  wind 10 4  wet 50
+F_SP127* * night    ground 35  thick 50  wind 8 3  fireflies 90
+F_SP127* *          ground 35  thick 50  wind 8 3  pollen 60
 
-# Kakariko's graveyard, and Hyrule Field at night
+# Kakariko's graveyard, Death Mountain, and Hyrule Field
 F_SP111* * night    fog 120  ground 70  thick 110  tint 0.9 1.05 1.0  wind 4 2
 F_SP111* *          ground 45  thick 70  wind 4 2
-F_SP121* * night    ground 45  thick 50  wind 15 6
-F_SP122* * night    ground 45  thick 50  wind 15 6
+F_SP110* *          embers 60  ash 60
+F_SP121* * night    ground 45  thick 50  wind 15 6  fireflies 40
+F_SP121* *          pollen 40
+F_SP122* * night    ground 45  thick 50  wind 15 6  fireflies 40
+F_SP122* *          pollen 40
 
-# Dungeons: Forest Temple, Lakebed Temple, Arbiter's Grounds, Snowpeak Ruins, the sewers
-D_MN05* *           ground 60  thick 90   tint 1.1 1.0 0.65  wind 4 2
-D_MN01* *           ground 50  thick 80   wind 6 2
-D_MN10* *           ground 60  thick 110  wind 3 1
+# Dungeons: Forest Temple, Goron Mines, Lakebed Temple, Arbiter's Grounds, Snowpeak Ruins, Temple of Time, Hyrule
+# Castle, the sewers
+D_MN05* *           ground 60  thick 90   tint 1.1 1.0 0.65  wind 4 2  dust 100  pollen 50  wet 35
+D_MN04* *           embers 130  ash 40
+D_MN01* *           ground 50  thick 80   wind 6 2  wet 80
+D_MN10* *           ground 60  thick 110  wind 3 1  dust 150
 D_MN11* *           ground 40  thick 70   tint 0.95 1.0 1.1  wind 6 3
-R_SP107* *          ground 42  thick 45   tint 0.7 0.75 0.8  wind 4 2
+D_MN06* *           dust 150
+D_MN09* *           dust 120
+R_SP107* *          ground 42  thick 45   tint 0.7 0.75 0.8  wind 4 2  wet 80

@@ -11,7 +11,10 @@ namespace pt {
 // Replaces all rules. Adds a line to error for each that makes no sense.
 void load_air_rules(const std::string& text, std::string& error);
 
-// Game thread, once per frame after the lighting. groundFog is the player's setting, 1 = as the rules say.
-void fill_air(FrameConstants& constants, float groundFog);
+// Game thread, once per frame after the lighting. groundFog and motes are the player's settings, 1 = as the rules say.
+void fill_air(FrameConstants& constants, float groundFog, float motes);
+
+// How much light the darkest corners keep, 1 = usual.
+float air_fill();
 
 }  // namespace pt

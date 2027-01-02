@@ -191,6 +191,9 @@ struct FrameConstants {
     float mistStep;  // seconds since the last frame
     uint32_t mistMovers;
     float movers[2 * kMaxMistMovers][4];  // position and radius, speed and height
+    float motes[5];  // how much dust, pollen, embers, fireflies and ash is in the air, 1 = usual
+    float damp;      // wetness of the ground even where no rain falls, 0 to 1
+    float unused[2];
 };
 static_assert(sizeof(FrameConstants) % 16 == 0);
 

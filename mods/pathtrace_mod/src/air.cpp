@@ -29,7 +29,11 @@ struct Air {
     float ground = 0.0f;
     float thick = 1.0f;
     std::array<float, 2> wind{6.0f, 2.0f};
+    std::array<float, 5> motes{0.6f, 0.0f, 0.0f, 0.0f, 0.0f};
+    float wet = 0.0f;
+    float fill = 1.0f;
 };
+constexpr std::array<std::string_view, 5> kMotes{"dust", "pollen", "embers", "fireflies", "ash"};
 
 struct Rule {
     std::string stage;
@@ -75,6 +79,11 @@ Air air_here() {
     };
     override_percent("ground", air.ground, 1.0f);
     override_percent("thick", air.thick, 0.01f);
+    override_percent("wet", air.wet, 0.01f);
+    override_percent("fill", air.fill, 0.01f);
+    for (size_t i = 0; i < kMotes.size(); ++i) {
+        override_percent(kMotes[i].data(), air.motes[i], 0.01f);
+    }
     return air;
 }
 
@@ -183,6 +192,16 @@ void load_air_rules(const std::string& text, std::string& error) {
                 air.ground = std::clamp(air.ground, 0.0f, 400.0f);
             } else if (word == "tint") {
                 good = static_cast<bool>(in >> air.tint[0] >> air.tint[1] >> air.tint[2]);
+            } else if (word == "fill") {
+                good = static_cast<bool>(in >> air.fill);
+                air.fill = std::clamp(air.fill, 0.0f, 1000.0f) * 0.01f;
+            } else if (word == "wet") {
+                good = static_cast<bool>(in >> air.wet);
+                air.wet = std::clamp(air.wet, 0.0f, 100.0f) * 0.01f;
+            } else if (const auto mote = std::ranges::find(kMotes, word); mote != kMotes.end()) {
+                float& amount = air.motes[mote - kMotes.begin()];
+                good = static_cast<bool>(in >> amount);
+                amount = std::clamp(amount, 0.0f, 1000.0f) * 0.01f;
             } else if (word == "wind") {
                 good = static_cast<bool>(in >> air.wind[0] >> air.wind[1]);
             } else {
@@ -197,7 +216,11 @@ void load_air_rules(const std::string& text, std::string& error) {
     }
 }
 
-void fill_air(FrameConstants& c, float groundFog) {
+float air_fill() {
+    return g_now.fill;
+}
+
+void fill_air(FrameConstants& c, float groundFog, float motes) {
     const float before = std::exchange(g_lastTime, c.time);
     const float step = std::clamp(c.time - before, 0.0f, 0.05f);
     const Air wanted = air_here();
@@ -218,6 +241,20 @@ void fill_air(FrameConstants& c, float groundFog) {
         fade(g_now.tint[i], wanted.tint[i]);
     }
     g_now.wind = wanted.wind;
+    fade(g_now.wet, wanted.wet);
+    fade(g_now.fill, wanted.fill);
+    for (size_t i = 0; i < kMotes.size(); ++i) {
+        fade(g_now.motes[i], wanted.motes[i]);
+        c.motes[i] = g_now.motes[i] * motes;
+    }
+    c.damp = g_now.wet;
+    if (player != nullptr) {
+        c.mistCenter[0] = player->current.pos.x;
+        c.mistCenter[1] = player->current.pos.y;
+        c.mistCenter[2] = player->current.pos.z;
+    } else {
+        c.motes[3] = 0.0f;  // fireflies need to know where the ground is
+    }
 
     c.fog *= g_now.fog;
     std::ranges::copy(g_now.tint, c.fogTint);
@@ -229,10 +266,6 @@ void fill_air(FrameConstants& c, float groundFog) {
     }
     c.mistStep = step;
     std::ranges::copy(g_now.wind, c.mistWind);
-    const cXyz& feet = player->current.pos;
-    c.mistCenter[0] = feet.x;
-    c.mistCenter[1] = feet.y;
-    c.mistCenter[2] = feet.z;
     std::ranges::copy(cell, c.mistCell);
     std::ranges::copy(g_lastCell, c.mistCellBefore);
     g_lastCell = cell;

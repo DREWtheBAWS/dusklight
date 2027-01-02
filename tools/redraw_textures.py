@@ -2602,6 +2602,79 @@ def inscription(s):
     return r
 
 
+def network(marks, k, wide):
+    """Distance, in pixels of the original, to lines drawn through the pixels in marks. A line that is only as wide as a
+    pixel has steps wherever it slants or bends, so its points move until it runs smoothly, half a pixel at most."""
+    h, w = marks.shape
+    spots = {(x, y): n for n, (y, x) in enumerate(zip(*np.nonzero(marks)))}
+    links = []
+    for (x, y), n in spots.items():
+        for dx, dy in ((1, 0), (0, 1), (1, 1), (-1, 1)):
+            m = spots.get((x + dx, y + dy))
+            if m is not None and not (dx and dy and ((x + dx, y) in spots or (x, y + dy) in spots)):
+                links.append((n, m))
+    start = np.float32([(x + 0.5, y + 0.5) for x, y in spots])
+    place, links = start.copy(), np.array(links)
+    count = np.bincount(links.ravel(), minlength=len(start))
+    for _ in range(12):
+        total = np.zeros_like(place)
+        np.add.at(total, links[:, 0], place[links[:, 1]])
+        np.add.at(total, links[:, 1], place[links[:, 0]])
+        # Ends and crossings stay where they are.
+        moved = np.where((count == 2)[:, None], mix(place, total / np.maximum(count, 1)[:, None], 0.6), place)
+        off = moved - start
+        place = start + off * np.minimum(1, 0.55 / np.maximum(np.hypot(off[:, 0], off[:, 1]), 1e-4))[:, None]
+    away = np.full((h * k, w * k), 9.0, np.float32)
+    lone = [(n, n) for n in np.nonzero(count == 0)[0]]
+    for n, m in [*links, *lone]:
+        (ax, ay), (bx, by) = place[n], place[m]
+        x0, x1 = (int(np.clip(v * k, 0, w * k)) for v in (min(ax, bx) - wide, max(ax, bx) + wide))
+        y0, y1 = (int(np.clip(v * k, 0, h * k)) for v in (min(ay, by) - wide, max(ay, by) + wide))
+        y, x = np.mgrid[y0:y1, x0:x1].astype(np.float32)
+        x, y = (x + 0.5) / k, (y + 0.5) / k
+        along = np.clip(((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / max((bx - ax) ** 2 + (by - ay) ** 2, 1e-6), 0, 1)
+        d = np.hypot(x - ax - along * (bx - ax), y - ay - along * (by - ay))
+        away[y0:y1, x0:x1] = np.minimum(away[y0:y1, x0:x1], d)
+    return away
+
+
+def without_specks(marks, least):
+    """Only groups of at least so many pixels that touch."""
+    label = np.where(marks, np.arange(1, marks.size + 1).reshape(marks.shape), 0)
+    for _ in range(sum(marks.shape)):
+        around = np.pad(label, 1)
+        most = np.max([around[1 + y:around.shape[0] - 1 + y, 1 + x:around.shape[1] - 1 + x] for y in (-1, 0, 1) for x in (-1, 0, 1)], 0)
+        label, before = np.where(marks, most, 0), label
+        if (label == before).all():
+            break
+    return marks & (np.bincount(label.ravel())[label] >= least)
+
+
+def cut_lines(s, circles=()):
+    """Even stone with dark lines a pixel wide cut into it: every line is traced, and has clean edges.
+    circles: x, y, radius of those that the lines make."""
+    l = luma(s.rgba[..., :3])
+    ground = blur(np.maximum(pad_source(l, s.wraps, 16), np.median(l)), 6)[16:-16, 16:-16]
+    deep = np.clip(1 - l / np.maximum(ground, 0.02), 0, 1)
+    full = max(float(np.percentile(deep, 97)), 0.05)
+    marks = without_specks(deep > 0.36 * full, 4)
+    y, x = np.mgrid[:l.shape[0], :l.shape[1]] + 0.5
+    for cx, cy, radius in circles:
+        marks &= abs(np.hypot(x - cx, y - cy) - radius) > 0.72
+    away = network(marks, s.scale, 1.5)
+    x, y = grid(s.shape)
+    for cx, cy, radius in circles:
+        away = np.minimum(away, abs(np.hypot(x / s.scale - cx, y / s.scale - cy) - radius))
+    lines = 1 - smooth(0.3, 0.46, away)
+    r = plaster(s, 0.6)
+    even = mix(s.rgba[..., :3], np.median(s.rgba[..., :3], (0, 1)), smooth(0.25, 0.5, deep / full)[..., None])
+    even = np.stack([s.crop(enlarge(blur(pad_source(even[..., c], s.wraps, 16), 1.5), s.scale), 16) for c in range(3)], -1)
+    r.color = np.clip(even * (r.color / np.maximum(blur(r.color, 3 * s.scale), 0.02)), 0, 1)
+    r.color = r.color * (1 - min(full * 1.2, 0.8) * lines)[..., None]
+    r.height = r.height * 0.5 - 2.2 * min(s.scale, 8) * lines
+    return r
+
+
 def pale_marble(s):
     """Polished slabs whose joints and inlays differ only a little: those stay sharp, with clouds and thin veins between."""
     unit = max(s.shape) / 2
@@ -3440,6 +3513,13 @@ RECIPES = [rule for name in PEOPLE for rule in (
     (name + "_*hand", hand), (name + "_mant", cloth), (name + "_sheath", worn_metal))] + NATURE + RECIPES
 
 
+# Found when the whole world had been drawn once: lines too fine for outlines, and plain sand.
+RECIPES = [(name, inscription) for name in ("s_Yam_tile01", "F_z_sango01", "L8_R50_gyokuza_wall")] + [
+    ("L8_R50_DLBallSW_p", lambda s: cut_lines(s, (
+        (32, 32, 21), (32, 32, 11.9), (32, 32, 9.8),
+        (40.5, 4.5, 1.15), (45.5, 23.5, 1.15), (47.5, 32.5, 1.15), (43.5, 58.5, 1.15), (8.5, 47.5, 1.15)))), ("Z_Pole", plaster), ("Lv4_door_rbt", cliff)] + RECIPES
+
+
 def recipe_for(name):
     for pattern, recipe in RECIPES:
         if fnmatch.fnmatchcase(name.lower(), pattern.lower()):
@@ -3477,7 +3557,7 @@ def halve(a):
         a = (a[0::2] + a[1::2]) / 2
     if a.shape[1] > 1:
         a = (a[:, 0::2] + a[:, 1::2]) / 2
-    return a.reshape(h, w, 4)
+    return a.reshape((h, w) + a.shape[2:])
 
 
 def write_dds(path, rgba):
@@ -3530,9 +3610,67 @@ def likeness(s, color, part=None, alpha=None):
     return whole, float(np.percentile(match[drawn], 3)) if drawn.any() else 1.0
 
 
+def larger_pictures(wanted, listed, folder):
+    """The game has smaller copies of many textures for when they are far away. Too few pixels to draw anything from, so
+    they take the picture of the large one. wanted, listed: (name, file) of each texture. Returns small file: (name, file)."""
+    def measure(file):
+        with open(os.path.join(folder, file + ".tga"), "rb") as f:
+            head = f.read(18)
+        return head[12] + head[13] * 256, head[14] + head[15] * 256
+
+    families = {}
+    for name, file in listed:
+        families.setdefault(name.lower()[:5], []).append((name, file))
+    sizes, found = {}, {}
+    for name, file in wanted:
+        family = families.get(name.lower()[:5], [])
+        if len(family) < 2:
+            continue
+        for _, other in family:
+            if other not in sizes:
+                sizes[other] = measure(other)
+        w, h = sizes.get(file) or measure(file)
+        if max(w, h) > 128 or min(w, h) < 16:
+            continue
+        small = None
+        best = 0.86
+        for big, other in sorted(family, key=lambda e: -sizes[e[1]][0]):
+            k = sizes[other][0] // w
+            if k < 2 or (w * k, h * k) != sizes[other]:
+                continue
+            if small is None:
+                small = load_tga(os.path.join(folder, file + ".tga"))
+            picture = load_tga(os.path.join(folder, other + ".tga"))
+            while picture.shape[1] > w:
+                picture = (picture[::2, ::2] + picture[1::2, ::2] + picture[::2, 1::2] + picture[1::2, 1::2]) / 4
+            if np.abs(picture[..., 3] - small[..., 3]).mean() > 0.12:
+                continue
+            a, b = (v[..., :3] * v[..., 3:] for v in (small, picture))
+            a, b = a - a.mean((0, 1)), b - b.mean((0, 1))
+            like = float((a * b).sum() / max(np.sqrt((a * a).sum() * (b * b).sum()), 1e-6))
+            if like > best and a.std() > 0.012:
+                best = like
+                found[file] = (big, other)
+    return found
+
+
+def shrink_to(r, small, steps):
+    """Of a drawing for a large texture, the one for its small copy, in the copy's colors."""
+    for _ in range(steps):
+        r.color, r.height, r.alpha, r.rough, r.metal = (halve(a) for a in (r.color, r.height * 0.5, r.alpha, r.rough, r.metal))
+    shown = np.maximum(small[..., 3:], 0.01)
+    wanted = (small[..., :3] * shown).sum((0, 1)) / shown.sum()
+    shown = np.maximum(r.alpha[..., None], 0.01)
+    now = (r.color * shown).sum((0, 1)) / shown.sum()
+    r.color = np.clip(r.color * np.clip(wanted / np.maximum(now, 0.01), 0.5, 2), 0, 1)
+
+
 def redraw(job):
-    name, file, wraps, folder, looks, maps, target, preview = job
+    name, file, wraps, folder, looks, maps, target, preview, large = job
     started = time.time()
+    own = file
+    if large:
+        copy, (name, file) = name, large
     if any(fnmatch.fnmatchcase(name.lower(), n.lower()) for n in LARGE):
         target *= 2
     s = Source(name, file, wraps, folder, target)
@@ -3553,6 +3691,8 @@ def redraw(job):
             r.height = r.height + high * s.px * blur(r.alpha, s.scale * wide)
     elif s.rgba[..., 3].min() < 0.99:
         r.alpha = s.crop(enlarge(pad_source(s.rgba[..., 3], s.wraps, 4), s.scale), 4)
+    for field in ("alpha", "rough", "metal"):
+        setattr(r, field, np.broadcast_to(np.float32(getattr(r, field)), s.shape))
     # Symbols, lettering and patterns have to stay what they are. Better the original than one that lost its shapes.
     whole, worst = likeness(s, r.color, r.emblem, r.alpha if s.cut_out else None)
     about = "%s %dx%d %.1f s, shapes %.2f, worst %.2f" % (name, s.shape[1], s.shape[0], time.time() - started, whole, worst)
@@ -3561,13 +3701,21 @@ def redraw(job):
     lost = whole < 0.5 if r.emblem or r.by_hand or cut_letters else r.drawn and (whole < 0.8 or worst < 0.55)
     if not all(np.isfinite(a).all() for a in (r.color, r.height, r.alpha, r.rough, r.metal)):
         raise ValueError("has holes")
+    if large:
+        small = load_tga(os.path.join(folder, own + ".tga"))
+        steps = 0
+        while s.shape[1] >> steps > 8 * small.shape[1] and min(s.shape) >> steps > 64:
+            steps += 1
+        shrink_to(r, small, steps)
+        about = "%s as %s" % (copy, about)
+        name, file = copy, own
     files = [os.path.join(looks, file + ".dds")] + [os.path.join(maps, file + end) for end in ("_material.png", "_color.png")]
     across, down = slopes(r.height, wraps)
     if preview:
         up = np.sqrt(np.clip(1 - across ** 2 - down ** 2, 0, 1))
         light = np.clip((across * -0.55 + down * -0.55 + up * 0.63) / 0.63, 0, 2.2)
         lit = np.clip(r.color ** 2.2 * light[..., None], 0, 1) ** (1 / 2.2)
-        k = s.scale
+        k = r.color.shape[0] // load_tga(os.path.join(folder, file + ".tga")).shape[0]
         old = np.repeat(np.repeat(load_tga(os.path.join(folder, file + ".tga")), k, 0), k, 1)
         through = np.float32([0.16, 0.18, 0.24])
         old = mix(through, old[..., :3], old[..., 3:]) if s.cut_out else old[..., :3]
@@ -3596,6 +3744,7 @@ def main():
     parser.add_argument("names", nargs="*", help="textures to redraw, * stands for anything")
     parser.add_argument("--archive", help="only textures from this archive, such as */Yelia.arc")
     parser.add_argument("--size", type=int, default=1024, help="longest side, default 1024")
+    parser.add_argument("--copies", action="store_true", help="only small copies of larger textures")
     parser.add_argument("--preview", help="folder for pictures of old, new, and new in a light from the top left")
     parser.add_argument("--jobs", type=int, default=max((os.cpu_count() or 2) - 3, 1))
     args = parser.parse_args()
@@ -3606,7 +3755,7 @@ def main():
     for path in (looks, maps, args.preview):
         if path:
             os.makedirs(path, exist_ok=True)
-    jobs, seen = [], set()
+    jobs, seen, listed_all = [], set(), {}
     # What the mod wrote while playing, and what read_textures.py found on the disc.
     for listed in ("textures.tsv", "disc.tsv"):
         if not os.path.exists(os.path.join(folder, listed)):
@@ -3618,6 +3767,8 @@ def main():
                   if len(c) > 5 and c[5].endswith("/STG_00.arc")}
         for line in lines:
             file, name, _, wrap_s, wrap_t = line.split("\t")[:5]
+            if recipe_for(name) is not None:
+                listed_all.setdefault(file, name)
             where = (line.split("\t") + [""] * 7)[5]
             if args.archive and not fnmatch.fnmatchcase(where, args.archive):
                 continue
@@ -3629,6 +3780,10 @@ def main():
                 continue
             seen.add(file)
             jobs.append((name, file, (int(wrap_s), int(wrap_t)), folder, looks, maps, args.size, args.preview))
+    large = larger_pictures([j[:2] for j in jobs], [(n, f) for f, n in listed_all.items()], folder)
+    jobs = [j + (large.get(j[1]),) for j in jobs]
+    if args.copies:
+        jobs = [j for j in jobs if j[-1]]
     failed = 0
     with concurrent.futures.ProcessPoolExecutor(args.jobs) as pool:
         for job, future in [(j, pool.submit(redraw, j)) for j in jobs]:

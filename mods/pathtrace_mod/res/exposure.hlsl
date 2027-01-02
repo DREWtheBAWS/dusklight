@@ -5,7 +5,7 @@
 
 static const float kMiddle = 0.12;    // average that needs no correction
 static const float kStrength = 0.45;  // 1 would even out everything
-static const float2 kLimits = float2(0.7, 2.2);
+static const float2 kLimits = float2(0.7, 3.2);
 // Where brightening stops, for the plain average of brightness. Lower in twilight: the game adds a strong glow later.
 static const float kBright = 0.14;
 static const float kBrightTwilight = 0.085;

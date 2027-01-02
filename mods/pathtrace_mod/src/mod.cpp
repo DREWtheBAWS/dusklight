@@ -112,6 +112,7 @@ struct Options {
     Option shafts{"shafts"};
     Option fog{"fog"};
     Option groundFog{"groundFog"};
+    Option motes{"motes"};
     Option particles{"particles"};
     Option reuse{"reuse"};
     Option debugView{"debugView"};
@@ -513,6 +514,19 @@ void apply_realism(pt::FrameData& frame) {
     for (int i = 0; i < 3; ++i) {
         c.actorAmbient[i] += (c.ambient[i] * kAmbient - c.actorAmbient[i]) * actorAmount;
         c.ambient[i] *= mix(1.0f, kAmbient);
+    }
+    if (look && !dKy_darkworld_check()) {
+        // Dark rooms stay dark, but what stands in them can be made out.
+        const float least = 0.03f * pt::air_fill();
+        const float level = luminance({c.ambient[0], c.ambient[1], c.ambient[2]});
+        if (level < least) {
+            constexpr float kCool[3]{0.86f, 1.0f, 1.3f};
+            for (int i = 0; i < 3; ++i) {
+                const float more = (least - level) * kCool[i];
+                c.ambient[i] += more;
+                c.actorAmbient[i] += more;
+            }
+        }
     }
     c.roomLight = mix(c.roomLight, 1.0f);
     for (pt::Light& light : frame.lights) {
@@ -942,7 +956,8 @@ void on_scene_begin(ModContext*, const GfxStageContext* stage, void*) {
     c.debugView = static_cast<uint32_t>(get_int(g_options.debugView, 0, 0, 13));
     fill_camera(*frame, camera);
     fill_lighting(*frame);
-    pt::fill_air(c, static_cast<float>(get_int(g_options.groundFog, 100, 0, 300)) / 100.0f);
+    pt::fill_air(c, static_cast<float>(get_int(g_options.groundFog, 100, 0, 300)) / 100.0f,
+        static_cast<float>(get_int(g_options.motes, 100, 0, 300)) / 100.0f);
     c.gloss = get_bool(g_options.reflections, true) ? 1 : 0;
     c.reuse = get_bool(g_options.reuse, true) ? 1 : 0;
     apply_realism(*frame);
@@ -1204,6 +1219,8 @@ ModResult build_controls_tab(
     add_number(left, "Fog", g_options.fog, 0, 400, 10, "%",
         "Air that shows the light in it: sunbeams between leaves, halos around lamps, mist low over "
         "the ground. Thicker in the morning, in the evening and in rain.");
+    add_number(left, "Dust and Embers", g_options.motes, 0, 300, 10, "%",
+        "Small things adrift in the air. res/air.txt says what there is in which area.");
     add_number(left, "Ground Fog", g_options.groundFog, 0, 300, 10, "%",
         "Low fog in woods, dungeons and other damp places, which gets out of the way of whoever "
         "walks through it.");
@@ -1286,7 +1303,7 @@ MOD_EXPORT ModResult mod_initialize(ModError* error) {
         !register_bool(g_options.autoExposure, true) ||
         !register_bool(g_options.reflections, true) ||
         !register_bool(g_options.materials, true) || !register_bool(g_options.fur, true) || !register_int(g_options.shafts, 100) || !register_int(g_options.fog, 100) ||
-        !register_int(g_options.groundFog, 100) ||
+        !register_int(g_options.groundFog, 100) || !register_int(g_options.motes, 100) ||
         !register_bool(g_options.particles, true) || !register_bool(g_options.reuse, true) ||
         !register_int(g_options.debugView, 0))
     {

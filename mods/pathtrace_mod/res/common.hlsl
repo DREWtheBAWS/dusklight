@@ -63,6 +63,10 @@ cbuffer Frame : register(b0) {
     float MistStep;  // seconds since the last frame
     uint MistMovers;
     float4 Movers[48];  // position and radius, speed and height
+    float4 Motes;  // how many of the first four kinds of motes.hlsl
+    float MotesAsh;
+    float Damp;  // wetness of the ground even where no rain falls, 0 to 1
+    float2 Unused;
 };
 
 cbuffer Pass : register(b1) {
