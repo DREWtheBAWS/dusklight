@@ -192,6 +192,11 @@ const FurArea* area_at(const FurRule& rule, const FurSource& source, float x, fl
     const float scale = rule.style.size > 0.0f ? rule.style.size / static_cast<float>(source.width) : 1.0f;
     const FurArea* last = nullptr;
     for (const FurArea& area : rule.areas) {
+        if (area.wide > 0.0f &&
+            std::abs(static_cast<float>(source.width) / static_cast<float>(source.height) - area.wide) > 0.1f)
+        {
+            continue;
+        }
         if (inside(area.outline, x * scale, y * scale)) {
             last = &area;
         }
@@ -226,13 +231,19 @@ bool solid(const FurSource& source, const std::array<float, 2>& at) {
     return source.rgba[(static_cast<size_t>(y) * source.width + static_cast<size_t>(x)) * 4 + 3] >= 128;
 }
 
-Vec3 texture_color(const FurSource& source, float x, float y, int reach) {
+// The average around a pixel, without what isn't fur next to it.
+Vec3 texture_color(const FurRule& rule, const FurSource& source, float x, float y, int reach) {
     Vec3 sum{};
     int count = 0;
     for (int dy = -reach; dy <= reach; ++dy) {
         for (int dx = -reach; dx <= reach; ++dx) {
             const int px = std::clamp(static_cast<int>(x) + dx, 0, static_cast<int>(source.width) - 1);
             const int py = std::clamp(static_cast<int>(y) + dy, 0, static_cast<int>(source.height) - 1);
+            if ((dx != 0 || dy != 0) &&
+                length_at(rule, source, static_cast<float>(px) + 0.5f, static_cast<float>(py) + 0.5f) <= 0.0f)
+            {
+                continue;
+            }
             const uint8_t* p = source.rgba.data() + (static_cast<size_t>(py) * source.width + px) * 4;
             sum = sum + Vec3{p[0] / 255.0f, p[1] / 255.0f, p[2] / 255.0f};
             ++count;
@@ -414,6 +425,8 @@ void load_fur_rules(const std::string& text, std::string& error) {
                     area.length = std::strtof(word.c_str() + 7, nullptr);
                 } else if (word.starts_with("below=")) {
                     area.below = std::strtof(word.c_str() + 6, nullptr);
+                } else if (word.starts_with("wide=")) {
+                    area.wide = std::strtof(word.c_str() + 5, nullptr);
                 } else if (std::sscanf(word.c_str(), "way=%f,%f", &x, &y) == 2) {
                     const float size = std::max(std::hypot(x, y), 1e-6f);
                     area.way = {x / size, y / size};
@@ -893,7 +906,7 @@ std::shared_ptr<Fur> grow_fur(const FurRule& rule, const FurSource& source) {
             const float up = style.tuft * noise(where, 2) + style.wild * spread(random);
 
             const Vec3 painted =
-                texture_color(source, x, y, 0) * 0.5f + texture_color(source, x, y, 2) * 0.5f;
+                texture_color(rule, source, x, y, 0) * 0.5f + texture_color(rule, source, x, y, 2) * 0.5f;
             GpuStrand strand{};
             std::copy(std::begin(corner), std::end(corner), strand.corners);
             strand.place = byte(b) | byte(c) << 8 | byte(length * 0.5f) << 16 | byte(any(random)) << 24;
@@ -931,7 +944,7 @@ std::shared_ptr<Fur> grow_fur(const FurRule& rule, const FurSource& source) {
                 for (uint32_t k = 0; k < kNodes; ++k) {
                     const Ground::Place& p = places[k * (places.size() - 1) / (kNodes - 1)];
                     const auto texel = ground.texel(p);
-                    colors[k] = texture_color(source,
+                    colors[k] = texture_color(rule, source,
                         wrapped(texel[0] / static_cast<float>(source.width), source.width, source.wrapS),
                         wrapped(texel[1] / static_cast<float>(source.height), source.height, source.wrapT), 1);
                     // The black between the locks is not a color of hair.

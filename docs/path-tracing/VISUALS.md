@@ -158,6 +158,12 @@ grow fur, on which parts, and how long, thick, dense and combed it is, so anothe
   very faint hairs are added. Epona's short coat (`coat`) has no lines at all to speak of.
 - Zelda's braids are on the picture with her clothes. Strands on the long one follow its twists (`paint=1` keeps the painted light). The two
   beside her face are hair with a light cord wound around it: strands grow lengthwise and only where the texture is dark (`way`, `below`).
+- The people of Ordon and Ashei (`PARTS`, `ORDON` in `redraw_textures.py`): clothes, faces, eyes, and strands for everyone with hair.
+  Lower lashes too thin for the original's pixels are drawn as single hairs (`LASHES`), Beth's freckles as round dots (`FRECKLES`),
+  and the flat squares below pasted-on eyes are filled in (`PATCHES`). `wide=` in fur.txt tells textures of one name but two shapes apart.
+- Shadows on skin: on triangles that face away from a light, the ray along the surface only looks for what is near. The rest goes in the
+  light's true direction. Before, such triangles stayed bright in the shade of trees and walls.
+- Open: some strands show over Ashei's metal hair band; Telma's, Renado's and everyone else's clothes outside of Ordon.
 - Characters have several materials side by side on one picture. `PARTS` in the tool says which is where, for Epona, Ilia, Zelda and Midna.
   Every part is made on its own, or such a picture takes many minutes.
 - Open: the Hylian writing along the hem of Zelda's bodice, which has to be read and written anew like the other writing.

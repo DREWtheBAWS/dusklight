@@ -380,6 +380,11 @@ TINY = ("Lv9_candl*", "D_aotubo*")
 # Strong noise over everything, which has to go before shapes are looked for.
 GRAINY = ("cs_boss", "cs_obj_body", "cs_b_body")
 
+# Flat rectangles that mark where something else goes on top, as x0, y0, x1, y1. Their edges show; the skin goes on there.
+PATCHES = {"besu_face": [(10, 48, 26, 77), (24, 37, 39, 52)]}
+# Where single dark pixels are freckles, as x0, y0, x1, y1. They are taken out and drawn as round dots at the end.
+FRECKLES = {"besu_face": (0, 66, 26, 84)}
+
 
 class Source:
     def __init__(self, name, file, wraps, folder, target):
@@ -395,6 +400,11 @@ class Source:
             for x0, y0, x1, y1, axis in parts if fnmatch.fnmatchcase(name, pattern) else ():
                 part = self.rgba[y0:y1, x0:x1, :3]
                 part[:] = mix(part, part.mean(0 if axis == "y" else 1, keepdims=True), 0.9)
+        for x0, y0, x1, y1 in PATCHES.get(name.lower(), ()):
+            gone = np.zeros(alpha.shape, bool)
+            gone[y0:y1, x0:x1] = True
+            fill_in(self.rgba, gone)
+        self.dots = self.freckles(*FRECKLES[name.lower()]) if name.lower() in FRECKLES else []
         self.tiny = any(fnmatch.fnmatchcase(name, n) for n in TINY)
         if any(fnmatch.fnmatchcase(name, n) for n in GRAINY):
             for _ in range(2):
@@ -408,6 +418,23 @@ class Source:
         self.shape = self.size[1] * self.scale, self.size[0] * self.scale
         self.px = max(self.shape) / 1024
         self.seed = zlib.crc32(name.encode()) % 100000
+
+    def freckles(self, x0, y0, x1, y1):
+        """Takes single dark pixels out of the original. Where they were, and how much is left of the light there."""
+        rgb, dots = self.rgba[..., :3], []
+        l = np.pad(luma(rgb), 3, mode="edge")
+        around = np.lib.stride_tricks.sliding_window_view(l, (7, 7)).reshape(*rgb.shape[:2], 49)
+        usual = np.percentile(around, 65, axis=-1)
+        left = luma(rgb) / np.maximum(usual, 1e-3)
+        for y in range(y0, y1):
+            for x in range(x0, x1):
+                if left[y, x] < 0.86 and left[y, x] <= left[max(y - 1, 0):y + 2, max(x - 1, 0):x + 2].min() + 1e-6:
+                    dots.append((x + 0.5, y + 0.5, float(left[y, x])))
+        gone = np.zeros(left.shape, bool)
+        gone[y0:y1, x0:x1] = left[y0:y1, x0:x1] < 0.93
+        if gone.any():
+            fill_in(self.rgba, gone)
+        return dots
 
     def part(self, x0, y0, x1, y1):
         """Only these pixels of the original, as if it was a texture of its own."""
@@ -1363,7 +1390,56 @@ def eyelid(s, pore=1.0):
         calm = s.enlarged(1.6)
         calm = calm * mix(0.45, 1.0, smooth(0.10, 0.45, luma(calm)))[..., None]
         r.color = mix(r.color, calm, smooth(1.0, 0.86, solid)[..., None])
+        for (pattern, width), row in LASHES.items():
+            if width == s.size[0] and fnmatch.fnmatchcase(s.name.lower(), pattern):
+                lashes(s, r, solid, *row)
     return r
+
+
+# Rows of lashes too thin for the pixels of the original: from and to which angle around the opening, clockwise from the
+# right in degrees, how long in pixels of the original, and how many.
+LASHES = {
+    ("kolin_eye.*", 64): (5, 88, 5.0, 17), ("kolin_eye.*", 32): (5, 88, 2.5, 17),
+    ("hzelda_eye.*", 64): (-12, 95, 5.0, 20), ("uri_eye.*", 32): (10, 75, 2.6, 15),
+}
+
+
+def lashes(s, r, solid, start, end, length, count):
+    """Single hairs from the edge of the opening outwards, bent a little, thin at their tips."""
+    k = s.scale
+    hole = solid < 0.5
+    if np.mean(hole) < 0.02:
+        return  # closed
+    y, x = np.mgrid[0:s.shape[0], 0:s.shape[1]].astype(np.float32)
+    cx, cy = float(x[hole].mean()), float(y[hole].mean())
+    rng = np.random.default_rng(s.seed + 9)
+    ink = np.zeros(s.shape, np.float32)
+    reach = np.arange(0, max(s.shape), 0.5)
+    for i in range(count):
+        part = (i + 0.5 + rng.uniform(-0.3, 0.3)) / count
+        a = np.radians(start + (end - start) * part)
+        px, py = cx + np.cos(a) * reach, cy + np.sin(a) * reach
+        inside = (px >= 0) & (py >= 0) & (px < s.shape[1] - 1) & (py < s.shape[0] - 1)
+        open_here = hole[py[inside].astype(int), px[inside].astype(int)]
+        if not open_here.any():
+            continue
+        rim = reach[inside][np.nonzero(open_here)[0][-1]]
+        # Short at both ends of the row.
+        long = length * k * rng.uniform(0.7, 1.1) * (0.45 + 0.55 * np.sin(np.pi * min(max(part, 0.0), 1.0)) ** 0.6)
+        side = rng.uniform(-0.15, 0.1) - 0.25
+        along_ = np.linspace(0, 1, 24)
+        qx = cx + np.cos(a) * (rim - 0.3 * k + long * along_) - np.sin(a) * long * side * along_ ** 2
+        qy = cy + np.sin(a) * (rim - 0.3 * k + long * along_) + np.cos(a) * long * side * along_ ** 2
+        x0, x1 = int(max(qx.min() - k, 0)), int(min(qx.max() + k, s.shape[1]))
+        y0, y1 = int(max(qy.min() - k, 0)), int(min(qy.max() + k, s.shape[0]))
+        if x1 <= x0 or y1 <= y0:
+            continue
+        gx, gy = x[y0:y1, x0:x1, None], y[y0:y1, x0:x1, None]
+        wide = k * 0.20 * (1 - 0.85 * along_)
+        near = np.hypot(gx - qx, gy - qy) - wide
+        ink[y0:y1, x0:x1] = np.maximum(ink[y0:y1, x0:x1], smooth(0.06 * k, -0.06 * k, near.min(-1)) * 0.85)
+    dark = np.float32([0.10, 0.075, 0.06])
+    r.color = mix(r.color, dark, ink[..., None])
 
 
 def face(s):
@@ -1433,6 +1509,11 @@ def polygons(s, outlines, soft=0.0):
             within = np.minimum(within, ((bx - ax) * (y - ay) - (by - ay) * (x - ax)) / length)
         found = np.maximum(found, smooth(-rim, rim, within))
     return found
+
+
+def dot(s, x, y, radius):
+    gx, gy = grid(s.shape)
+    return smooth(radius * 1.35, radius * 0.45, np.hypot((gx + 0.5) / s.scale - x, (gy + 0.5) / s.scale - y))
 
 
 def stroke(s, ax, ay, bx, by, wide):
@@ -1960,11 +2041,45 @@ PARTS["*zelda"] = PARTS["hzelda_2"] = ("silk", [
     ("leather", [(27, 0), (68, 0), (68, 54), (40, 54), (40, 46), (51, 36), (51, 16), (27, 16)]),
 ])
 
+# The people of Ordon.
+PARTS.update({
+    "kolin_body:2": ("stitched", [("hair", box(0, 17, 128, 126)), ("face", box(0, 129, 191, 256))]),
+    "kolin_body": ("stitched", [
+        ("skin", box(0, 22, 120, 77)), ("skin", box(0, 80, 70, 146)), ("skin", box(112, 128, 134, 175)),
+        ("hair", box(120, 19, 256, 89)), ("hair", box(70, 77, 117, 146)), ("hair", box(232, 193, 256, 256))]),
+    "besu_body": ("stitched", [("hair", [(0, 100), (90, 100), (90, 92), (186, 92), (186, 196), (0, 196)])]),
+    "moi_body": ("stitched", [
+        ("skin", box(125, 0, 190, 64)), ("skin", box(132, 63, 184, 118)), ("hair", box(36, 107, 94, 180)), ("hair", box(97, 120, 159, 168))]),
+    "uri_body": ("stitched", [("hair", box(0, 0, 92, 171)), ("hair", box(85, 26, 128, 70)), ("skin", box(86, 113, 130, 171))]),
+    "len_body": ("stitched", [
+        ("hair", box(170, 0, 256, 128)), ("hair", box(79, 0, 173, 37)), ("hair", box(101, 80, 188, 128)), ("leather", box(0, 0, 70, 256))]),
+    "maro_body": ("stitched", [
+        ("hair", box(3, 107, 69, 167)), ("hair", box(158, 105, 214, 189)), ("skin", box(0, 51, 69, 107)), ("skin", box(212, 109, 256, 189))]),
+    "taro_body": ("stitched", [("hair", box(0, 54, 168, 145))]),
+    "jaga_body": ("stitched", [("skin", box(89, 0, 177, 138))]),
+    "hanjo_body": ("stitched", [("hair", box(68, 0, 180, 167)), ("skin", box(0, 0, 60, 47))]),
+    "sera_body": ("stitched", [
+        ("hair", box(0, 0, 128, 92)), ("hair", box(138, 90, 183, 134)), ("hair", box(207, 184, 256, 256)), ("skin", box(0, 93, 80, 202))]),
+    "bou_body": ("stitched", [
+        ("skin", box(191, 63, 256, 125)), ("skin", box(56, 107, 95, 168)), ("skin", box(58, 222, 109, 256)),
+        ("metal", box(151, 63, 191, 123)), ("metal", box(172, 12, 227, 32))]),
+    "ash_body": ("metal", [("cloth", box(0, 157, 116, 256)), ("cloth", box(134, 190, 256, 256)), ("cloth", box(0, 0, 50, 60))]),
+    "ash_face": ("face", [("hair", [(0, 30), (60, 0), (256, 0), (256, 256), (203, 256), (196, 168), (123, 168), (116, 117), (51, 96), (0, 60)])]),
+    "jaga_face": ("face", [("hair", box(79, 0, 198, 87)), ("hair", box(83, 87, 114, 134)), ("hair", box(0, 167, 177, 256))]),
+    "bou_face": ("face", [("hair", box(196, 0, 256, 104))]),
+    "maro_face": ("face", [("hair", box(0, 0, 66, 73))]),
+    "uri_face": ("face", [("stitched", box(142, 12, 256, 133))]),
+    "*_face": ("face", []),
+})
+ORDON = ("bou", "uri", "taro", "maro", "besu", "kolin", "jaga", "hanjo", "sera", "len", "ash", "moi", "bous", "moin", "moir")
+
 
 def figure(s):
     """Characters, with their skin, clothes, leather and metal side by side on one picture."""
     for pattern, (rest, parts) in PARTS.items():
-        if fnmatch.fnmatchcase(s.name.lower(), pattern):
+        # Some come in two shapes. A number tells how many times as wide as high.
+        pattern, _, wide = pattern.partition(":")
+        if fnmatch.fnmatchcase(s.name.lower(), pattern) and (not wide or s.size[0] == int(wide) * s.size[1]):
             break
     else:
         # Nobody has looked at this one: skin is found by its color, and everything else is worn.
@@ -1985,12 +2100,14 @@ def figure(s):
         under = Result(r.color[at], r.height[at], r.rough[at], r.metal[at])
         both = paste(under, small, where[at])
         r.color[at], r.height[at], r.rough[at], r.metal[at] = both.color, both.height, both.rough, both.metal
+    for x, y, left in s.dots:
+        r.color = r.color * (1 - (1 - left) * 0.8 * np.float32([0.75, 1.0, 1.1]) * dot(s, x, y, 0.62)[..., None])
     return r
 
 
 # Cut out of sheets of metal and bent, so without sharp corners. And hair.
 BENT = ("R_lv6stoppal*", "E_lv6_obj_swgate*", "l6_gold*", "R_goldami*", "Q_MaruMado*", "R_sindenwind*", "Q_saku*", "goma2_hair*",
-        "al_hair*", "bl_hair*", "al_eye.*", "hs_hair*", "hs_tail*", "yelia_eye.*", "*zelda_eye*", "zelda", "hzelda*", "ml_tiara*", "ml_accessory*")
+        "al_hair*", "bl_hair*", "al_eye.*", "hs_hair*", "hs_tail*", "*_eye.*", "*zelda_eye*", "zelda", "hzelda*", "ml_tiara*", "ml_accessory*")
 # Seen from close by for the size of the original.
 LARGE = ("zelda", "hzelda", "hzelda_2", "midona_mask*", "al_upbody*", "bl_upbody*", "bl_lowbody*", "cs_boss*", "cs_obj_body*", "cs_body_line", "goma2_body*")
 TILES = {"vein": 0.42, "polish": 0.10, "keep": 0.45, "contrast": 1.15}
@@ -2084,6 +2201,10 @@ RECIPES = [
     ("E_*", lambda s: carving(s, "stone")),
     ("Q_*", lambda s: carving(s, "stone", depth=1.2, rough=0.72)),
 ]
+
+
+RECIPES = [rule for name in ORDON for rule in (
+    (name + "_body", figure), (name + "_face", figure), (name + "_eye.*", eyelid), (name + "_eyeball*", eyeball))] + list(RECIPES)
 
 
 def recipe_for(name):

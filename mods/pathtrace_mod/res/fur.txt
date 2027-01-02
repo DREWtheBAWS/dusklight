@@ -148,6 +148,7 @@ ykM_body length=15 width=0.4 density=0.8 lie=0.85 droop=0.25 tuft=0.6 tuftsize=1
 #   early              how far some of them begin before the hairline
 #   loose              how far they go on past the end of a lock
 #   below=0.3          after "on": only where the texture is darker than this
+#   wide=2             after "on": only on textures this many times as wide as high, for names that come in two shapes
 #   way=1,0            after "on": combed this way on the texture, whatever is painted there
 #   paint=1            keeps the painted light and shade, for braids
 #   fine               over how many pixels the direction of the lines is averaged, 4 when left out
@@ -184,3 +185,41 @@ zelda length=4.5 width=0.09 density=30 follow=1 lift=0.2 loose=0.2 tuft=0.15 tuf
   on 0,198 26,198 26,256 0,256
   on length=0.6 below=0.36 way=1,0 28.5,160 72,160 72,168.5 28.5,168.5
   on length=2 way=1,0 72,160 86,160 90,164 86,168.5 72,168.5
+
+# The people of Ordon. Their hair is on the pictures with their clothes or their faces.
+kolin_body length=14 width=0.13 density=7 follow=1 lift=0.25 loose=0.5 tuft=0.4 tuftsize=3 wild=0.1 uneven=0.45 dark=0.55 bright=1.1 early=0 comb=0,-1,0 outward=1 size=256
+  on wide=1 120,19 256,19 256,89 120,89
+  on wide=1 70,77 117,77 117,146 70,146
+  on wide=1 232,193 256,193 256,256 232,256
+  on wide=2 0,8.5 128,8.5 128,63 0,63
+uri_body length=20 width=0.13 density=7 follow=1 lift=0.25 loose=0.5 tuft=0.4 tuftsize=3 wild=0.1 uneven=0.45 dark=0.55 bright=1.1 early=0 comb=0,-1,0 outward=1 size=256
+  on 0,0 92,0 92,171 0,171
+  on 92,26 128,26 128,70 92,70
+maro_body length=13 width=0.13 density=7 follow=1 lift=0.25 loose=0.5 tuft=0.4 tuftsize=3 wild=0.1 uneven=0.45 dark=0.55 bright=1.1 early=0 comb=0,-1,0 outward=1 size=256
+  on 3,107 69,107 69,167 3,167
+  on 158,105 214,105 214,189 158,189
+taro_body length=13 width=0.13 density=7 follow=1 lift=0.25 loose=0.5 tuft=0.4 tuftsize=3 wild=0.1 uneven=0.45 dark=0.55 bright=1.1 early=0 comb=0,-1,0 outward=1 size=256
+  on 0,54 168,54 168,145 0,145
+besu_body length=18 width=0.13 density=7 follow=1 lift=0.25 loose=0.5 tuft=0.4 tuftsize=3 wild=0.1 uneven=0.45 dark=0.55 bright=1.1 early=0 comb=0,-1,0 outward=1 size=256
+  on 0,100 186,100 186,196 0,196
+  on 90,92 186,92 186,101 90,101
+sera_body length=16 width=0.13 density=7 follow=1 lift=0.25 loose=0.5 tuft=0.4 tuftsize=3 wild=0.1 uneven=0.45 dark=0.55 bright=1.1 early=0 comb=0,-1,0 outward=1 size=256
+  on 0,0 128,0 128,92 0,92
+  on 138,90 183,90 183,134 138,134
+  on 207,184 256,184 256,256 207,256
+moi_body length=12 width=0.13 density=7 follow=1 lift=0.25 loose=0.5 tuft=0.4 tuftsize=3 wild=0.1 uneven=0.45 dark=0.55 bright=1.1 early=0 comb=0,-1,0 outward=1 size=256
+  on 36,107 94,107 94,180 36,180
+  on 97,120 159,120 159,168 97,168
+len_body length=12 width=0.13 density=7 follow=1 lift=0.25 loose=0.5 tuft=0.4 tuftsize=3 wild=0.1 uneven=0.45 dark=0.55 bright=1.1 early=0 comb=0,-1,0 outward=1 size=256
+  on 170,0 256,0 256,128 170,128
+  on 79,0 173,0 173,37 79,37
+  on 101,80 188,80 188,128 101,128
+hanjo_body length=16 width=0.13 density=7 follow=1 lift=0.25 loose=0.5 tuft=0.4 tuftsize=3 wild=0.1 uneven=0.45 dark=0.55 bright=1.1 early=0 comb=0,-1,0 outward=1 size=256
+  on 68,0 180,0 180,167 68,167
+ash_face length=16 width=0.13 density=7 follow=1 lift=0.25 loose=0.5 tuft=0.4 tuftsize=3 wild=0.1 uneven=0.45 dark=0.55 bright=1.1 early=0 comb=0,-1,0 outward=1 size=128 paint=0.6
+  on 2,16 12,12 27,11 27,2 43,1 43,8 66,11 76,26 94,24 94,84 62,105 59,80 66,82 62,58 48,58 26,50 2,32
+  on 96,10 112,2 128,12 128,122 108,122 97,112 101,96 101,55 96,40
+maro_face length=8 width=0.13 density=7 follow=1 lift=0.25 loose=0.5 tuft=0.4 tuftsize=3 wild=0.1 uneven=0.45 dark=0.55 bright=1.1 early=0 comb=0,-1,0 outward=1 size=128
+  on 0,0 33,0 33,36 0,36
+bou_face length=10 width=0.13 density=7 follow=1 lift=0.25 loose=0.5 tuft=0.4 tuftsize=3 wild=0.1 uneven=0.45 dark=0.55 bright=1.1 early=0 comb=0,-1,0 outward=1 size=128
+  on 98,0 128,0 128,52 98,52

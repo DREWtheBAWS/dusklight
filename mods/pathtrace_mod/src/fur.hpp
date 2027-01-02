@@ -47,6 +47,7 @@ struct FurArea {
     bool grows;
     float length = 1.0f;  // next to that of the style
     float below = 1.0f;   // only where the texture is darker than this, 0 to 1: hair with a light cord wound around it
+    float wide = 0.0f;    // only on textures this many times as wide as high, 0 for any
     std::array<float, 2> way{};  // combed this way on the texture, instead of along the painted lines
     std::vector<std::array<float, 2>> outline;
 };

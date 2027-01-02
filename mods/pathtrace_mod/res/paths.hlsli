@@ -83,6 +83,14 @@ float3 fleshCosine(float cosine) {
 // Where that is beyond the horizon, the ray that looks for the light goes along the surface.
 float3 aboveHorizon(float3 d, float3 geoN) { return normalize(d + geoN * max(0.25 - dot(geoN, d), 0)); }
 
+// That ray only tells what is near. It would slip past what casts a shadow from further away, and leave single triangles
+// bright, so there the light is looked for in its true direction, from beyond the body part that this is.
+bool occludedAbove(float3 origin, float3 along, float3 pos, float3 d, float range, uint mask, float skip) {
+    const float body = 45;
+    return occluded(origin, along, min(range, body), mask, skip) ||
+           (range > body + 1 && occluded(pos, d, range, mask, body));
+}
+
 bool lampReaches(Lamp lamp, float3 origin, float3 geoN, bool flesh = false) {
     const float reach = Lights[lamp.index].shadowRange;
     const bool sunShadow = Lights[lamp.index].sunShadow != 0;
@@ -91,14 +99,18 @@ bool lampReaches(Lamp lamp, float3 origin, float3 geoN, bool flesh = false) {
     // the shadows of fill lights out instead of cutting them off.
     const float range = reach * (0.3 + 0.7 * rnd());
     // Side faces often carry the normals of the front, to be lit along with it. Fill lights
-    // go by those: the true shape would shadow itself to black.
-    const bool lent = reach < 1e5 && dot(geoN, d) <= 0;
-    if (flesh) {
-        d = aboveHorizon(d, geoN);
+    // go by those: the true shape would shadow itself to black. Not on skin, where single triangles of a face would
+    // stay bright in the shadow of a wall.
+    const bool lent = !flesh && reach < 1e5 && dot(geoN, d) <= 0;
+    const float far = clamp(lamp.dist - 40, 0.1, range);
+    const uint mask = sunShadow ? MASK_ROOM : MASK_ALL;
+    bool blocked = false;
+    if (flesh && dot(geoN, d) < 0.25) {
+        const float skip = min(1 + 2.5 * rnd(), 0.5 * far);
+        blocked = occludedAbove(origin, aboveHorizon(d, geoN), origin, d, far, mask, skip);
+    } else if (!lent) {
+        blocked = occluded(origin, d, far, mask, flesh ? min(1 + 2.5 * rnd(), 0.5 * far) : 0.05);
     }
-    bool blocked = !lent &&
-                   occluded(origin, d, clamp(lamp.dist - 40, 0.1, range), sunShadow ? MASK_ROOM : MASK_ALL,
-                       flesh ? 1 + 2.5 * rnd() : 0.05);
     if (sunShadow && !blocked) {
         const float3 s = coneDirection(SunDir, SunAngle, rnd2());
         blocked = dot(geoN, s) > 0 &&
@@ -145,16 +157,24 @@ float3 sunLightOnFlesh(float3 pos, float3 n, float3 geoN) {
         float3 origin = offsetOrigin(pos, geoN) +
                         (side * cos(2 * PI * u.x) + cross(geoN, side) * sin(2 * PI * u.x)) * (1.5 * u.y);
         float skip = 0.3 + 2.5 * rnd();
+        bool above = false;
         if (rnd() > smoothstep(0, 0.3, dot(geoN, d))) {
             const float dark = 1 - saturate(3 * min(nl, dot(geoN, d)));
             along = aboveHorizon(d, geoN);
             origin += geoN * 0.3 + n * dark;
             skip = 0.3 + 1.5 * rnd();
+            above = true;
         }
-        if (!occluded(origin, along, range, MASK_ALL, skip) &&
-            (SunRange >= OBJECT_SHADOW ||
-                !occluded(origin, along, OBJECT_SHADOW * (0.3 + 0.7 * rnd()), MASK_ACTOR, skip)))
-        {
+        const float objects = SunRange >= OBJECT_SHADOW ? 0 : OBJECT_SHADOW * (0.3 + 0.7 * rnd());
+        bool blocked;
+        if (above) {
+            blocked = occludedAbove(origin, along, pos, d, range, MASK_ALL, skip) ||
+                      (objects > 0 && occludedAbove(origin, along, pos, d, objects, MASK_ACTOR, skip));
+        } else {
+            blocked = occluded(origin, along, range, MASK_ALL, skip) ||
+                      (objects > 0 && occluded(origin, along, objects, MASK_ACTOR, skip));
+        }
+        if (!blocked) {
             sum += SunColor * near;
         }
     }
