@@ -175,10 +175,20 @@ grow fur, on which parts, and how long, thick, dense and combed it is, so anothe
 - Open: hair painted into other characters' body textures, other characters' skin and clothes, a real cutscene.
 - **Done when:** a close-up of Link in a cutscene holds up in torchlight and in daylight.
 
-### V5. Shape
-- Height maps as relief: stone joints and carvings get depth without new models.
-- Smoother outlines for characters by subdividing their models while loading. Hard parts such as swords need exceptions.
-- New models only for what still looks wrong after that.
+### V5. Shape (done 2027-01-02, checked with captures only)
+
+**Relief from height maps** (`relief.hlsl`). Redrawn stone, wood and ground have a `_height.png` next to their other maps, worked out from the slopes
+of the normal map. Near the camera the view ray walks through it in 18 steps and 4 halvings, so joints and carvings shift and hide each other. Depth is
+limited softly to 9 units (Link is 170 tall): without that, the large door in Snowpeak tore into steps. Dev file `relief N`.
+
+**Rounder shapes** (`round.cpp`, setting "Rounder Shapes"). Models are changed while they load, so the picture and the rays both get the new shape.
+- Nothing goes by name. Edges that bend less than 66 degrees are smooth. Sharper ones and open ones are rims, which only follow the rims next to them.
+- Every edge is split twice and pushed out towards the curve of its normals, by 8 units at most. Ground that can be walked on never rises.
+- Left alone: leaves, grates and other cut-outs, billboards, faces in cutscenes, models with normal maps, and edges that other pieces lie along.
+- Takes effect when an area loads. Two to three times the triangles, 0.1 to 0.5 ms per frame.
+- Large cave mouths stay partly angular, as 8 units are little there.
+
+New models only for what still looks wrong after that.
 
 ### V6. The rest of the game
 - Area by area, most shared textures first. Materials by name do a first pass for everything, then corrections.
@@ -208,7 +218,6 @@ letters are painted on. All 26 letters are in `tools/hylian_letters.py` now.
   side comes through yellower, past the leaves right behind it, and half of its indirect light comes from behind. Ropes and nets need a line,
   or green ones glow. Lamps don't shine through yet, and bounced light takes leaves as solid.
 - `daylight` in the dev file ends the twilight everywhere. Without it a new game shows the field, Kakariko and the lake under its yellow haze.
-- Open: a bright line beside the door in Sera's shop, where the model of the room has a gap.
 
 ## Faron, the Forest Temple, Kakariko and the Goron Mines (2027-01-02, checked with captures only)
 
@@ -242,7 +251,7 @@ Andre found the lighting flat and asked for air like in Red Dead Redemption 2: l
 - Thicker around 6:30, 18:30 and in rain. The twilight realm gets a third, as it has a glow of its own.
 
 Setting "Fog", dev file `fog N`. About 1.5 ms per frame at 1216x896 with textures being redrawn at the same time. The sun doesn't reach into houses in the game, so
-their windows throw no beams.
+their windows throw no beams by themselves, see "Windows" below.
 
 ### Fog on the ground, and the air of each area
 
@@ -256,6 +265,43 @@ The ground fog (`mist.hlsl`) is a flat fluid on a grid of 512 x 512 cells of 10 
   spin turn that into trails and curls. It fills up again within about ten seconds.
 - `mistAlong` in `shafts.hlsl` looks it up at 28 points per view ray and lights one of them per frame with sun, sky and a lamp, all with shadows.
 - It doesn't know walls: fog pushed against one slides through. Water counts as ground.
+
+### Adrift in the air, wet ground, dark corners
+
+The same file sets these per area:
+- `dust`, `pollen`, `embers`, `fireflies`, `ash` (`motes.hlsl`): single specks that are lit by what is around them. Dust shows where a beam or a lamp
+  catches it.
+- `wet`: damp ground with puddles that mirror, also without rain.
+- `fill`: the light that the darkest corners keep. Exposure follows the brightness of the room, but never lifts a cellar to daylight.
+
+### Windows
+
+`res/windows.txt` says which textures are windows. Each throws its pattern into the room as a light with shadows, and as a beam through dust and fog. Stained
+glass colors it. Temple of Time then and now, City in the Sky, Hyrule Castle, Snowpeak and Agitha's house have rules. Works only for windows that are
+drawn on a surface: the bars of the jail in the castle's cellars are modelled.
+
+## The whole world redrawn (2027-01-02, checked with captures and on sheets)
+
+2,469 textures. New since Kakariko:
+- The game has small copies of many textures for far away. They hold too few pixels to draw from, so they take the picture of the large one
+  (`larger_pictures`, `--copies`).
+- `carpet`: plain cloth with a border keeps its weave instead of blotches. `cut_lines`: lines a pixel wide, each traced.
+- A look at numbered sheets of everything found about 60 that had lost something: leaves their teeth, meadows their flowers, walls their faint bands.
+  `kept` compares a redrawn texture with the original at the size of its shapes and puts back what is missing. Worth trying first for anything that
+  looks too plain. `toothed`, `blossoms`, `coral`, `loyal` and `bars` are for cut-outs that had melted.
+
+The sheets are `build/shots/dense_*.png`, on this PC only, and numbers stay the same from round to round (`numbers.txt`). 1 to 553 were shown before.
+
+## Time per frame (2027-01-02)
+
+At 1216x896 with DLSS, quality 2, RTX 3080, standing still in 38 areas with everything on: 3.9 to 7.5 ms, usually 4.5 to 6. The slowest were Faron Woods room 6
+(7.5), the Sacred Grove room 3 (6.9) and Ordon Spring (6.8). Tracing takes 1.1 to 3.7 ms of it, the denoiser 1.8 to 3.2. Larger windows have not been measured.
+
+## Known
+
+- Hyrule Castle's cellars, room 3 (`R_SP107 0 3`), crash the game when entered with the test save. The same with the effect and rounding off.
+- Characters are paused: townspeople, Gorons, Zoras, soldiers, most enemies and Midna still have their old textures or need a second look.
+- Nobody has played any of this yet.
 
 ## Budget
 
