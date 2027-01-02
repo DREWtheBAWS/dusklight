@@ -209,6 +209,10 @@ const Material* find_material(const char* texture, const char* material) {
     return g_found[key] = found;
 }
 
+bool name_fits(const char* pattern, const char* name) {
+    return fits(pattern, name);
+}
+
 uint32_t pack_surface(const Material& material) {
     if (!material.reflects && material.bump <= 0.0f) {
         return kNoSurface;

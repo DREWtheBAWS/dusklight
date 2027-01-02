@@ -28,6 +28,9 @@ Material default_material(DefaultMaterial kind);
 // Null when no rule fits. The result is valid until the rules are loaded again.
 const Material* find_material(const char* texture, const char* material);
 
+// Whether a name has a pattern with * for anything. The pattern has to be in lower case.
+bool name_fits(const char* pattern, const char* name);
+
 // For Geometry::surface, see materialAt in res/material.hlsli.
 constexpr uint32_t kNoSurface = 255;
 uint32_t pack_surface(const Material& material);

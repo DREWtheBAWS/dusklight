@@ -3,6 +3,7 @@
 // Data handed from the game thread to the render worker. No game or D3D12 types in here.
 
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 namespace pt {
@@ -69,6 +70,7 @@ struct Geometry {
     float fadeMatrix[2][3] = {{1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}};
     uint32_t materialMap = 0;  // texture id of the relief and roughness, 0 = none
     uint32_t surface = 255;    // from pack_surface
+    uint32_t modelTexture = ~0u;  // number of the texture in its model
 };
 
 struct Matrix34 {
@@ -91,6 +93,16 @@ struct Instance {
     Layer layer = Layer::Solid;
     // Tells from frame to frame which object this is, to follow its movement. 0 = doesn't matter.
     uint64_t key = 0;
+};
+
+struct Fur;
+// One shape of a model that fur grows on.
+struct FurPatch {
+    std::shared_ptr<Fur> fur;
+    uint32_t firstMatrix;
+    uint32_t matrixCount;
+    float distance;  // from the eye to its nearest part, or less
+    float scale;     // of the model
 };
 
 struct Light {
@@ -184,6 +196,7 @@ struct FrameData {
     std::vector<Instance> instances;
     std::vector<Geometry> geometries;
     std::vector<Matrix34> matrices;
+    std::vector<FurPatch> furs;
     std::vector<Light> lights;
     std::vector<Probe> probes;  // at most kMaxProbes
     bool hasWater = false;

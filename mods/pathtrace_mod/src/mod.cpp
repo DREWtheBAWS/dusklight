@@ -29,6 +29,7 @@
 #include "mods/svc/ui.h"
 
 #include "dev.hpp"
+#include "fur.hpp"
 #include "materials.hpp"
 #include "particles.hpp"
 #include "renderer.hpp"
@@ -97,6 +98,7 @@ struct Options {
     Option autoExposure{"autoExposure"};
     Option reflections{"reflections"};
     Option materials{"materials"};
+    Option fur{"fur"};
     Option shafts{"shafts"};
     Option particles{"particles"};
     Option reuse{"reuse"};
@@ -139,6 +141,7 @@ GfxDeviceInfo g_deviceInfo = GFX_DEVICE_INFO_INIT;
 GfxComputeTypeHandle g_traceType = 0;
 GfxDrawTypeHandle g_compositeType = 0;
 GfxDrawTypeHandle g_reflectionType = 0;
+GfxDrawTypeHandle g_furType = 0;
 GfxStageHookHandle g_sceneBeginHook = 0;
 GfxStageHookHandle g_afterOpaqueHook = 0;
 GfxStageHookHandle g_afterRefractionHook = 0;
@@ -218,6 +221,13 @@ void load_materials() {
         pt::load_material_rules(text, error);
     } else {
         error = "materials.txt is missing";
+    }
+    if (load_text("fur.txt", text)) {
+        pt::load_fur_rules(text, error);
+        pt::forget_fur();
+    }
+    if (load_text("fur.wgsl", text)) {
+        pt::set_fur_shader(text);
     }
     if (!error.empty()) {
         svc_log->error(mod_ctx, error.c_str());
@@ -807,11 +817,12 @@ void log_stats() {
             "scene: {} models ({} skinned), {} plants, {} shapes, {} tris, {} lights, {} painted "
             "layers | skipped: {} billboard, {} cpu-skinned, {} other; {} morphed, {} unreadable "
             "lists | cache: {} "
-            "meshes, {} textures",
+            "meshes, {} textures | fur: {} strands",
             g_stats.models, g_stats.skinned, g_stats.plants, g_stats.shapes, g_stats.triangles,
             g_building != nullptr ? g_building->lights.size() : 0, g_stats.decals,
             g_stats.skippedBillboards, g_stats.skippedCpuSkinned, g_stats.skippedOther,
-            g_stats.morphed, g_stats.unreadableLists, g_stats.meshesCached, g_stats.texturesCached)
+            g_stats.morphed, g_stats.unreadableLists, g_stats.meshesCached, g_stats.texturesCached,
+            g_stats.strands)
             .c_str());
     svc_log->info(mod_ctx,
         fmt::format("gpu: skin {:.2f} ms, build {:.2f} ms ({} structures), trace {:.2f} ms, "
@@ -907,6 +918,7 @@ void on_scene_begin(ModContext*, const GfxStageContext* stage, void*) {
     c.historyValid = history != 0 ? c.historyValid : 0;
     g_stats = {};
     pt::use_materials(get_bool(g_options.materials, true));
+    pt::use_fur(get_bool(g_options.fur, true));
     pt::capture_scene(*frame, g_stats);
     frame->hasWater = frame->hasWater && get_bool(g_options.reflections, true);
     c.hasWater = frame->hasWater ? 1 : 0;
@@ -929,6 +941,9 @@ void on_scene_begin(ModContext*, const GfxStageContext* stage, void*) {
 void on_scene_after_opaque(ModContext*, const GfxStageContext*, void*) {
     if (g_unlit) {
         pt::draw_ground_layers();
+        if (g_building != nullptr && g_normalsAvailable) {
+            g_stats.strands = pt::push_fur(*g_building, svc_gfx, mod_ctx, g_furType);
+        }
         svc_gfx->set_unlit(mod_ctx, false);
         g_unlit = false;
     }
@@ -1117,6 +1132,7 @@ ModResult build_controls_tab(
     add_toggle(left, "Detailed Materials", g_options.materials,
         "Gives surfaces relief, roughness and reflections worked out from their textures. Off: "
         "only metal and polished stone reflect.");
+    add_toggle(left, "Fur", g_options.fur, "Grows fur on the creatures that have it.");
     add_toggle(left, "Reflections and Water", g_options.reflections,
         "Traces reflections on water, metal, polished stone and wet ground, and lets light ripple "
         "under water.");
@@ -1186,7 +1202,7 @@ MOD_EXPORT ModResult mod_initialize(ModError* error) {
         !register_int(g_options.realism, 0) || !register_int(g_options.exposure, 100) ||
         !register_bool(g_options.autoExposure, true) ||
         !register_bool(g_options.reflections, true) ||
-        !register_bool(g_options.materials, true) || !register_int(g_options.shafts, 100) ||
+        !register_bool(g_options.materials, true) || !register_bool(g_options.fur, true) || !register_int(g_options.shafts, 100) ||
         !register_bool(g_options.particles, true) || !register_bool(g_options.reuse, true) ||
         !register_int(g_options.debugView, 0))
     {
@@ -1226,6 +1242,9 @@ MOD_EXPORT ModResult mod_initialize(ModError* error) {
     GfxDrawTypeDesc reflectionDesc = drawDesc;
     reflectionDesc.label = "Water reflections";
     reflectionDesc.user_data = &g_reflectionComposite;
+    GfxDrawTypeDesc furDesc = GFX_DRAW_TYPE_DESC_INIT;
+    furDesc.label = "Fur";
+    furDesc.draw = pt::draw_fur;
     GfxStageHookDesc beginDesc = GFX_STAGE_HOOK_DESC_INIT;
     beginDesc.callback = on_scene_begin;
     GfxStageHookDesc opaqueDesc = GFX_STAGE_HOOK_DESC_INIT;
@@ -1235,6 +1254,7 @@ MOD_EXPORT ModResult mod_initialize(ModError* error) {
     if (svc_gfx->register_compute_type(mod_ctx, &traceDesc, &g_traceType) != MOD_OK ||
         svc_gfx->register_draw_type(mod_ctx, &drawDesc, &g_compositeType) != MOD_OK ||
         svc_gfx->register_draw_type(mod_ctx, &reflectionDesc, &g_reflectionType) != MOD_OK ||
+        svc_gfx->register_draw_type(mod_ctx, &furDesc, &g_furType) != MOD_OK ||
         svc_gfx->register_stage_hook(
             mod_ctx, GFX_STAGE_SCENE_BEGIN, &beginDesc, &g_sceneBeginHook) != MOD_OK ||
         svc_gfx->register_stage_hook(
@@ -1296,12 +1316,13 @@ MOD_EXPORT ModResult mod_shutdown(ModError*) {
     }
     pt::reset_scene();
     pt::close_material_files();
+    pt::release_fur();
     g_renderer.shutdown();
     g_litComposite.release();
     g_reflectionComposite.release();
     g_options = {};
     g_traceType = 0;
-    g_compositeType = g_reflectionType = 0;
+    g_compositeType = g_reflectionType = g_furType = 0;
     g_sceneBeginHook = g_afterOpaqueHook = g_afterRefractionHook = 0;
     g_controlsWindow = 0;
     return MOD_OK;

@@ -159,7 +159,12 @@ void main(uint3 id : SV_DispatchThreadID) {
     const float reach = 2 + 0.004 * dist;
     float3 motion;
     Surface under;
-    const bool actor = objectAt(pos - view * reach, view, 2 * reach, under, motion);
+    const bool fur = isFur(screenPixel(id.xy));
+    bool actor = objectAt(pos - view * reach, view, (fur ? 20 : 2) * reach, under, motion);
+    if (fur && !actor) {
+        // Past the edge of the body.
+        actor = objectAt(pos, -geoN, 60, under, motion);
+    }
     Img[IMG_MOMENTS + (FrameIndex & 1)][id.xy] = float4(motion, 0);
     const float lampScale = actor ? 1 : RoomLight;
 
@@ -182,7 +187,10 @@ void main(uint3 id : SV_DispatchThreadID) {
     const float wet = roomAmbient ? wetAt(pos, n, geoN) : 0;
     const float3 albedo = toLinear(InColor[screenPixel(id.xy)].rgb);
     Material m = {1, 0, 0};
-    if (under.geom != ~0u) {
+    if (fur) {
+        m.roughness = 0.5;
+        m.f0 = 0.04 * saturate(0.3 + 4 * luma(albedo));
+    } else if (under.geom != ~0u) {
         const Geom g = Geoms[under.geom];
         Corner c = cornerOf(g, under.primitive, under.corners.bary.yz);
         const float pixelSize = distance(worldAt(uv + float2(0, 1.0 / Size.y), depth), pos);

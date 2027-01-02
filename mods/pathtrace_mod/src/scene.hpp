@@ -30,11 +30,15 @@ struct SceneStats {
     uint32_t unreadableLists = 0;
     uint32_t meshesCached = 0;
     uint32_t texturesCached = 0;
+    uint32_t strands = 0;
 };
 
 // Whether surfaces get relief and reflections worked out from their textures. Without, only what is
 // known to be metal or polished reflects.
 void use_materials(bool on);
+void use_fur(bool on);
+// After the rules for it have changed.
+void forget_fur();
 
 // Game thread only. Reads the opaque J3D draw lists that are about to be drawn and fills in
 // geometry, matrices and any meshes/textures the renderer has not seen yet.

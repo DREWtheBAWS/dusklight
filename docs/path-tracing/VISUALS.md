@@ -86,7 +86,7 @@ How it turned out:
   textures reflect less, or black fur and soot turn gray.
 - Left out: normal maps where bounced rays hit, which would hardly show, and height maps, which belong to V5.
 
-### V2. Pilot: Temple of Time (textures redrawn 2027-01-01, checked with captures only; Armogohma and the boss room are open)
+### V2. Pilot: Temple of Time (done 2027-01-01, checked with captures only)
 - Materials for its own textures, and for Armogohma.
 - Color textures at four to sixteen times the size, 1024 pixels on the longest side.
 - **Done when:** side by side with today's captures it reads as a different generation, and no texture looks out of place next to its neighbours.
@@ -111,6 +111,23 @@ named for another pass. What is known to be weak:
 - 16, 44: the signs look like writing but match no known letters; they keep the shape they have.
 - 29, 46: the painted rods bend a little at their ends.
 - 41: the rust on the boss door looks painted.
+
+Armogohma and its arena (`D_MN06A`, room 50) are redrawn as 65 to 83. Weak there:
+- 68: the thin glowing zigzags break up in places.
+- 77: the small key pattern on the candle holders is muddled.
+- The treasure chests, the chain and the sparkles keep their original textures.
+
+### V2b. Fur (Armogohma and Wolf Link done 2027-01-01, checked with captures only)
+Strands that grow out of the skin of animated models, asked for on top of the plan to match the fur of the demo's spider. `res/fur.txt` says which textures
+grow fur, on which parts, and how long, thick, dense and combed it is, so another creature takes a few lines and no code.
+
+- The mod spreads roots over the skin once per model, in the background, with the color the texture has there. `res/fur.wgsl` moves them with the same
+  joints as the model and draws each strand as a ribbon together with the game's own models, so the traced light falls on them as on anything else.
+- Strands never get thinner than a pixel. Far away fewer and wider ones get drawn, in the average color of the fur.
+- Cost: 84,000 strands on Armogohma and 99,000 on Wolf Link, 5.0 to 5.9 ms per frame with the fur and 5.0 to 5.4 without, which is hardly more than the
+  measurements vary.
+- Left out: rays don't see the strands, so they cast no shadows of their own and are missing from reflections. Nothing moves them but the joints: no wind, no swing.
+- Open: other furry creatures (wolves, monkeys, cats, goats, Epona), together with their textures in V4.
 
 ### V3. Light and color grading for the new look
 - Lights with a visible source do the work: windows, torches. Fill lights without one fade, ambient drops, and bounced light takes over.

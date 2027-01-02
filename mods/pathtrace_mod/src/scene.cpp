@@ -3,9 +3,11 @@
 #include "scene.hpp"
 
 #include "display_list.hpp"
+#include "fur.hpp"
 #include "gx_texture.hpp"
 #include "materials.hpp"
 
+#include "JSystem/J3DGraphAnimator/J3DJoint.h"
 #include "JSystem/J3DGraphAnimator/J3DModel.h"
 #include "JSystem/J3DGraphAnimator/J3DModelData.h"
 #include "JSystem/J3DGraphBase/J3DDrawBuffer.h"
@@ -40,6 +42,7 @@
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <future>
 #include <map>
 #include <optional>
 #include <span>
@@ -106,6 +109,15 @@ std::unordered_map<const void*, SoftMesh> g_softMeshes;
 std::unordered_map<const void*, CachedTexture> g_textures;
 std::unordered_set<uint32_t> g_fileMaps;  // ids of maps that have arrived from files
 bool g_useMaterials = true;
+
+struct CachedFur {
+    std::shared_ptr<Fur> fur;  // null while it is growing
+    std::future<std::shared_ptr<Fur>> growing;
+    uint64_t lastUsed = 0;
+};
+std::map<std::pair<uint32_t, uint16_t>, CachedFur> g_furs;  // by mesh id and shape
+bool g_useFur = true;
+
 std::vector<DrawnShape> g_drawn;
 std::vector<DrawnShape> g_drawnWater;
 std::vector<J3DPacket*> g_handDrawn;  // everything in the lists that is not a model
@@ -1175,6 +1187,7 @@ Geometry make_geometry(const DrawnShape& drawn, const CachedShape& shape, FrameD
                 if (texture != nullptr) {
                     texMap = order->getTexMap();
                     textureIndex = texNo;
+                    geometry.modelTexture = texNo;
                     const ResTIMG* timg = drawn.texture->getResTIMG(texNo);
                     geometry.flags |= (timg->wrapS & 3) << GeomWrapShiftS | (timg->wrapT & 3)
                                                                                 << GeomWrapShiftT;
@@ -1950,6 +1963,141 @@ Lighting lighting_of(J3DMaterial* material) {
     return lighting_of(settings);
 }
 
+// ---- fur ---------------------------------------------------------------------------------------
+
+// The model at rest: where the space of each joint is, by the numbers in drawMatrices.
+std::vector<Matrix34> rest_matrices(J3DModelData* data, const std::vector<uint16_t>& drawMatrices) {
+    std::vector<std::array<float, 12>> joints(data->getJointNum());
+    const auto visit = [&](const auto& self, J3DJoint* joint, MtxP parent) -> void {
+        for (; joint != nullptr; joint = joint->getYounger()) {
+            const J3DTransformInfo& info = joint->getTransformInfo();
+            Mtx own;
+            J3DGetTranslateRotateMtx(info, own);
+            MTXConcat(parent, own, own);
+            Mtx scaled;
+            MTXScale(scaled, info.mScale.x, info.mScale.y, info.mScale.z);
+            MTXConcat(own, scaled, own);
+            if (joint->getJntNo() < joints.size()) {
+                std::memcpy(joints[joint->getJntNo()].data(), own, sizeof(Mtx));
+            }
+            self(self, joint->getChild(), own);
+        }
+    };
+    Mtx identity;
+    MTXIdentity(identity);
+    visit(visit, data->getJointTree().getRootNode(), identity);
+
+    std::vector<Matrix34> rest;
+    for (const uint16_t drawMtx : drawMatrices) {
+        // What several joints move is stored where it is at rest already.
+        Matrix34 m{{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}};
+        if (drawMtx < data->getDrawMtxNum() && data->getDrawMtxFlag(drawMtx) == 0) {
+            const uint16_t joint = data->getDrawMtxIndex(drawMtx);
+            if (joint < joints.size()) {
+                std::memcpy(m.m, joints[joint].data(), sizeof(m.m));
+            }
+        }
+        rest.push_back(m);
+    }
+    return rest;
+}
+
+void start_fur(const DrawnShape& drawn, const Geometry& geometry,
+    const FurRule& rule, std::future<std::shared_ptr<Fur>>& growing) {
+    const ResTIMG* timg = drawn.texture->getResTIMG(geometry.modelTexture);
+    const uint8_t* image = drawn.texture->getImgDataPtr(geometry.modelTexture);
+    J3DModelData* data = drawn.model->getModelData();
+    const uint8_t* header = image - static_cast<int32_t>(timg->imageOffset);
+    std::vector<uint8_t> rgba = decode_gx_texture(timg->format, timg->width, timg->height, image,
+        timg->colorFormat,
+        timg->indexTexture != 0 ? header + static_cast<int32_t>(timg->paletteOffset) : nullptr);
+    CachedMesh mesh;
+    MeshUpload upload;
+    build_mesh(data, mesh, upload);
+    std::vector<Matrix34> rest = rest_matrices(data, mesh.drawMatrices);
+    const CachedShape shape = mesh.shapes[drawn.shape->getIndex()];
+    FurSource source{};
+    source.width = timg->width;
+    source.height = timg->height;
+    source.wrapS = timg->wrapS;
+    source.wrapT = timg->wrapT;
+    source.vertexColor = (geometry.flags & GeomVertexColor) != 0;
+    for (uint32_t c = 0; c < 3; ++c) {
+        source.color[c] = geometry.tint[c] *
+                          (source.vertexColor ?
+                                  1.0f :
+                                  static_cast<float>(geometry.matColor >> (c * 8) & 255) / 255.0f);
+    }
+    growing = std::async(std::launch::async,
+        [=, rule = rule, upload = std::move(upload), rest = std::move(rest),
+            rgba = std::move(rgba)]() mutable {
+            std::array<double, 3> sum{};
+            for (const Vertex& v : upload.vertices) {
+                const auto& m = rest[v.mtx].m;
+                for (int r = 0; r < 3; ++r) {
+                    sum[r] += m[r][0] * v.pos[0] + m[r][1] * v.pos[1] + m[r][2] * v.pos[2] + m[r][3];
+                }
+            }
+            for (int r = 0; r < 3; ++r) {
+                source.middle[r] =
+                    static_cast<float>(sum[r] / static_cast<double>(upload.vertices.size()));
+            }
+            source.vertices = upload.vertices;
+            source.indices = std::span{upload.indices}.subspan(shape.firstIndex, shape.indexCount);
+            source.rest = rest;
+            source.rgba = rgba;
+            return grow_fur(rule, source);
+        });
+}
+
+void add_fur(const DrawnShape& drawn, const CachedMesh& mesh, const Instance& instance,
+    FrameData& frame) {
+    const Geometry& geometry = frame.geometries[drawn.geometry];
+    J3DModelData* data = drawn.model->getModelData();
+    if (!g_useFur || drawn.packetHidden || drawn.material == nullptr || geometry.modelTexture == ~0u ||
+        geometry.modelTexture >= drawn.texture->getNum())
+    {
+        return;
+    }
+    JUTNameTab* textures = drawn.texture == data->getTexture() ? data->getTextureName() : nullptr;
+    JUTNameTab* materials = data->getMaterialName();
+    const FurRule* rule =
+        find_fur(textures != nullptr ? textures->getName(geometry.modelTexture) : nullptr,
+            materials != nullptr ? materials->getName(drawn.material->getIndex()) : nullptr);
+    if (rule == nullptr) {
+        return;
+    }
+    const uint16_t index = drawn.shape->getIndex();
+    CachedFur& cached = g_furs[{mesh.id, index}];
+    cached.lastUsed = g_frame;
+    if (cached.fur == nullptr) {
+        if (!cached.growing.valid()) {
+            start_fur(drawn, geometry, *rule, cached.growing);
+        } else if (cached.growing.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+            cached.fur = cached.growing.get();
+        }
+        if (cached.fur == nullptr) {
+            return;
+        }
+    }
+    float nearest = 1e9f;
+    float scale = 1.0f;
+    for (const Vertex& v : mesh.shapes[index].samples) {
+        const auto& m = frame.matrices[instance.firstMatrix + v.mtx].m;
+        float square = 0.0f;
+        for (int r = 0; r < 3; ++r) {
+            const float d = m[r][0] * v.pos[0] + m[r][1] * v.pos[1] + m[r][2] * v.pos[2] + m[r][3] -
+                            frame.constants.eye[r];
+            square += d * d;
+        }
+        nearest = std::min(nearest, std::sqrt(square));
+        scale = std::sqrt(m[0][0] * m[0][0] + m[1][0] * m[1][0] + m[2][0] * m[2][0]);
+    }
+    // There are only a few samples.
+    frame.furs.push_back(
+        {cached.fur, instance.firstMatrix, instance.matrixCount, nearest * 0.5f, scale});
+}
+
 void add_models(std::vector<DrawnShape>& drawn, Layer layer, FrameData& frame, SceneStats& stats) {
     std::stable_sort(drawn.begin(), drawn.end(), [](const DrawnShape& a, const DrawnShape& b) {
         return a.model != b.model ? a.model < b.model : a.shape->getIndex() < b.shape->getIndex();
@@ -2051,6 +2199,11 @@ void add_models(std::vector<DrawnShape>& drawn, Layer layer, FrameData& frame, S
             continue;
         }
         frame.instances.push_back(instance);
+        for (size_t k = begin; k < end && layer == Layer::Solid; ++k) {
+            if (drawn[k].geometry >= static_cast<int>(instance.firstGeometry)) {
+                add_fur(drawn[k], mesh, instance, frame);
+            }
+        }
         frame.hasWater |= layer == Layer::Water;
         frame.constants.hasPaint |= layer == Layer::Paint ? 1 : 0;
         ++stats.models;
@@ -2061,6 +2214,9 @@ void add_models(std::vector<DrawnShape>& drawn, Layer layer, FrameData& frame, S
 }
 
 void evict_unused(FrameData& frame) {
+    std::erase_if(g_furs, [](const auto& entry) {
+        return g_frame - entry.second.lastUsed > kEvictAfterFrames;
+    });
     for (auto it = g_meshes.begin(); it != g_meshes.end();) {
         if (g_frame - it->second.lastUsed > kEvictAfterFrames) {
             frame.removedMeshes.push_back(it->second.id);
@@ -2093,7 +2249,16 @@ void use_materials(bool on) {
     g_useMaterials = on;
 }
 
+void use_fur(bool on) {
+    g_useFur = on;
+}
+
+void forget_fur() {
+    g_furs.clear();
+}
+
 void reset_scene() {
+    g_furs.clear();
     g_fileMaps.clear();
     g_meshes.clear();
     g_textures.clear();
