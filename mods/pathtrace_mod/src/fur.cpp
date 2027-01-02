@@ -187,15 +187,36 @@ float wrapped(float v, uint32_t size, uint32_t mode) {
     return std::clamp(v < n ? v : 2.0f * n - v, 0.0f, n - 0.01f);
 }
 
-// How long fur is at a pixel of the texture, 0 where none grows.
-float length_at(const FurRule& rule, float x, float y) {
-    float length = !rule.areas.empty() && rule.areas.front().grows ? 0.0f : 1.0f;
+// The last area that a pixel of the texture is in, if any.
+const FurArea* area_at(const FurRule& rule, const FurSource& source, float x, float y) {
+    const float scale = rule.style.size > 0.0f ? rule.style.size / static_cast<float>(source.width) : 1.0f;
+    const FurArea* last = nullptr;
     for (const FurArea& area : rule.areas) {
-        if (inside(area.outline, x, y)) {
-            length = area.grows ? area.length : 0.0f;
+        if (inside(area.outline, x * scale, y * scale)) {
+            last = &area;
         }
     }
-    return length;
+    return last;
+}
+
+// How long fur is at a pixel of the texture, 0 where none grows.
+float length_at(const FurRule& rule, const FurSource& source, float x, float y) {
+    const FurArea* area = area_at(rule, source, x, y);
+    if (area == nullptr) {
+        return !rule.areas.empty() && rule.areas.front().grows ? 0.0f : 1.0f;
+    }
+    if (!area->grows) {
+        return 0.0f;
+    }
+    if (area->below < 1.0f) {
+        const int px = std::clamp(static_cast<int>(x), 0, static_cast<int>(source.width) - 1);
+        const int py = std::clamp(static_cast<int>(y), 0, static_cast<int>(source.height) - 1);
+        const uint8_t* p = source.rgba.data() + (static_cast<size_t>(py) * source.width + px) * 4;
+        if (0.3f * p[0] + 0.59f * p[1] + 0.11f * p[2] > area->below * 255.0f) {
+            return 0.0f;
+        }
+    }
+    return area->length;
 }
 
 // At a place in pixels: whether the texture is not transparent there.
@@ -254,7 +275,7 @@ std::vector<float> blurred(const std::vector<float>& image, int width, int heigh
     return from;
 }
 
-Lines find_lines(const FurSource& source) {
+Lines find_lines(const FurSource& source, float fine) {
     const int w = static_cast<int>(source.width);
     const int h = static_cast<int>(source.height);
     const size_t size = source.width * static_cast<size_t>(source.height);
@@ -285,8 +306,8 @@ Lines find_lines(const FurSource& source) {
             slope[i] = -weight * 2.0f * gx * gy;
         }
     }
-    level = blurred(level, w, h, 4.0f);
-    slope = blurred(slope, w, h, 4.0f);
+    level = blurred(level, w, h, fine);
+    slope = blurred(slope, w, h, fine);
     Lines lines{{}, source.width, source.height};
     for (size_t i = 0; i < size; ++i) {
         const float length = std::sqrt(level[i] * level[i] + slope[i] * slope[i]) + 1e-12f;
@@ -391,6 +412,11 @@ void load_fur_rules(const std::string& text, std::string& error) {
                 float y = 0.0f;
                 if (word.starts_with("length=")) {
                     area.length = std::strtof(word.c_str() + 7, nullptr);
+                } else if (word.starts_with("below=")) {
+                    area.below = std::strtof(word.c_str() + 6, nullptr);
+                } else if (std::sscanf(word.c_str(), "way=%f,%f", &x, &y) == 2) {
+                    const float size = std::max(std::hypot(x, y), 1e-6f);
+                    area.way = {x / size, y / size};
                 } else if (std::sscanf(word.c_str(), "%f,%f", &x, &y) == 2) {
                     area.outline.push_back({x, y});
                 } else {
@@ -418,7 +444,8 @@ void load_fur_rules(const std::string& text, std::string& error) {
                 {"tuft", &s.tuft}, {"tuftsize", &s.tuftSize}, {"wild", &s.wild},
                 {"uneven", &s.uneven}, {"dark", &s.dark}, {"bright", &s.bright},
                 {"outward", &s.outward}, {"follow", &s.follow}, {"lift", &s.lift},
-                {"loose", &s.loose}, {"fill", &s.fill}};
+                {"loose", &s.loose}, {"fill", &s.fill},
+                {"early", &s.early}, {"paint", &s.paint}, {"fine", &s.fine}, {"size", &s.size}};
             const auto it = std::find_if(std::begin(numbers), std::end(numbers),
                 [&](const auto& entry) { return name == entry.first; });
             if (it != std::end(numbers)) {
@@ -608,8 +635,9 @@ private:
 // Hair that goes through a place on the model, both ways along the painted lines.
 class Comb {
 public:
-    Comb(const FurStyle& style, const FurSource& source, const Ground& ground)
-        : m_source(source), m_ground(ground), m_style(style), m_lines(find_lines(source)), m_ways(ground.triangles()) {
+    Comb(const FurRule& rule, const FurSource& source, const Ground& ground)
+        : m_source(source), m_ground(ground), m_rule(rule), m_style(rule.style),
+          m_lines(find_lines(source, std::max(rule.style.fine, 0.5f))), m_ways(ground.triangles()) {
         // Lines have no beginning. The combing tells where that is, and where it hardly does, what is next to it.
         std::vector<Vec3> lines;
         std::vector<float> combed;
@@ -648,7 +676,7 @@ public:
     }
 
     [[nodiscard]] std::vector<Ground::Place> strand(
-        const Ground::Place& from, float length, float past, float loose) const {
+        const Ground::Place& from, float length, float past, float loose, float early) const {
         constexpr int kSteps = 28;
         const float step = length / static_cast<float>(kSteps);
         const Vec3 start = along(from, m_ways[from.triangle]);
@@ -657,7 +685,15 @@ public:
         Ground::Place p = from;
         Vec3 direction = start * -1.0f;
         const int back = static_cast<int>(past * kSteps);
-        for (int i = 0; i < back && m_ground.walk(p, direction, step, false); ++i) {
+        for (int i = 0; i < back; ++i) {
+            if (!m_ground.walk(p, direction, step, false)) {
+                // At the hairline some begin a little before it, or it is as straight as the edge of the model.
+                for (float more = step; more < early; more += step) {
+                    m_ground.walk(p, direction, step, true);
+                    places.push_back(p);
+                }
+                break;
+            }
             places.push_back(p);
             direction = normalize(direction + along(p, direction));
             if (dot(direction, start) > 0.2f) {
@@ -700,8 +736,14 @@ private:
         const auto at = m_ground.texel(p);
         const float u = at[0] / static_cast<float>(m_source.width);
         const float v = at[1] / static_cast<float>(m_source.height);
-        auto line = line_at(m_lines, wrapped(u, m_source.width, m_source.wrapS),
-            wrapped(v, m_source.height, m_source.wrapT));
+        const float x = wrapped(u, m_source.width, m_source.wrapS);
+        const float y = wrapped(v, m_source.height, m_source.wrapT);
+        auto line = line_at(m_lines, x, y);
+        if (const FurArea* area = area_at(m_rule, m_source, x, y);
+            area != nullptr && (area->way[0] != 0.0f || area->way[1] != 0.0f))
+        {
+            line = area->way;
+        }
         if (m_source.wrapS == 2 && static_cast<int>(std::floor(u)) % 2 != 0) {
             line[0] = -line[0];
         }
@@ -714,6 +756,7 @@ private:
 
     const FurSource& m_source;
     const Ground& m_ground;
+    const FurRule& m_rule;
     const FurStyle& m_style;
     Lines m_lines;
     std::vector<Vec3> m_ways;  // from root to tip, by triangle
@@ -771,7 +814,7 @@ std::shared_ptr<Fur> grow_fur(const FurRule& rule, const FurSource& source) {
     const Ground ground{rest, texels, indices};
     std::optional<Comb> comb;
     if (style.follow > 0.0f && used.size() <= 0x10000) {
-        comb.emplace(style, source, ground);
+        comb.emplace(rule, source, ground);
     }
 
     std::mt19937 random{static_cast<uint32_t>(indices.size())};
@@ -781,7 +824,24 @@ std::shared_ptr<Fur> grow_fur(const FurRule& rule, const FurSource& source) {
     std::vector<float> sizes;
     for (size_t i = 0; i + 2 < indices.size(); i += 3) {
         const Vec3 c = cross(rest[indices[i + 1]] - rest[indices[i]], rest[indices[i + 2]] - rest[indices[i]]);
-        sizes.push_back(0.5f * std::sqrt(dot(c, c)));
+        // What is far from the areas takes nothing of the number of strands.
+        bool grows = rule.areas.empty();
+        for (int k = 0; k < 16 && !grows; ++k) {
+            float a = static_cast<float>(k & 3) / 3.0f;
+            float b = static_cast<float>(k >> 2) / 3.0f;
+            if (a + b > 1.0f) {
+                a = 1.0f - a;
+                b = 1.0f - b;
+            }
+            float at[2]{};
+            for (int n = 0; n < 2; ++n) {
+                at[n] = used[indices[i]]->uv[n] * (1.0f - a - b) + used[indices[i + 1]]->uv[n] * a +
+                        used[indices[i + 2]]->uv[n] * b + source.shift[n];
+            }
+            grows = length_at(rule, source, wrapped(at[0], source.width, source.wrapS),
+                        wrapped(at[1], source.height, source.wrapT)) > 0.0f;
+        }
+        sizes.push_back(grows ? 0.5f * std::sqrt(dot(c, c)) : 0.0f);
         wanted += sizes.back() * style.density;
     }
     const double limit = std::min(1.0, static_cast<double>(kMaxStrands) / std::max(wanted, 1.0));
@@ -821,7 +881,7 @@ std::shared_ptr<Fur> grow_fur(const FurRule& rule, const FurSource& source) {
             float length = 1.0f;
             if (!rule.areas.empty()) {
                 const float ax = x + spread(random) * 1.5f;
-                length = length_at(rule, ax, y + spread(random) * 1.5f);
+                length = length_at(rule, source, ax, y + spread(random) * 1.5f);
             }
             if (length <= 0.0f) {
                 continue;
@@ -843,7 +903,8 @@ std::shared_ptr<Fur> grow_fur(const FurRule& rule, const FurSource& source) {
             if (comb) {
                 const Ground::Place from{static_cast<uint32_t>(i / 3), {weights[0], weights[1], weights[2]}};
                 std::vector<Ground::Place> places =
-                    comb->strand(from, style.length * length, any(random), style.loose * any(random));
+                    comb->strand(from, style.length * length, any(random), style.loose * any(random),
+                        style.early * std::pow(any(random), 3.0f));
                 // Locks can be cut out of their texture. Strands end with them.
                 const auto gone = [&](const Ground::Place& p) {
                     const auto texel = ground.texel(p);
@@ -851,7 +912,7 @@ std::shared_ptr<Fur> grow_fur(const FurRule& rule, const FurSource& source) {
                         return true;
                     }
                     return !rule.areas.empty() &&
-                           length_at(rule, wrapped(texel[0] / static_cast<float>(source.width), source.width, source.wrapS),
+                           length_at(rule, source, wrapped(texel[0] / static_cast<float>(source.width), source.width, source.wrapS),
                                wrapped(texel[1] / static_cast<float>(source.height), source.height, source.wrapT)) <= 0.0f;
                 };
                 places.erase(places.begin(), std::find_if_not(places.begin(), places.end(), gone));
@@ -875,7 +936,7 @@ std::shared_ptr<Fur> grow_fur(const FurRule& rule, const FurSource& source) {
                         wrapped(texel[1] / static_cast<float>(source.height), source.height, source.wrapT), 1);
                     // The black between the locks is not a color of hair.
                     const Vec3 all{1.0f, 1.0f, 1.0f};
-                    if (k > 0 && dot(colors[k], all) < 0.7f * dot(colors[k - 1], all)) {
+                    if (style.paint <= 0.0f && k > 0 && dot(colors[k], all) < 0.7f * dot(colors[k - 1], all)) {
                         colors[k] = colors[k - 1];
                     }
                     average = average + colors[k] * (1.0f / static_cast<float>(kNodes));
@@ -884,7 +945,7 @@ std::shared_ptr<Fur> grow_fur(const FurRule& rule, const FurSource& source) {
                         signed_half(p.weights[1] * 0.25f) | signed_half(p.weights[2] * 0.25f) << 16, 0});
                 }
                 for (uint32_t k = 0; k < kNodes; ++k) {
-                    const Vec3 mixed = average * 0.65f + colors[k] * 0.35f;
+                    const Vec3 mixed = average * (0.4f * (1.0f - style.paint)) + colors[k] * (0.6f + 0.4f * style.paint);
                     fur->nodes[strand.firstNode + k].color =
                         color_bytes({mixed[0] * tint[0], mixed[1] * tint[1], mixed[2] * tint[2]});
                 }

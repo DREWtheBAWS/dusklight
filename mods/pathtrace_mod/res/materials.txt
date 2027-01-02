@@ -96,6 +96,14 @@ ml_body*            cloth
 ml_*                gold
 zl_face*            skin
 zl_*                leather
+hs_tail*            hair
+hs_body*            leather
+yelia_body*         cloth
+zelda               cloth
+hzelda              cloth
+hzelda_2            cloth
+midona_mask*        stone
+midona_body*        leather
 *gauntlet*          steel
 *armor*             steel
 *shield*            steel

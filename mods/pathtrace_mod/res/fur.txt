@@ -144,26 +144,43 @@ ykM_body length=15 width=0.4 density=0.8 lie=0.85 droop=0.25 tuft=0.6 tuftsize=1
 # Strands that lie on the model and follow the lines painted on it. More values for these:
 #   follow=1           makes it hair; tuft and wild are then how far strands stray sideways, and comb and outward only
 #                      tell which end of the lines is the root
-#   lift               how far the topmost strands are off the model
+#   lift               how far the topmost strands are off the model. Little, or it looks like a wig
+#   early              how far some of them begin before the hairline
 #   loose              how far they go on past the end of a lock
+#   below=0.3          after "on": only where the texture is darker than this
+#   way=1,0            after "on": combed this way on the texture, whatever is painted there
+#   paint=1            keeps the painted light and shade, for braids
+#   fine               over how many pixels the direction of the lines is averaged, 4 when left out
+#   size               how wide the texture is that the areas are given for, if it comes in several sizes
 #   fill=1             lets them go on over holes in the texture, where the original shows the hollow inside of the hair
 
 # Link, bareheaded and under his cap. Not on the little wedges that hide under his locks.
-bl_hair length=17 width=0.13 density=7 follow=1 lift=0.9 loose=1.8 tuft=0.5 tuftsize=3 wild=0.16 uneven=0.45 dark=0.5 bright=1.2 comb=0,-1,0 outward=1
+bl_hair length=17 width=0.13 density=7 follow=1 lift=0.3 loose=0.5 tuft=0.4 tuftsize=3 wild=0.1 uneven=0.45 dark=0.5 bright=1.2 early=0 comb=0,-1,0 outward=1
   off 113,60 128,60 128,80 113,80
-al_hair length=17 width=0.13 density=7 follow=1 lift=0.6 loose=1.8 tuft=0.5 tuftsize=3 wild=0.16 uneven=0.45 dark=0.5 bright=1.2 comb=0,-1,0 outward=1
+al_hair length=17 width=0.13 density=7 follow=1 lift=0.25 loose=0.5 tuft=0.4 tuftsize=3 wild=0.1 uneven=0.45 dark=0.5 bright=1.2 early=0 comb=0,-1,0 outward=1
   off 113,60 128,60 128,80 113,80
 
 # Epona's mane and tail. The buckle in the corner of the picture stays bare.
-hs_hair length=45 width=0.28 density=1.6 follow=1 lift=1.2 loose=5 tuft=0.5 tuftsize=8 wild=0.14 uneven=0.45 dark=0.55 bright=1.05 comb=0,-1,0
+hs_hair length=45 width=0.28 density=1.6 follow=1 lift=0.5 loose=3 tuft=0.5 tuftsize=8 wild=0.11 uneven=0.45 dark=0.55 bright=1.05 early=1.5 comb=0,-1,0
   off 0,0 34,0 34,36 0,36
-hs_tail length=60 width=0.28 density=1.6 follow=1 lift=1.2 loose=6 tuft=0.5 tuftsize=8 wild=0.14 uneven=0.45 dark=0.55 bright=1.05 comb=0,-1,-0.2
+hs_tail length=60 width=0.28 density=1.6 follow=1 lift=0.5 loose=3.5 tuft=0.5 tuftsize=8 wild=0.11 uneven=0.45 dark=0.55 bright=1.05 early=1 comb=0,-1,-0.2
   off 0,116 64,116 64,128 0,128
 
 # Ilia and Zelda
-yelia_hair length=17 width=0.12 density=7 follow=1 lift=0.7 loose=1.5 tuft=0.5 tuftsize=3 wild=0.13 uneven=0.4 dark=0.55 bright=1.1 comb=0,-1,0 outward=1
+yelia_hair length=17 width=0.12 density=7 follow=1 lift=0.25 loose=0.5 tuft=0.4 tuftsize=3 wild=0.09 uneven=0.4 dark=0.55 bright=1.1 early=0 comb=0,-1,0 outward=1
   off 136,0 156,0 156,26 136,26
-*zelda_hair length=30 width=0.13 density=7 follow=1 fill=1 lift=0.7 loose=1.5 tuft=0.45 tuftsize=3 wild=0.13 uneven=0.4 dark=0.5 bright=0.78 comb=0,-1,0 outward=1
+*zelda_hair length=30 width=0.13 density=7 follow=1 fill=1 lift=0.25 loose=0.5 tuft=0.35 tuftsize=3 wild=0.09 uneven=0.4 dark=0.5 bright=0.64 early=0.3 comb=0,-1,0 outward=1
 # the golden twig in it, and a bit of something else
   off 94,228 97,240 145,242 197,238 228,208 229,194 216,194 198,210 170,219 145,230
   off 46,106 56,106 56,118 46,118
+
+# Zelda's braids, on the picture with her clothes. The long one: short strands that follow every twist. Those beside her
+# face: hair with a light cord wound around it, which stays bare, and their loose ends.
+hzelda_2 length=4.5 width=0.09 density=30 follow=1 lift=0.2 loose=0.2 tuft=0.15 tuftsize=2 wild=0.05 uneven=0.4 dark=0.6 bright=1.25 comb=0,-1,0 paint=1 fine=5 size=256
+  on 0,198 26,198 26,256 0,256
+  on length=0.6 below=0.36 way=1,0 28.5,160 72,160 72,168.5 28.5,168.5
+  on length=2 way=1,0 72,160 86,160 90,164 86,168.5 72,168.5
+zelda length=4.5 width=0.09 density=30 follow=1 lift=0.2 loose=0.2 tuft=0.15 tuftsize=2 wild=0.05 uneven=0.4 dark=0.6 bright=1.25 comb=0,-1,0 paint=1 fine=3 size=256
+  on 0,198 26,198 26,256 0,256
+  on length=0.6 below=0.36 way=1,0 28.5,160 72,160 72,168.5 28.5,168.5
+  on length=2 way=1,0 72,160 86,160 90,164 86,168.5 72,168.5

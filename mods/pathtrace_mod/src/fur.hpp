@@ -35,13 +35,19 @@ struct FurStyle {
     float follow = 0.0f;
     float lift = 0.5f;   // how far the topmost ones are off the surface
     float loose = 1.0f;  // how far they go on past the end of a lock
+    float early = 0.0f;  // how far some begin before the hairline
     float fill = 0.0f;   // above 0 they also go on over holes in the texture
+    float paint = 0.0f;  // 1 keeps the painted light and shade, for braids
+    float fine = 4.0f;   // over how many pixels the direction of the painted lines is averaged
+    float size = 0.0f;   // how wide the texture is that the areas are given for, if it comes in several sizes
 };
 
-// Part of a texture, in its pixels. Without any, fur grows everywhere.
+// Part of a texture, in its pixels, see FurStyle::size. Without any, fur grows everywhere.
 struct FurArea {
     bool grows;
     float length = 1.0f;  // next to that of the style
+    float below = 1.0f;   // only where the texture is darker than this, 0 to 1: hair with a light cord wound around it
+    std::array<float, 2> way{};  // combed this way on the texture, instead of along the painted lines
     std::vector<std::array<float, 2>> outline;
 };
 

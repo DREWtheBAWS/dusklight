@@ -406,7 +406,17 @@ class Source:
         while max(self.size) * self.scale < target and self.scale < 16:
             self.scale *= 2
         self.shape = self.size[1] * self.scale, self.size[0] * self.scale
+        self.px = max(self.shape) / 1024
         self.seed = zlib.crc32(name.encode()) % 100000
+
+    def part(self, x0, y0, x1, y1):
+        """Only these pixels of the original, as if it was a texture of its own."""
+        r = Source.__new__(Source)
+        r.__dict__.update(self.__dict__)
+        r.rgba, r.original = self.rgba[y0:y1, x0:x1].copy(), self.original[y0:y1, x0:x1].copy()
+        r.size, r.shape = (x1 - x0, y1 - y0), ((y1 - y0) * self.scale, (x1 - x0) * self.scale)
+        r.wraps, r.inlays, r.seed = tuple(0 for _ in self.wraps), [], self.seed + 131 * x0 + 17 * y0
+        return r
 
     def enlarged(self, sigma):
         """The original without details smaller than sigma of its pixels."""
@@ -547,7 +557,7 @@ def blocks(s, rects, seed=0, relief=1.0, joint=2.0, bevel=5.0, rough=0.78, dirt=
 
 def rubble(s, rough=0.88, cells=11):
     """Broken masonry: lumps of stone in layers, light and dark where the original is."""
-    shape, px = s.shape, max(s.shape) / 1024
+    shape, px = s.shape, s.px
     x, y = grid(shape)
     rng = np.random.default_rng(s.seed)
     old = s.enlarged(1.0)
@@ -800,7 +810,7 @@ def main_floor(s):
     inlay = Result(color, top * 4, mix(0.6, 0.12, top))
     r = paste(r, inlay, smooth(-3, -2, edge) * plain)
     cut = medal(s)
-    px = max(s.shape) / 1024
+    px = s.px
     # Dirt gathers along its edges.
     edges = np.clip(blur(cut, 2.5 * px) * (1 - blur(cut, 2.5 * px)) * 4, 0, 1) * cut
     r.color = r.color * (1 - 0.24 * cut - 0.22 * edges)[..., None]
@@ -840,7 +850,7 @@ def steps(s):
     y = ((y + 0.5) / s.scale) % 64
     mold = carving(s, "marble", depth=0.2, rough=0.3, flatten=0.8)
     # A rounded ledge.
-    mold.height = mold.height + 12 * np.sqrt(np.clip(1 - ((y - 4) / 5.5) ** 2, 0, 1)) * (max(s.shape) / 1024)
+    mold.height = mold.height + 12 * np.sqrt(np.clip(1 - ((y - 4) / 5.5) ** 2, 0, 1)) * (s.px)
     return paste(r, mold, band)
 
 
@@ -1101,7 +1111,7 @@ def area(s, outlines, soft=1.5):
 
 def fur(s, rough=0.5):
     """Hair: the strands of the original without their steps, and finer ones that run the same way."""
-    k, px, n = s.scale, max(s.shape) / 1024, 16
+    k, px, n = s.scale, s.px, 16
     source = pad_source(s.rgba[..., :3], s.wraps, n)
     tx, ty, _, _ = flow(source, 0.6, 2.0)
     color = s.crop(enlarge(along(source, tx, ty, 4, 0.7), k), n)
@@ -1122,7 +1132,7 @@ def fur(s, rough=0.5):
 
 def flesh(s, rough=0.4):
     """Skin and soft parts: round, with pores."""
-    px = max(s.shape) / 1024
+    px = s.px
     color = s.enlarged(0.9)
     l, far = luma(color), luma(s.enlarged(5))
     pores = noise(s.shape, s.seed + 7, 9, 2, 0.2)
@@ -1195,7 +1205,7 @@ def iris(s, rough=0.06):
     band = smooth(0.17, 0.25, r)
     color = color * (1 + 0.16 * fine * band)[..., None]
     color = mix(color, s.enlarged(1.2), smooth(0.90, 1.0, r)[..., None])
-    return Result(color, fine * band * 0.8 * max(s.shape) / 1024, rough)
+    return Result(color, fine * band * 0.8 * s.px, rough)
 
 
 def blue_pot(s):
@@ -1220,36 +1230,42 @@ def glowing_lines(s):
     return Result(np.repeat(shape[..., None], 3, -1), 0, 0.6)
 
 
-def hair(s, rough=0.36):
-    """Link's hair: every lock combed in one direction that turns slowly, without whorls, and the painted light kept."""
-    k, px, n = s.scale, max(s.shape) / 1024, 16
+def hair(s, rough=0.42, dark_gaps=True):
+    """Hair as it was painted: soft locks with their light and shade. The steps of the pixels are combed out along the
+    locks, and on top are only very fine, faint hairs. Lines that are carved in look like the grain of wood."""
+    k, px, n = s.scale, s.px, 16
     # The gaps between the locks are black and would darken their tips, so the color goes on a little past them.
     filled = s.rgba.copy()
-    gap = luma(filled) < 0.10
-    fill_in(filled, gap)
+    gap = luma(filled) < 0.10 if dark_gaps else np.zeros(filled.shape[:2], bool)
+    if gap.any():
+        fill_in(filled, gap)
     source = pad_source(filled[..., :3], s.wraps, n)
     solid = np.float32(~pad_source(gap[..., None], s.wraps, n)[..., 0].astype(bool))
-    # Only the thinnest lines are strands; wide light and dark bands run across them.
+    # Only the thinnest lines are strands; wide light and dark bands run across them. Where there are none, the strands
+    # go on the way they do around there, or noise turns into whorls.
     l = luma(source)
     thin = blur(l, 0.5) - blur(l, 1.4)
     gy, gx = np.gradient(thin)
     inner = smooth(0.75, 1.0, blur(solid, 0.8))
-    wide = 4.5
-    jxx, jyy, jxy = (blur(a * inner, wide) for a in (gx * gx, gy * gy, gx * gy))
-    length = np.hypot(jxx - jyy, 2 * jxy) + 1e-12
-    level, slope = -(jxx - jyy) / length, -2 * jxy / length
-    level, slope = (s.crop(enlarge(blur(a, 1.5), k), n) for a in (level, slope))
+    level = slope = 0.0
+    for wide, part in ((3.5, 1.0), (9.0, 0.35), (22.0, 0.06)):
+        jxx, jyy, jxy = (blur(a * inner, wide) for a in (gx * gx, gy * gy, gx * gy))
+        level, slope = level - part * (jxx - jyy), slope - part * 2 * jxy
+    length = np.hypot(level, slope) + 1e-12
+    level, slope = (s.crop(enlarge(blur(a / length, 2.0), k), n) for a in (level, slope))
     angle = 0.5 * np.arctan2(slope, level)
     fx, fy = np.cos(angle).astype(np.float32), np.sin(angle).astype(np.float32)
-    soft = s.crop(enlarge(blur(source, 0.7), k), n)
-    both = [noise(s.shape, s.seed + 1, 7, 1.2, 0.0), noise(s.shape, s.seed + 2, 24, 4.5, 0.0)]
-    combed = along(np.concatenate([soft] + [b[..., None] for b in both], -1), fx, fy, 30, 1.6)
-    color = mix(soft, combed[..., :3], 0.55)
-    fine, tufts = (np.clip(b / b.std(), -2.5, 2.5) for b in (combed[..., 3], combed[..., 4]))
-    color = color * np.clip(1 + 0.13 * fine + 0.09 * tufts, 0.3, 1.8)[..., None]
+    # The painted strands lose their pixels and some of their contrast, the locks keep all of theirs.
+    locks = s.crop(enlarge(blur(source, 1.5), k), n)
+    strands = s.crop(enlarge(blur(source, 0.75), k), n)
+    both = [noise(s.shape, s.seed + 1, 5, 1.2, 0.0), noise(s.shape, s.seed + 2, 40, 7, 0.0)]
+    combed = along(np.concatenate([strands] + [b[..., None] for b in both], -1), fx, fy, 20, 1.7)
+    fine, tufts = (np.clip(b / b.std(), -2, 2) for b in (combed[..., 3], combed[..., 4]))
+    color = locks + 1.25 * (combed[..., :3] - blur(combed[..., :3], 1.5 * k))
+    color = np.maximum(color, 0.35 * locks) * (1 + 0.05 * fine + 0.045 * tufts)[..., None]
     near = s.crop(enlarge(blur(solid, 1.2), k), n)
     color = color * smooth(0.03, 0.15, near)[..., None]
-    return Result(color, (fine * 0.45 + tufts * 0.9) * px, rough - 0.04 * fine)
+    return Result(color, (fine * 0.12 + tufts * 0.25) * px, rough - 0.03 * fine)
 
 
 def worn(s, smallest=5, faint=1.2, lines=0.5):
@@ -1274,7 +1290,7 @@ def worn(s, smallest=5, faint=1.2, lines=0.5):
 
 def folds(s, color, depth):
     """Relief out of the painted light, and the color with half of that light taken out."""
-    px = max(s.shape) / 1024
+    px = s.px
     l = luma(color)
     far = np.maximum(blur(l, max(s.shape) / 16), 0.03)
     detail = np.clip((l - far) / np.maximum(far, 0.07), -0.9, 1.4)
@@ -1286,7 +1302,7 @@ def cloth(s, depth=1.0, thread=5.0, rough=0.88):
     """Woven cloth: threads over and under each other, a little uneven."""
     color = worn(s)
     height, color, detail = folds(s, color, 0.55 * depth)
-    px = max(s.shape) / 1024
+    px = s.px
     x, y = grid(s.shape)
     bend = [noise(s.shape, s.seed + i, 90 * px, 12 * px, 1.0) * 1.1 * px for i in (1, 2)]
     a, b = (x + bend[0]) * np.pi / (thread * px), (y + bend[1]) * np.pi / (thread * px)
@@ -1302,7 +1318,7 @@ def leather(s, depth=1.0, rough=0.52):
     """Leather: fine wrinkles, pores, rubbed light at its edges."""
     color = worn(s, 4, 1.0)
     height, color, _ = folds(s, color, depth)
-    px = max(s.shape) / 1024
+    px = s.px
     wrinkles = np.minimum(np.abs(noise(s.shape, s.seed + 1, 26 * px, 5 * px, 0.6)),
                           np.abs(noise(s.shape, s.seed + 2, 18 * px, 4 * px, 0.6)))
     grain = smooth(0.0, 0.5, wrinkles)
@@ -1313,15 +1329,15 @@ def leather(s, depth=1.0, rough=0.52):
                   rough + 0.10 * (1 - grain) + 0.07 * stains - 0.08 * np.maximum(edge, 0))
 
 
-def skin(s, rough=0.5, sharp=0.35):
+def skin(s, rough=0.5, sharp=0.35, pore=1.0):
     """Skin: what is painted stays as it is, without steps; pores and slight redness are new."""
-    px = max(s.shape) / 1024
+    px = s.px
     soft = s.enlarged(0.9)
     color = np.clip(soft + sharp * (soft - blur(soft, 1.5 * s.scale)), 0, 1)
     l, far = luma(color)[..., None], s.enlarged(3)
     tint, calm_tint = color / np.maximum(l, 0.03), far / np.maximum(luma(far)[..., None], 0.03)
     color = mix(calm_tint, tint, smooth(0.08, 0.2, np.abs(tint - calm_tint).max(-1, keepdims=True))) * l
-    pores = noise(s.shape, s.seed + 1, 8 * px, 2.5 * px, 0.2)
+    pores = noise(s.shape, s.seed + 1, 8 * px, 2.5 * px, 0.2) * pore
     mottle = noise(s.shape, s.seed + 2, 120 * px, 20 * px, 0.8)
     color = color * (1 + 0.012 * pores)[..., None] * (1 + np.float32([0.014, -0.005, -0.007]) * mottle[..., None])
     # Brows and shadows lie deeper, but hardly.
@@ -1330,9 +1346,9 @@ def skin(s, rough=0.5, sharp=0.35):
     return Result(color, height + pores * 0.14 * px, rough + 0.05 * pores)
 
 
-def eyelid(s):
+def eyelid(s, pore=1.0):
     """Lashes and folds are thin lines; they are smoothed along themselves and kept dark and sharp."""
-    r = skin(s)
+    r = skin(s, pore=pore)
     k, n = s.scale, 16
     source = pad_source(s.rgba[..., :3], s.wraps, n)
     tx, ty, _, _ = flow(source, 0.7, 2.0)
@@ -1388,7 +1404,7 @@ def worn_metal(s, rough=0.32, depth=1.0):
     """Small metal parts. Their painted shine is most of what tells their shape, so it stays."""
     color = worn(s, 4, 1.0, 0.35)
     height, color, detail = folds(s, color, depth)
-    px = max(s.shape) / 1024
+    px = s.px
     stains = noise(s.shape, s.seed + 3, 200 * px, 10 * px, 1.0)
     scratches = noise(s.shape, s.seed + 4, 110 * px, 1.1, 0.0, 0.5, 0.03) + noise(s.shape, s.seed + 5, 110 * px, 1.1, 0.0, -0.8, 0.03)
     color = color * (1.12 + 0.05 * stains + 0.02 * scratches)[..., None]
@@ -1449,7 +1465,7 @@ def rosette(s, cx, cy, wide, high, petals=12):
 def belts(s):
     r = paste(leather(s), cloth(s, 0.8), area(s, [box(65, 65, 128, 128)], 0.5))
     r = paste(r, worn_metal(s), light_parts(s, [(0, 0, 32, 32), (25, 86, 33, 112)], 0.25, 0.36))
-    px = max(s.shape) / 1024
+    px = s.px
     high, where = rosette(s, 42.6, 16.4, 7.3, 8.2)
     stud = Result(np.float32([0.60, 0.57, 0.46]) * (0.25 + 0.75 * high)[..., None], high * 14 * px, 0.34, 1.0)
     return paste(r, stud, where)
@@ -1517,7 +1533,7 @@ def stitches(s, lines, wide=0.85, length=1.9):
 
 def sewn(s, r, high, tint, lift=7.0):
     """Puts thread on cloth: a shadow beside it, and its own color."""
-    px = max(s.shape) / 1024
+    px = s.px
     where = smooth(0.0, 0.35, high)
     shadow = np.clip(blur(where, 0.45 * s.scale) * 1.2, 0, 1) * (1 - where)
     r.color = r.color * (1 - 0.30 * shadow)[..., None]
@@ -1627,7 +1643,7 @@ def farm_lower(s):
 
 
 def gauntlet(s):
-    px = max(s.shape) / 1024
+    px = s.px
     plate = polygons(s, [[(-9, -9), (20.5, -9), (20.5, 75), (-9, 75)]], 0.2)
     flat = s.enlarged(2.6)
     lines = [ridge(s, points, 1.5) for points in GAUNTLET] + [ridge(s, points, 2.0) for points in GAUNTLET_RIM]
@@ -1646,7 +1662,7 @@ def gauntlet(s):
 
 def mail(s):
     """Chain mail: rows of rings, each half a ring beside the one above, as light and dark as the original."""
-    px = max(s.shape) / 1024
+    px = s.px
     x, y = grid(s.shape)
     x, y = (x + 0.5) / s.scale, (y + 0.5) / s.scale
     high = np.zeros(s.shape, np.float32)
@@ -1666,7 +1682,7 @@ def glove(s):
 
 def grip(s):
     """The Master Sword's hilt: purple metal, and a green band crossing over the purple grip."""
-    px = max(s.shape) / 1024
+    px = s.px
     x, y = grid(s.shape)
     x, y = (x + 0.5) / s.scale, (y + 0.5) / s.scale
     # Measured from the original, where the pattern is barely more than steps.
@@ -1703,11 +1719,11 @@ def shield(s):
     high, low = source.max(-1), source.min(-1)
     painted = smooth(0.30, 0.45, (high - low) / np.maximum(high, 0.05)) * area(s, [box(66, 10, 128, 100)], 0.5)
     exact = blur(s.exact(None, 3, 0.9)[0], 0.7)
-    chips = noise(s.shape, s.seed + 31, 40 * max(s.shape) / 1024, 2, 0.5)
+    chips = noise(s.shape, s.seed + 31, 40 * s.px, 2, 0.5)
     enamel = Result(exact * (1 + 0.05 * chips)[..., None], r.height * 0.35, 0.34 + 0.06 * chips)
     straps = area(s, [box(18, 115, 82, 128), box(67, 89, 79, 116)], 0.5)
     r = paste(paste(r, enamel, painted), leather(s), straps)
-    px = max(s.shape) / 1024
+    px = s.px
     plain = noise(s.shape, s.seed + 32, 200 * px, 8 * px, 1.0)
     steel = Result(np.float32([0.36, 0.37, 0.38]) * (1 + 0.06 * plain)[..., None], 0, 0.30 + 0.05 * plain, 1.0)
     # The ornament at the top is too small to tell what it is, so its lines are only smoothed.
@@ -1744,7 +1760,7 @@ def strap(s):
 
 
 def magic_belts(s):
-    px = max(s.shape) / 1024
+    px = s.px
     r = leather(s)
     high, where = rosette(s, 42.6, 16.4, 7.3, 8.2)
     stud = Result(np.float32([0.60, 0.57, 0.46]) * (0.25 + 0.75 * high)[..., None], high * 14 * px, 0.34, 1.0)
@@ -1769,7 +1785,7 @@ def magic_body(s):
                                                        [(6.5, 41.8), (10, 47), (6.5, 47)]))
     mark = np.maximum.reduce([top, left, right])
     tint = np.float32([0.50, 0.12, 0.10]) * (top + left * 0.95 + right * 0.72)[..., None]
-    r = paste(r, Result(tint / np.maximum(top + left + right, 1e-3)[..., None], r.height + 5 * max(s.shape) / 1024, 0.4), mark)
+    r = paste(r, Result(tint / np.maximum(top + left + right, 1e-3)[..., None], r.height + 5 * s.px, 0.4), mark)
     r = paste(r, leather(s, 0.7), area(s, [box(28, -2, 88, 55)], 0.3))
     return paste(r, mail(s), area(s, [box(89, -2, 130, 36.5), box(27.5, 57, 77, 130), box(77, 92, 130, 130)], 0.3))
 
@@ -1778,7 +1794,7 @@ def hide(s, rough=0.3, depth=0.9):
     """The Zora's: smooth and always a little wet, with raised rims and lines."""
     color = worn(s, 4, 1.0, 0.45)
     height, color, _ = folds(s, color, depth)
-    px = max(s.shape) / 1024
+    px = s.px
     pores = np.abs(noise(s.shape, s.seed + 1, 12 * px, 3 * px, 0.4))
     stains = noise(s.shape, s.seed + 3, 220 * px, 16 * px, 1.0)
     return Result(color * (0.97 + 0.05 * pores + 0.06 * stains)[..., None], height + pores * 0.5 * px, rough + 0.06 * stains)
@@ -1787,7 +1803,7 @@ def hide(s, rough=0.3, depth=0.9):
 def shell(s):
     """The Zora helmet: carved and polished by use."""
     r = hide(s, 0.42, 1.3)
-    px = max(s.shape) / 1024
+    px = s.px
     lines = noise(s.shape, s.seed + 7, 90 * px, 5 * px, 0.3, 0.6, 0.15)
     return Result(r.color * (1 + 0.05 * lines)[..., None], r.height + lines * 0.5 * px, r.rough)
 
@@ -1803,7 +1819,7 @@ def zora_body(s):
 def wooden_shield(s):
     """Boards with the grain along them, in a binding of hide."""
     r = leather(s, 1.0, 0.6)
-    px = max(s.shape) / 1024
+    px = s.px
     grain = noise(s.shape, s.seed + 1, 7 * px, 300 * px, 0.0)
     grain = grain / max(grain.std(), 1e-3)
     source = s.enlarged(1.0)
@@ -1838,11 +1854,139 @@ def eyeball(s):
     return Result(mix(inner, ball, smooth(0.975, 1.02, r)[..., None]), 0, 0.06)
 
 
+def looks_like_skin(s):
+    """Where the colors are those of skin, without much pattern, 0 to 1."""
+    soft = blur(pad_source(s.rgba[..., :3], s.wraps, 8), 2.0)
+    r, g, b = soft[..., 0], soft[..., 1], soft[..., 2]
+    high, low = soft.max(-1), soft.min(-1)
+    gray = (high - low) / np.maximum(high, 0.02)
+    hue = (g - b) / np.maximum(high - low, 0.01)   # 0 is red, 1 is yellow
+    found = smooth(0.16, 0.22, gray) * smooth(0.58, 0.50, gray) * smooth(0.05, 0.2, hue) * smooth(0.85, 0.72, hue)
+    found *= smooth(0.34, 0.46, luma(soft)) * (r >= g) * (g >= b)
+    fine = luma(pad_source(s.rgba[..., :3], s.wraps, 8)) - luma(soft)
+    found *= smooth(0.10, 0.05, np.sqrt(blur(fine * fine, 2.5)) / np.maximum(luma(soft), 0.1))
+    return np.clip(s.crop(enlarge(blur(np.float32(found > 0.3), 1.5), s.scale), 8) * 2 - 0.5, 0, 1)
+
+
+def stitched(s):
+    """Cloth with embroidery in nearly its own color: the yarn lies on top and stays as light as it was."""
+    r = cloth(s)
+    k, n, px = s.scale, 16, s.px
+    source = pad_source(s.rgba[..., :3], s.wraps, n)
+    tx, ty, _, _ = flow(source, 0.5, 1.2)
+    l = luma(s.crop(enlarge(along(source, tx, ty, 2, 0.7), k), n))
+    line = np.clip((l - blur(l, 1.8 * k)) / np.maximum(blur(l, 1.8 * k), 0.1), -0.5, 0.6)
+    yarn = smooth(0.03, 0.14, line)
+    return Result(r.color * (1 + 0.9 * line)[..., None], r.height + yarn * 7 * px, r.rough - 0.12 * yarn)
+
+
+def coat(s, rough=0.5):
+    """A short, smooth coat, like that of a horse: muscles and folds are soft, and only fine hairs run along them."""
+    k, px, n = s.scale, s.px, 16
+    source = pad_source(s.rgba[..., :3], s.wraps, n)
+    tx, ty, _, _ = flow(source, 1.2, 5.0)
+    level, slope = (s.crop(enlarge(blur(a, 3.0), k), n) for a in (tx * tx - ty * ty, 2 * tx * ty))
+    angle = 0.5 * np.arctan2(slope, level)
+    fx, fy = np.cos(angle).astype(np.float32), np.sin(angle).astype(np.float32)
+    hairs = along(noise(s.shape, s.seed + 1, 6 * px, 1.3, 0.0), fx, fy, max(int(4 * px), 2), 1.2)
+    hairs = np.clip(hairs / hairs.std(), -2.5, 2.5)
+    color = s.enlarged(1.1)
+    # Long light hair, above the hooves for one, keeps its strands.
+    pale = smooth(0.46, 0.62, luma(s.enlarged(2.0)))
+    long = hair(s, rough, False)
+    short = Result(color * (1 + 0.022 * hairs)[..., None], hairs * 0.06 * px, rough - 0.02 * hairs)
+    return paste(short, long, pale)
+
+
+def plain(s, rough=0.45):
+    """Only the shapes, with exact outlines and a little life in the surface."""
+    px = s.px
+    color = mix(blur(s.exact(None, 5, 1.0)[0], 0.9), s.enlarged(0.9), 0.25)
+    pores = noise(s.shape, s.seed + 1, 9 * px, 2.5 * px, 0.2)
+    return Result(color * (1 + 0.012 * pores)[..., None], pores * 0.14 * px, rough + 0.05 * pores)
+
+
+KINDS = {
+    "skin": lambda s: skin(s, pore=0.3), "face": lambda s: eyelid(s, 0.3), "coat": coat, "cloth": cloth, "stitched": stitched, "fine": lambda s: cloth(s, 0.8, 3.5), "leather": leather, "fur": fur,
+    "hair": lambda s: hair(s, dark_gaps=False), "metal": worn_metal, "plate": lambda s: worn_metal(s, 0.34, 1.3), "plain": plain,
+    "stone": lambda s: carving(s, "stone", depth=1.2, rough=0.55, smallest=5, faint=0.8),
+}
+
+# What is where on pictures with several materials, in 256ths of their width and height: first what the rest is.
+PARTS = {
+    "hs_body": ("coat", [
+        ("cloth", [(0, 90), (10, 90), (30, 110), (42, 132), (69, 136), (70, 240), (52, 256), (0, 256)]),
+        ("metal", [(0, 96), (18, 102), (28, 120), (33, 151), (54, 152), (54, 177), (48, 178), (48, 204), (55, 208), (55, 230), (0, 230)]),
+        ("leather", [(122, 0), (198, 0), (198, 11), (178, 14), (165, 26), (131, 28)]),
+        ("leather", [(200, 0), (256, 0), (256, 76), (200, 76)]), ("metal", [(187, 14), (200, 14), (200, 45), (187, 45)]),
+        ("leather", [(133, 76), (166, 76), (166, 92), (133, 92)]), ("metal", [(237, 74), (256, 74), (256, 98), (237, 98)]),
+        ("skin", [(122, 96), (148, 96), (150, 148), (132, 148), (122, 120)]),
+        ("leather", [(127, 198), (153, 180), (158, 205), (155, 240), (74, 240), (74, 256), (172, 256), (172, 203), (240, 203),
+                     (240, 197), (256, 197), (256, 256), (127, 256)]),
+        ("metal", [(155, 212), (172, 212), (172, 256), (160, 250), (155, 235)]),
+        ("cloth", [(172, 203), (240, 203), (240, 256), (172, 256)])]),
+    "hs_hair*": ("hair", [("metal", [(0, 0), (70, 0), (70, 74), (0, 74)])]),
+    "hs_tail*": ("hair", [("leather", [(0, 232), (256, 232), (256, 256), (0, 256)])]),
+    "yelia_body*": ("stitched", [
+        ("face", [(0, 0), (153, 0), (157, 50), (157, 88), (135, 98), (112, 160), (96, 160), (96, 138), (80, 138), (78, 86), (19, 86),
+                  (19, 110), (0, 110)]),
+        ("skin", [(195, 110), (256, 110), (256, 256), (195, 256)]), ("skin", [(154, 0), (217, 0), (217, 15), (154, 15)]),
+        ("leather", [(156, 15), (217, 15), (217, 0), (256, 0), (256, 110), (156, 110)]),
+        ("leather", [(136, 95), (154, 95), (154, 127), (136, 127)]), ("leather", [(179, 110), (199, 110), (199, 161), (179, 161)])]),
+    "*zelda": ("fine", []),
+    "hzelda_2": ("fine", []),
+    "midona_body": ("plain", [("leather", [(0, 124), (47, 124), (47, 172), (0, 172)]), ("face", [(0, 178), (100, 190), (100, 256), (0, 256)])]),
+}
+PARTS["*zelda"] = PARTS["hzelda_2"] = ("fine", [
+    ("metal", [(72, 0), (171, 0), (171, 84), (116, 50), (100, 40)]), ("metal", [(165, 0), (197, 0), (197, 50), (168, 40)]),
+    ("metal", [(26, 16), (51, 16), (51, 54), (26, 54)]), ("metal", [(172, 54), (188, 64), (222, 54), (234, 70), (232, 98), (206, 105), (176, 96)]),
+    ("metal", [(188, 51), (212, 51), (212, 61), (188, 61)]), ("metal", [(0, 155), (19, 155), (19, 198), (0, 198)]),
+    ("metal", [(24, 134), (37, 134), (37, 155), (24, 155)]), ("metal", [(208, 220), (245, 240), (245, 256), (208, 256)]),
+    ("metal", [(243, 48), (256, 48), (256, 86), (250, 86)]),
+    ("hair", [(86, 140), (154, 140), (154, 200), (128, 208), (116, 227), (92, 208)]),
+    ("hair", [(128, 205), (170, 196), (198, 206), (212, 256), (130, 256)]), ("hair", [(0, 197), (27, 197), (27, 256), (0, 256)]),
+    ("metal", [(98, 222), (123, 222), (123, 253), (98, 253)]), ("metal", [(123, 214), (134, 210), (141, 256), (123, 256)]),
+    ("face", [(27, 168), (70, 168), (88, 190), (96, 225), (115, 256), (27, 256)]),
+    ("skin", [(197, 0), (256, 0), (256, 33), (197, 33)]), ("skin", [(155, 88), (175, 86), (190, 106), (186, 118), (170, 132), (155, 132)]),
+    ("skin", [(237, 70), (256, 86), (256, 160), (240, 145), (220, 112), (212, 100), (236, 96)]), ("skin", [(191, 107), (218, 107), (218, 135), (191, 135)]),
+    ("stitched", [(28.5, 159.5), (72, 159.5), (72, 169), (28.5, 169)]), ("hair", [(72, 159.5), (91, 159.5), (91, 169), (72, 169)]),
+    ("metal", [(18, 159.5), (28.5, 159.5), (28.5, 169), (18, 169)]),
+    ("leather", [(27, 0), (68, 0), (68, 54), (40, 54), (40, 46), (51, 36), (51, 16), (27, 16)]),
+])
+
+
+def figure(s):
+    """Characters, with their skin, clothes, leather and metal side by side on one picture."""
+    for pattern, (rest, parts) in PARTS.items():
+        if fnmatch.fnmatchcase(s.name.lower(), pattern):
+            break
+    else:
+        # Nobody has looked at this one: skin is found by its color, and everything else is worn.
+        r, where = cloth(s, 0.9, 4), looks_like_skin(s)
+        return paste(r, eyelid(s, 0.3), where) if where.max() > 0.5 else r
+    wide, high = s.size[0] / 256, s.size[1] / 256
+    r = KINDS[rest](s)
+    r.height, r.rough, r.metal = (a.copy() for a in (r.height, r.rough, r.metal))
+    for kind, outline in parts:
+        outline = [(x * wide, y * high) for x, y in outline]
+        # Each material only where it is, or pictures with many of them take minutes.
+        (x0, y0), (x1, y1) = (f(np.array(outline), 0) for f in (np.min, np.max))
+        x0, y0 = max(int(x0) - 12, 0), max(int(y0) - 12, 0)
+        x1, y1 = min(int(x1) + 13, s.size[0]), min(int(y1) + 13, s.size[1])
+        small = KINDS[kind](s.part(x0, y0, x1, y1))
+        where = area(s, [outline], 0.5)
+        at = np.s_[y0 * s.scale:y1 * s.scale, x0 * s.scale:x1 * s.scale]
+        under = Result(r.color[at], r.height[at], r.rough[at], r.metal[at])
+        both = paste(under, small, where[at])
+        r.color[at], r.height[at], r.rough[at], r.metal[at] = both.color, both.height, both.rough, both.metal
+    return r
+
+
 # Cut out of sheets of metal and bent, so without sharp corners. And hair.
 BENT = ("R_lv6stoppal*", "E_lv6_obj_swgate*", "l6_gold*", "R_goldami*", "Q_MaruMado*", "R_sindenwind*", "Q_saku*", "goma2_hair*",
-        "al_hair*", "bl_hair*", "al_eye.*", "ml_tiara*", "ml_accessory*")
+        "al_hair*", "bl_hair*", "al_eye.*", "hs_hair*", "hs_tail*", "yelia_eye.*", "*zelda_eye*", "zelda", "hzelda*", "ml_tiara*", "ml_accessory*")
 # Seen from close by for the size of the original.
-LARGE = ("al_upbody*", "bl_upbody*", "bl_lowbody*", "cs_boss*", "cs_obj_body*", "cs_body_line", "goma2_body*")
+LARGE = ("zelda", "hzelda", "hzelda_2", "midona_mask*", "al_upbody*", "bl_upbody*", "bl_lowbody*", "cs_boss*", "cs_obj_body*", "cs_body_line", "goma2_body*")
 TILES = {"vein": 0.42, "polish": 0.10, "keep": 0.45, "contrast": 1.15}
 
 # First match wins. None leaves a texture alone: glows, masks, characters and what moves.
@@ -1854,6 +1998,14 @@ RECIPES = [
     ("ml_belts*", magic_belts), ("ml_armor*", magic_armor), ("ml_boots*", magic_armor), ("ml_gauntlet*", magic_armor),
     ("ml_tiara*", magic_armor), ("ml_accessory*", magic_armor), ("ml_cap*", lambda s: cloth(s, 1.0)), ("ml_body*", magic_body),
     ("zl_face*", face), ("zl_helmet*", shell), ("zl_body*", zora_body), ("zl_*", hide),
+    # Who else matters most
+    ("hs_hair*", figure), ("hs_tail*", figure), ("yelia_hair", hair), ("*zelda_hair", KINDS["hair"]),
+    ("*_hair_sp*", None), ("yelia_haira", None), ("*_eye_*", None), ("hs_eye", None), ("hs_eye.*", plain), ("midona_eye*", None),
+    ("yelia_eyeball*", eyeball), ("*zelda_eyeball*", eyeball), ("yelia_eye.*", eyelid), ("*zelda_eye*", eyelid),
+    ("hs_body", figure), ("yelia_body*", figure), ("zelda", figure), ("hzelda", figure), ("hzelda_2", figure),
+    ("hz_sword*", worn_metal), ("midona_body", figure), ("midona_mask*", lambda s: KINDS["stone"](s)),
+    ("midona_hair_ring*", lambda s: KINDS["stone"](s)), ("midona_hair", KINDS["hair"]),
+    ("midona_hair_hand", KINDS["hair"]), ("midona_*", None),
     ("al_cap*", lambda s: cloth(s, 1.2)), ("al_upbody*", cloth), ("al_lowbody*", cloth),
     ("al_pants*", lambda s: cloth(s, 1.0, 4)), ("al_arm*", lambda s: cloth(s, 1.0, 4)), ("al_inner*", mail),
     ("al_boots*", leather), ("al_belts*", belts), ("al_gauntlet*", gauntlet), ("al_hand*", glove),
@@ -2020,7 +2172,7 @@ def likeness(s, color, part=None, alpha=None):
 def redraw(job):
     name, file, wraps, folder, looks, maps, target, preview = job
     started = time.time()
-    if any(fnmatch.fnmatchcase(name, n) for n in LARGE):
+    if any(fnmatch.fnmatchcase(name.lower(), n.lower()) for n in LARGE):
         target *= 2
     s = Source(name, file, wraps, folder, target)
     r = recipe_for(name)(s)
@@ -2028,10 +2180,10 @@ def redraw(job):
         alpha = s.rgba[..., 3]
         if fnmatch.fnmatchcase(name, "E_wallpole*"):
             alpha = (alpha + alpha[:, ::-1]) / 2  # a window, the same on both sides
-        r.alpha = s.shape_of(alpha, curved=any(fnmatch.fnmatchcase(name, n) for n in BENT))
+        r.alpha = s.shape_of(alpha, curved=any(fnmatch.fnmatchcase(name.lower(), n.lower()) for n in BENT))
         # Rounded towards its edges.
         for wide, high in ((0.35, 6), (0.8, 8), (1.5, 8)):
-            r.height = r.height + high * max(s.shape) / 1024 * blur(r.alpha, s.scale * wide)
+            r.height = r.height + high * s.px * blur(r.alpha, s.scale * wide)
     elif s.rgba[..., 3].min() < 0.99:
         r.alpha = s.crop(enlarge(pad_source(s.rgba[..., 3], s.wraps, 4), s.scale), 4)
     # Symbols, lettering and patterns have to stay what they are. Better the original than one that lost its shapes.

@@ -83,15 +83,16 @@ fn spotOf(node: Node) -> Spot {
     return s;
 }
 
-// A strand off the model: the higher ones lie over the others, and neighbours stray together.
+// Strands lie on the model, or hair gets thicker than it was made and looks like a wig. Only a few rise a little, so that the
+// outline is not cut with a knife. What puts them in front of the model is their depth, see hair.
 fn hairAt(s: Strand, i: u32, high: f32, lean: vec2f, part: f32) -> Spot {
     var spot = spotOf(nodes[s.firstNode + i]);
     let t = f32(i) / f32(NODES - 1u);
     let before = spotOf(nodes[s.firstNode + max(i, 1u) - 1u]);
     let after = spotOf(nodes[s.firstNode + min(i + 1u, NODES - 1u)]);
     let side = normalize(cross(spot.normal, after.pos - before.pos) + vec3f(1e-6, 0.0, 0.0));
-    let rise = (1.0 - (1.0 - t) * (1.0 - t)) * (0.15 + part * high * frame.lift) + 0.25 * lean.y * t * t;
-    spot.pos += spot.scale * (spot.normal * max(rise, 0.03) + side * lean.x * t * t);
+    let rise = (1.0 - (1.0 - t) * (1.0 - t)) * part * frame.lift * (high * high + 0.3 * lean.y * t);
+    spot.pos += spot.scale * (spot.normal * max(rise, 0.0) + side * lean.x * t * t);
     return spot;
 }
 
@@ -123,9 +124,13 @@ fn hair(s: Strand, index: u32, instance: u32) -> Varying {
     let view = normalize(frame.eye - here.pos);
     let across = normalize(cross(along, view) + vec3f(1e-6, 0.0, 0.0));
     let u = f32(index & 1u) * 2.0 - 1.0;
-    let taper = min(1.0, 0.4 + 4.0 * t) * (1.0 - 0.9 * pow(t, 5.0));
+    let taper = min(1.0, 0.15 + 3.5 * t) * (1.0 - 0.9 * pow(t, 5.0));
     let half = 0.5 * frame.width * middle.scale / share * taper * mix(0.45, 1.0, part) * select(1.0, stays, share < 1.0);
-    out.clip = frame.projFromWorld * vec4f(here.pos + across * u * half, 1.0);
+    let at = here.pos + across * u * half;
+    out.clip = frame.projFromWorld * vec4f(at, 1.0);
+    // In front of the flat triangles below and of deeper strands, without moving on the screen.
+    let front = frame.projFromWorld * vec4f(at + view * middle.scale * (0.25 + 0.35 * high) * min(1.0, 0.3 + 3.0 * t), 1.0);
+    out.clip.z = front.z / front.w * out.clip.w;
 
     // The deeper a strand lies, the less light gets there.
     let plain = 0.75 * smoothstep(0.9, 0.3, share);

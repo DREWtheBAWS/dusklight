@@ -151,6 +151,16 @@ grow fur, on which parts, and how long, thick, dense and combed it is, so anothe
 - The same hair grows on Epona (mane, forelock, tail, above the hooves), Ilia and Zelda. Strands end where a lock is cut out of its texture. On Zelda they go on over the
   holes: the original shows the hollow inside of her hair there, which is black with real light.
 - `watch` in the dev file points the camera at any actor, after `spawn` has made one.
+- Strands lie flat on the model. They used to float up to a unit above it and go on past the ends of the locks, which looked like a wig. Now only
+  their depth is moved towards the viewer, which doesn't show on the screen, so the outline is that of the original.
+- Hair textures have to look good without strands too. The first recipe carved evenly spaced lines into them, like the grain of wood. Now
+  (`hair` in `tools/redraw_textures.py`) the painted locks and their light stay, the steps of the pixels are combed out along them, and only
+  very faint hairs are added. Epona's short coat (`coat`) has no lines at all to speak of.
+- Zelda's braids are on the picture with her clothes. Strands on the long one follow its twists (`paint=1` keeps the painted light). The two
+  beside her face are hair with a light cord wound around it: strands grow lengthwise and only where the texture is dark (`way`, `below`).
+- Characters have several materials side by side on one picture. `PARTS` in the tool says which is where, for Epona, Ilia, Zelda and Midna.
+  Every part is made on its own, or such a picture takes many minutes.
+- Open: the Hylian writing along the hem of Zelda's bodice, which has to be read and written anew like the other writing.
 - Open: hair painted into other characters' body textures, other characters' skin and clothes, a real cutscene.
 - **Done when:** a close-up of Link in a cutscene holds up in torchlight and in daylight.
 
