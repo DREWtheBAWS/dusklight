@@ -149,11 +149,8 @@ float3 clampSample(float3 c) {
 }
 
 // Normal of the shape under a pixel, from whichever neighbours lie closest in depth.
-// Strands that fur.wgsl has drawn. They are much thinner than what the neighbours of a pixel can tell about.
-bool isFur(int2 p) { return abs(InNormal[p].w - 0.667) < 0.2; }
-
 float3 geometricNormal(int2 p, float3 pos, float depth, float3 view) {
-    if (isFur(p)) {
+    if (isFurPixel(p)) {
         const float3 n = normalize(mul((float3x3)WorldFromView, InNormal[p].xyz * 2 - 1));
         return dot(n, view) > 0 ? -n : n;
     }

@@ -129,11 +129,14 @@ grow fur, on which parts, and how long, thick, dense and combed it is, so anothe
 - Left out: rays don't see the strands, so they cast no shadows of their own and are missing from reflections. Nothing moves them but the joints: no wind, no swing.
 - Open: other furry creatures (wolves, monkeys, cats, goats, Epona), together with their textures in V4.
 
-### V3. Light and color grading for the new look
-- Lights with a visible source do the work: windows, torches. Fill lights without one fade, ambient drops, and bounced light takes over.
-- Exposure and contrast per area, the game's blur glow replaced by one that follows real brightness.
-- Shafts from windows indoors, which today only exist outdoors and around lamps.
-- **Done when:** Armogohma's room holds up against the demo, and Link can still be read in the dark corners.
+### V3. Light and color grading for the new look (done 2027-01-01, checked with captures only)
+- Setting `Look`: Semi-realistic (default) or Original, which leaves light, colors and glow as they were.
+- Light: at least half of what `Realism` does (`apply_realism`). Ambient on characters drops less, so Link stays readable in front of bright rooms.
+- Colors (`grade` in `resolve.hlsl`): more contrast, cool darks, warm brights. Near black is lifted back, and strong colors such as torchlight are left alone.
+- Glow: the game's own filter stays, because flames and particles are drawn after us, but only bright things feed it (`on_glow_pre`). In twilight it is untouched.
+- `insideEdge` in `resolve.hlsl` removes most of the pale line that DLSS left around characters in front of sunlit ground. A faint one remains around the hands.
+- Checked: boss room, two temple rooms, Forest Temple, Ordon by day and night, Palace of Twilight, castle cellar. No measurable cost (5.0 ms per frame with both looks).
+- Left out: sunbeams from windows indoors. The windows are painted on walls with nothing behind them, and where the game wants a beam it draws one itself.
 
 ### V4. Link and the creatures
 - Skin with light passing through, hair highlights, separate cloth, leather and metal.

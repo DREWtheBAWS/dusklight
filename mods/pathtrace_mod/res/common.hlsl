@@ -50,7 +50,8 @@ cbuffer Frame : register(b0) {
     uint SunBeams;    // whether the sun shows in the air too, not only lamps
     uint Dlss;        // DLSS_*
     uint2 Jitter;     // which screen pixel of each light pixel is traced this frame
-    uint2 FramePad;
+    float Look;       // how strongly the picture is graded, 0 = not at all
+    uint FramePad;
 };
 
 cbuffer Pass : register(b1) {
@@ -219,6 +220,9 @@ float3 worldAt(float2 uv, float depth) {
 // The screen pixel a light pixel stands for, and where that is on screen.
 int2 screenPixel(int2 p) { return min(p * int(LightScale) + int2(Jitter), int2(Size) - 1); }
 float2 lightUv(int2 p) { return (screenPixel(p) + 0.5) / Size; }
+
+// Strands that fur.wgsl has drawn. They are much thinner than what the neighbours of a pixel can tell about.
+bool isFurPixel(int2 p) { return abs(InNormal[p].w - 0.667) < 0.2; }
 
 float4 unpackColor(uint c) {
     return float4(c & 255, c >> 8 & 255, c >> 16 & 255, c >> 24) / 255.0;

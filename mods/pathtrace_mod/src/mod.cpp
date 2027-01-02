@@ -16,6 +16,7 @@
 #include "JSystem/JParticle/JPAResource.h"
 #include "d/d_com_inf_game.h"
 #include "d/d_kankyo.h"
+#include "m_Do/m_Do_graphic.h"
 #include "mods/service.hpp"
 #include "mods/svc/camera.h"
 #include "mods/svc/config.h"
@@ -45,6 +46,7 @@
 #include <filesystem>
 #include <fmt/format.h>
 #include <mutex>
+#include <optional>
 #include <webgpu/webgpu.h>
 
 // Missing from d_kankyo.h.
@@ -69,6 +71,7 @@ DEFINE_HOOK(&dDlst_shadowControl_c::imageDraw, GameShadowImageDraw);
 DEFINE_HOOK(&dDlst_shadowControl_c::draw, GameShadowDraw);
 DEFINE_HOOK(&J3DDrawBuffer::entryImm, DrawBufferEntryImm);
 DEFINE_HOOK(&PADRead, PadRead);
+DEFINE_HOOK(&mDoGph_gInf_c::bloom_c::draw, GlowDraw);
 DEFINE_HOOK(&JPAResource::draw, ParticleDraw);
 DEFINE_HOOK(&JPABaseShape::setGX, ParticleSetup);
 DEFINE_HOOK(&J3DMatPacket::draw, MaterialDraw);
@@ -93,6 +96,7 @@ struct Options {
     Option dlss{"dlss"};
     Option sun{"sun"};
     Option sky{"sky"};
+    Option look{"look"};
     Option realism{"realism"};
     Option exposure{"exposure"};
     Option autoExposure{"autoExposure"};
@@ -118,6 +122,7 @@ constexpr Quality kQualities[] = {
     {1, 1, 1, 4, 2}, {2, 2, 1, 4, 2}, {2, 1, 0, 5, 1}, {3, 1, 1, 5, 1}};
 constexpr const char* kDlssNames[] = {"Off", "On", "On, at full resolution"};
 constexpr int64_t kQualityHigh = 2;
+constexpr const char* kLookNames[] = {"Original", "Semi-realistic"};
 constexpr int64_t kQualityCustom = std::size(kQualities);
 
 struct TracePayload {
@@ -472,7 +477,12 @@ void add_twilight_key(pt::FrameData& frame, const Color& ambient, const Color& a
 // setting.
 void apply_realism(pt::FrameData& frame) {
     pt::FrameConstants& c = frame.constants;
-    const float amount = static_cast<float>(get_int(g_options.realism, 0, 0, 100)) / 100.0f;
+    // The look needs deep shadows, but characters have to stand out in them.
+    const bool look = get_int(g_options.look, 1, 0, 1) != 0;
+    c.look = look ? 1.0f : 0.0f;
+    const float wanted = static_cast<float>(get_int(g_options.realism, 0, 0, 100)) / 100.0f;
+    const float amount = std::max(wanted, look ? 0.5f : 0.0f);
+    const float actorAmount = std::max(wanted, look ? 0.3f : 0.0f);
     c.realism = amount;
     if (amount <= 0.0f) {
         return;
@@ -490,7 +500,7 @@ void apply_realism(pt::FrameData& frame) {
     // Light from nowhere. Some has to stay, or rooms without lamps are black.
     constexpr float kAmbient = 0.3f;
     for (int i = 0; i < 3; ++i) {
-        c.actorAmbient[i] = mix(c.actorAmbient[i], c.ambient[i] * kAmbient);
+        c.actorAmbient[i] += (c.ambient[i] * kAmbient - c.actorAmbient[i]) * actorAmount;
         c.ambient[i] *= mix(1.0f, kAmbient);
     }
     c.roomLight = mix(c.roomLight, 1.0f);
@@ -1036,6 +1046,30 @@ void on_material_draw_post(ModContext*, void*, void*, void*) {
     pt::end_translucent();
 }
 
+// The game lays a blurred copy of everything over the picture, which turns contrast into haze. With
+// the semi-realistic look only bright things glow. Twilight lives from the haze and keeps it.
+std::optional<mDoGph_gInf_c::bloom_c> g_glow;
+
+HookAction on_glow_pre(ModContext*, void* args, void*, void*) {
+    auto* glow = mods::arg<mDoGph_gInf_c::bloom_c*>(args, 0);
+    if (active() && get_int(g_options.look, 1, 0, 1) != 0 && !dKy_darkworld_check()) {
+        g_glow = *glow;
+        glow->mPoint = static_cast<u8>(std::max<int>(glow->mPoint, 175));
+        glow->mBlendColor.r = static_cast<u8>(glow->mBlendColor.r * 3 / 4);
+        glow->mBlendColor.g = static_cast<u8>(glow->mBlendColor.g * 3 / 4);
+        glow->mBlendColor.b = static_cast<u8>(glow->mBlendColor.b * 3 / 4);
+        glow->mMonoColor.a = static_cast<u8>(glow->mMonoColor.a / 2);
+    }
+    return HOOK_CONTINUE;
+}
+
+void on_glow_post(ModContext*, void* args, void*, void*) {
+    if (g_glow) {
+        *mods::arg<mDoGph_gInf_c::bloom_c*>(args, 0) = *g_glow;
+        g_glow.reset();
+    }
+}
+
 void on_pad_read_post(ModContext*, void* args, void*, void*) {
     pt::dev::override_pad(mods::arg<PADStatus*>(args, 0));
 }
@@ -1113,6 +1147,9 @@ ModResult build_controls_tab(
     }
     add_number(left, "Sun", g_options.sun, 0, 400, 10, "%", "Sun and moon brightness.");
     add_number(left, "Sky", g_options.sky, 0, 400, 10, "%", "Sky and room ambient brightness.");
+    add_select(left, "Look", g_options.look, kLookNames,
+        "Semi-realistic: deeper shadows, light from where it is seen to come from, cool darks against "
+        "warm brights, and glow around bright things only. Original keeps the soft mood of the game.");
     add_number(left, "Realism", g_options.realism, 0, 100, 10, "%",
         "0 keeps the mood of the original: readable characters, soft light without a source, "
         "shadows "
@@ -1199,7 +1236,7 @@ MOD_EXPORT ModResult mod_initialize(ModError* error) {
         !register_int(g_options.bounces, 2) || !register_int(g_options.samples, 1) ||
         !register_bool(g_options.denoise, true) || !register_int(g_options.dlss, 1) ||
         !register_int(g_options.sun, 100) || !register_int(g_options.sky, 100) ||
-        !register_int(g_options.realism, 0) || !register_int(g_options.exposure, 100) ||
+        !register_int(g_options.realism, 0) || !register_int(g_options.look, 1) || !register_int(g_options.exposure, 100) ||
         !register_bool(g_options.autoExposure, true) ||
         !register_bool(g_options.reflections, true) ||
         !register_bool(g_options.materials, true) || !register_bool(g_options.fur, true) || !register_int(g_options.shafts, 100) ||
@@ -1266,6 +1303,8 @@ MOD_EXPORT ModResult mod_initialize(ModError* error) {
     }
     if (mods::hook::add_pre<GameShadowImageDraw>(on_game_shadow_pre) != MOD_OK ||
         mods::hook::add_pre<GameShadowDraw>(on_game_shadow_pre) != MOD_OK ||
+        mods::hook::add_pre<GlowDraw>(on_glow_pre) != MOD_OK ||
+        mods::hook::add_post<GlowDraw>(on_glow_post) != MOD_OK ||
         mods::hook::add_pre<ClipperSphereClip>(on_frustum_clip_pre) != MOD_OK ||
         mods::hook::add_pre<ClipperBoxClip>(on_frustum_clip_pre) != MOD_OK ||
         mods::hook::add_post<DrawBufferEntryImm>(on_entry_imm_post) != MOD_OK ||

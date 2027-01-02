@@ -174,7 +174,8 @@ struct FrameConstants {
     uint32_t sunBeams;      // whether the sun shows in the air too, not only lamps
     uint32_t dlss;          // a DlssMode
     uint32_t jitter[2];     // which screen pixel of each light pixel is traced this frame
-    uint32_t pad[2];
+    float look;  // how strongly the picture is graded, 0 = not at all
+    uint32_t pad;
 };
 static_assert(sizeof(FrameConstants) % 16 == 0);
 

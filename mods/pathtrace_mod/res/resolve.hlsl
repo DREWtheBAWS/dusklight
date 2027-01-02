@@ -11,6 +11,31 @@ struct Lit {
     float2 share;     // for reflectance
 };
 
+// DLSS lets light bleed over the outline of things by a pixel or so, which shows as a pale line around what stands in
+// front of sunlit ground. Gives a pixel a little further inside the same surface.
+uint2 insideEdge(uint2 p, float3 pos, float3 n) {
+    if (isFurPixel(p)) {
+        return p;
+    }
+    const float near = 0.004 * distance(pos, Eye) + 1;
+    int2 away = 0;
+    for (int i = 0; i < 9; ++i) {
+        const int2 o = int2(i % 3, i / 3) - 1;
+        const int2 q = clamp(int2(p) + 2 * o, 0, int2(Size) - 1);
+        const float depth = InDepth[q];
+        if (depth <= 0 || abs(dot(worldAt((q + 0.5) / Size, depth) - pos, n)) > near) {
+            away -= o;
+        }
+    }
+    if (all(away == 0)) {
+        return p;
+    }
+    const int2 inside = clamp(int2(p) + int2(round(normalize(float2(away)) * 2.5)), 0, int2(Size) - 1);
+    const float depth = InDepth[inside];
+    const float3 there = mul((float3x3)WorldFromView, InNormal[inside].xyz * 2 - 1);
+    return depth > 0 && abs(dot(worldAt((inside + 0.5) / Size, depth) - pos, n)) < near && dot(there, n) > 0.6 ? inside : p;
+}
+
 // Light for a screen pixel, from the light pixels around it that lie on the same surface.
 Lit lightFor(uint2 p) {
     Lit lit;
@@ -67,7 +92,7 @@ Lit lightFor(uint2 p) {
     }
     lit.share = shares > 0 ? share / shares : float2(1, 0);
     if (Dlss) {
-        lit.direct = max(Img[IMG_DLSS_OUT][p].rgb, 0);
+        lit.direct = max(Img[IMG_DLSS_OUT][hasNormal ? insideEdge(p, pos, n) : p].rgb, 0);
         lit.indirect = 0;
         return lit;
     }
@@ -120,6 +145,25 @@ float3 shaftsFor(uint2 p) {
     return (SunColor * sum + glow) * (Shafts / weights);
 }
 
+// Deep shadows on the cool side, warm highlights, and richer colors. Takes and gives display colors.
+float3 grade(float3 c) {
+    static const float kMiddle = 0.33;
+    static const float kContrast = 1.2;
+    const float l = max(luma(c), 1e-4);
+    const float curved = l < kMiddle ? kMiddle * pow(l / kMiddle, kContrast)
+                                     : 1 - (1 - kMiddle) * pow(saturate(1 - l) / (1 - kMiddle), kContrast);
+    // Black stays readable.
+    const float level = lerp(l, curved, smoothstep(0.02, 0.12, l));
+    const float3 cool = float3(0.93, 1.0, 1.10);
+    const float3 warm = float3(1.04, 1.0, 0.94);
+    // Strong colors are left as they are: torchlight is warm enough.
+    const float high = max(c.r, max(c.g, c.b));
+    const float pale = 1 - smoothstep(0.15, 0.55, (high - min(c.r, min(c.g, c.b))) / max(high, 1e-4));
+    float3 graded = c * (level / l) * lerp(1, lerp(cool, warm, smoothstep(0.1, 0.6, level)), 0.25 + 0.75 * pale);
+    graded = lerp(luma(graded), graded, 1 + 0.12 * pale);
+    return lerp(c, saturate(graded), Look);
+}
+
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
     if (any(id.xy >= Size)) {
@@ -129,7 +173,9 @@ void main(uint3 id : SV_DispatchThreadID) {
     if (InDepth[id.xy] <= 0) {
         // Sky: alpha 0 leaves the raster pixel alone.
         const float3 air = DebugView == 0 ? shaftsFor(id.xy) : 0;
-        Out[id.xy] = float4(toGamma(toLinear(color.rgb) + air), any(air > 0) ? 1 : 0);
+        const bool graded = DebugView == 0 && Look > 0;
+        const float3 shown = toGamma(toLinear(color.rgb) + air);
+        Out[id.xy] = float4(graded ? grade(shown) : shown, graded || any(air > 0) ? 1 : 0);
         return;
     }
     const float3 albedo = toLinear(color.rgb);
@@ -197,6 +243,7 @@ void main(uint3 id : SV_DispatchThreadID) {
         if (Shafts > 0) {
             result = toGamma(toLinear(result) + shaftsFor(id.xy));
         }
+        result = grade(result);
         break;
     }
     }

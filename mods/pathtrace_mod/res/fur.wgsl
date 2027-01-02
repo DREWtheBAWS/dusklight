@@ -134,6 +134,6 @@ fn fs_main(in: Varying) -> Targets {
     let round = normalize(in.facing + 0.6 * in.across * in.u);
     let n = normalize(in.skin * 0.65 + round * 0.55);
     let v = vec4f(n, 0.0) * frame.viewFromWorld;
-    // The alpha says that this is fur, see isFur in paths.hlsli.
+    // The alpha says that this is fur, see isFurPixel in common.hlsl.
     return Targets(vec4f(in.color, 1.0), vec4f(normalize(v) * 0.5 + 0.5, 2.0 / 3.0));
 }

@@ -159,7 +159,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     const float reach = 2 + 0.004 * dist;
     float3 motion;
     Surface under;
-    const bool fur = isFur(screenPixel(id.xy));
+    const bool fur = isFurPixel(screenPixel(id.xy));
     bool actor = objectAt(pos - view * reach, view, (fur ? 20 : 2) * reach, under, motion);
     if (fur && !actor) {
         // Past the edge of the body.
