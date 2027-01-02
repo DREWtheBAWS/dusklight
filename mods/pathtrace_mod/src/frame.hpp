@@ -54,6 +54,7 @@ enum GeomFlags : uint32_t {
     GeomFadeWrapShiftT = 23,
     GeomFadeUv2 = 1 << 25,  // the second texture uses Vertex::uv2
     GeomFlesh = 1 << 26,    // light goes into it
+    GeomLeaf = 1 << 27,     // thin; where it is green, light comes through
 };
 
 struct Geometry {

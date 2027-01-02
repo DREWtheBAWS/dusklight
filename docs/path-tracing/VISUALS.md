@@ -204,7 +204,10 @@ have their real size there.
 Signs: `WRITING` in `tools/redraw_textures.py` lists what each says and where. The old letters are cleared away, the surface is drawn, and the real
 letters are painted on. All 26 letters are in `tools/hylian_letters.py` now.
 
-- Open: light through leaves and grass. Skin has it, plants don't. A leaf lit from behind should glow green.
+- Light through leaves and grass: a cut-out surface without a line of its own in `materials.txt` is a plant where it is green. Sun on its far
+  side comes through yellower, past the leaves right behind it, and half of its indirect light comes from behind. Ropes and nets need a line,
+  or green ones glow. Lamps don't shine through yet, and bounced light takes leaves as solid.
+- `daylight` in the dev file ends the twilight everywhere. Without it a new game shows the field, Kakariko and the lake under its yellow haze.
 - Open: a bright line beside the door in Sera's shop, where the model of the room has a gap.
 
 ## Faron, the Forest Temple, Kakariko and the Goron Mines (2027-01-02, checked with captures only)

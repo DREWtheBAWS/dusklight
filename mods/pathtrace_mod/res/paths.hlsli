@@ -189,6 +189,29 @@ float3 sunLightOnFlesh(float3 pos, float3 n, float3 geoN) {
     return sum;
 }
 
+// How much of a thin cut-out surface is leaf, by its color. Bark, ropes and fences in the same texture are not green.
+float leafiness(float3 albedo) { return smoothstep(0.95, 1.25, albedo.g / max(max(albedo.r, albedo.b), 1e-3)); }
+
+static const float3 LEAF_GLOW = float3(0.72, 0.85, 0.25);
+
+// Sun that falls on the far side of a leaf and comes out on this one, yellower than what it reflects.
+float3 sunLightThroughLeaf(float3 pos, float3 geoN) {
+    const float3 d = coneDirection(SunDir, SunAngle, rnd2());
+    const float facing = -dot(geoN, d);
+    if (facing <= 0 || all(SunColor <= 0)) {
+        return 0;
+    }
+    // It has come through the leaves right behind this one too, more often than not.
+    const float3 origin = offsetOrigin(pos, -geoN);
+    if (occluded(origin, d, SunRange * (0.3 + 0.7 * rnd()), MASK_ALL, 80 * rnd() * rnd()) ||
+        (SunRange < OBJECT_SHADOW && occluded(origin, d, OBJECT_SHADOW * (0.3 + 0.7 * rnd()), MASK_ACTOR)))
+    {
+        return 0;
+    }
+    // Leaves are never quite flat: one that is edge on still gets some.
+    return SunColor * LEAF_GLOW * sqrt(facing);
+}
+
 // Direct light arriving at a point, as irradiance / pi.
 float3 directLight(float3 pos, float3 n, float3 geoN, float lampScale, bool room, Triangle corners) {
     float3 sum = sunLight(pos, n, geoN);

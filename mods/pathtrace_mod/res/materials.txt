@@ -147,6 +147,9 @@ midona_body*        leather
 *tetu*              iron
 *teppan*            iron
 *kanagu*            iron
+*himo*              cloth
+*nawa*              cloth
+*rope*              cloth
 *mable*             marble
 *marble*            marble
 *glass*             glass

@@ -9,7 +9,7 @@
 //   stage <name> <point> <room> <layer>
 //   stick <x> <y>, cstick <x> <y>  hold the control or camera stick (-127 to 127)
 //   camera <distance> <angle> <height> <fov> <drop>  look at the player's head, angle 0 from the front
-//   clothes <item>, wolf <0 or 1>  take effect with the next stage
+//   clothes <item>, wolf <0 or 1>, daylight (no twilight anywhere)  take effect with the next stage
 //   dump 1                        log every captured shape with its material state
 //   reload                        recompile shaders
 // PT_DEV_SHADERS names a folder that shaders are loaded from instead of the mod package.

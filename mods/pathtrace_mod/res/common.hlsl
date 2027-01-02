@@ -118,6 +118,7 @@ struct Light {
 #define GEOM_FADE_WRAP_SHIFT_T 23
 #define GEOM_FADE_UV2 (1 << 25)
 #define GEOM_FLESH (1 << 26)  // light goes into it and comes out nearby
+#define GEOM_LEAF (1 << 27)   // thin; where it is green, light comes through
 
 #define VERTEX_STRIDE 40
 #define VERTEX_UV 16
@@ -129,13 +130,15 @@ struct Light {
 #define DLSS_LIGHT 1  // it cleans up the light,
 #define DLSS_COLOR 2  // or the picture before tone mapping
 
-// Alpha of IMG_RAW_DIRECT holds one of these, plus 4 * Material.f0 in steps of 1/1000
+// Alpha of IMG_RAW_DIRECT holds one of these, plus 4 * Material.f0 in steps of 1/1000, plus PIXEL_LEAF.
+// Stays below 2048, as the image has half precision.
 #define PIXEL_SKY 0
 #define PIXEL_ROOM 1
 #define PIXEL_SELF_LIT 2
 #define PIXEL_ACTOR 3  // with the ambient of characters
 #define PIXEL_KIND(w) (uint(w) & 3)
-#define PIXEL_F0(w) ((uint(w) >> 2) / 1000.0)
+#define PIXEL_LEAF 1024  // thin and green: light comes through from the other side
+#define PIXEL_F0(w) ((uint(w) >> 2 & 255) / 1000.0)
 
 RaytracingAccelerationStructure Scene : register(t0);
 StructuredBuffer<Geom> Geoms : register(t1);

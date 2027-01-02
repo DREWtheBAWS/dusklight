@@ -54,6 +54,8 @@ void main(uint3 id : SV_DispatchThreadID) {
     const float3 n = Img[IMG_GEO + (FrameIndex & 1)][p].xyz;
     const float3 ambient = kind == PIXEL_ACTOR ? ActorAmbient : Ambient;
 
+    const bool leaf = (uint(w) & PIXEL_LEAF) != 0;
+
     float3 indirect = 0;
     for (uint sampleIndex = 0; sampleIndex < Samples; ++sampleIndex) {
         float3 throughput = 1;
@@ -61,6 +63,13 @@ void main(uint3 id : SV_DispatchThreadID) {
         float3 o = offsetOrigin(pos, geoN);
         float3 bn = n;
         float3 bg = geoN;
+        if (leaf && rnd() < 0.5) {
+            // Half of what a leaf shows comes from behind it.
+            o = offsetOrigin(pos, -geoN);
+            bn = -n;
+            bg = -geoN;
+            throughput = 2 * LEAF_GLOW;
+        }
         for (uint bounce = 0; bounce < Bounces; ++bounce) {
             float3 d = cosineDirection(bn, rnd2());
             if (dot(d, bg) <= 0) {

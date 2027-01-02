@@ -226,9 +226,14 @@ void main(uint3 id : SV_DispatchThreadID) {
         direct += flesh ? sunLightOnFlesh(pos, n, geoN) : sunLight(pos, n, geoN);
     }
     direct *= response(m, albedo, share, n, view, SunShadeDir, 2 * SunAngle, true);
+    const float leaf = Look > 0 && !fur && (flags & GEOM_LEAF) != 0 ? leafiness(albedo) : 0;
+    if (leaf > 0) {
+        direct += leaf * Samples * sunLightThroughLeaf(pos, geoN);
+    }
     direct += reusedLamps(id.xy, pos, n, geoN, view, viewDepth, motion, lampScale, !actor, flesh, under.corners, m,
         albedo, share);
-    const uint kind = (roomAmbient ? PIXEL_ROOM : PIXEL_ACTOR) + 4 * uint(round(m.f0 * 1000));
+    const uint kind = (roomAmbient ? PIXEL_ROOM : PIXEL_ACTOR) + 4 * uint(round(min(m.f0, 0.25) * 1000)) +
+                      (leaf > 0.5 ? PIXEL_LEAF : 0);
     // Wet ground is darker.
     direct *= 1 - 0.45 * wet;
     Img[IMG_RAW_DIRECT][id.xy] = float4(clampSample(direct / Samples), kind);

@@ -132,6 +132,11 @@ bool poll() {
             dComIfGs_onEventBit(0x0D04);  // transforming unlocked
             dComIfGs_onEventBit(0x4308);  // and senses, on button X (0400)
             dComIfGs_setTransformStatus(wolf != 0 ? 1 : 0);
+        } else if (key == "daylight") {
+            // Every province as after its twilight, with the next stage.
+            for (int province = 0; province < 4; ++province) {
+                dComIfGs_onDarkClearLV(province);
+            }
         } else if (key == "clothes") {
             // With the next stage as well: 46 farm clothes, 47 the hero's, 48 magic armor, 49 Zora. Adds
             // the Master Sword and the Hylian Shield.

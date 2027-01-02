@@ -1111,6 +1111,8 @@ void find_surface(const DrawnShape& drawn, uint32_t textureIndex, const CachedTe
     }
     geometry.surface = pack_surface(material);
     geometry.flags |= material.flesh ? GeomFlesh : 0;
+    // Cut out, and nothing else that has a name.
+    geometry.flags |= known == nullptr && (geometry.flags & GeomAlphaTest) != 0 ? GeomLeaf : 0;
     if (texture != nullptr && (material.bump > 0.0f || material.variation > 0.0f)) {
         get_texture(drawn.texture, static_cast<uint16_t>(textureIndex), frame, true);
         geometry.materialMap = texture->map;
@@ -1360,7 +1362,7 @@ int add_plant_geometry(PlantMesh& mesh, const PlantSource& source, FrameData& fr
     Geometry geometry{};
     geometry.indexCount = mesh.indexCount;
     geometry.texture = texture->id;
-    geometry.flags = GeomAlphaTest | GeomVertexColor | source.wrapS << GeomWrapShiftS |
+    geometry.flags = GeomAlphaTest | GeomVertexColor | GeomLeaf | source.wrapS << GeomWrapShiftS |
                      source.wrapT << GeomWrapShiftT;
     geometry.alphaRef = kPlantAlphaRef;
     frame.geometries.push_back(geometry);

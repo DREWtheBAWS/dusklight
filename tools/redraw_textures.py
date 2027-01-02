@@ -3179,7 +3179,7 @@ NATURE = [
         *[(name, meadow) for name in """F_BH_zimen01 F_siba_s F_Turi_Kusa_mip6_256 F_ho_kusa01 H_Kusa F_z_kusa01
       I_Kusa_A I_Kusa_B""".split()],
         *[(name, flowers) for name in """F_h_hanayuka F_iz_kabe12 F_iz_kabe13 F_zo_kabeturu""".split()],
-        *[(name, natural) for name in """C_HZ_kabe01 F_Turi_Gake F_turikabe01 F_h_gake0* F_iz_kabe07 F_iz_kabe10
+        *[(name, lambda s: natural(s, canyon)) for name in """C_HZ_kabe01 F_Turi_Gake F_turikabe01 F_h_gake0* F_iz_kabe07 F_iz_kabe10
       F_tu_gakeiwa01 F_z_kabe03 F_z_soko01 F_zb_kabe04 F_zb_kabe06 I_DethMtn* I_HookIwa* I_IwaKusa_B I_iwayama*
       V_Iwakabe F_iz_kabe03 F_iz_kabe09 F_iz_kabe11 M_z_kabe05 I_C_MitiRock* I_C_a_HM_Mountain I_far_KakarikoGake
       I_KusaRengaKoware I_BkIwaKoware I_F_iz_kabe07* I_IsekiKoware64 I_IwaKabe_A* I_iwakusa I_RengaMichi m_riverwall0*
