@@ -117,11 +117,14 @@ Lit lightFor(uint2 p) {
     return lit;
 }
 
-// Light the air adds in front of a pixel, blurred over neighbours whose view goes about as far.
-float3 shaftsFor(uint2 p) {
-    if (Shafts <= 0) {
+// Light the air adds in front of a pixel, blurred over neighbours whose view goes about as far. Fog: what it sends,
+// and how much of the surface shows through it.
+float3 shaftsFor(uint2 p, out float4 fog) {
+    fog = float4(0, 0, 0, 1);
+    if (Shafts <= 0 && Fog <= 0) {
         return 0;
     }
+    float4 fogSum = float4(0, 0, 0, 1e-5);
     const int2 last = int2((Size + ShaftScale - 1) / ShaftScale) - 1;
     const float depth = InDepth[p];
     const float reach =
@@ -139,10 +142,21 @@ float3 shaftsFor(uint2 p) {
             const float w = exp(-dot(d, d) * 0.35 - abs(s.y - reach) / (0.05 * reach + 10)) + 1e-5;
             sum += s.x * w;
             glow += Img[IMG_AIR + (FrameIndex & 1)][q].rgb * w;
+            fogSum += Img[IMG_FOG + (FrameIndex & 1)][q] * w;
             weights += w;
         }
     }
+    if (Fog > 0) {
+        fog = fogSum / weights;
+    }
     return (SunColor * sum + glow) * (Shafts / weights);
+}
+
+// Fog over a color on the screen. Goes through the same curve as surfaces do.
+float3 throughFog(float3 shown, float4 fog) {
+    const float exposure = Exposure * (AutoExposure ? Img[IMG_EXPOSURE][uint2(0, 0)].x : 1);
+    const float there = saturate(1 - fog.a);
+    return there < 0.002 ? shown : shown * (1 - there) + tonemap(fog.rgb / there * exposure) * there;
 }
 
 // Deep shadows on the cool side, warm highlights, and richer colors. Takes and gives display colors.
@@ -173,10 +187,11 @@ void main(uint3 id : SV_DispatchThreadID) {
     const float4 color = InColor[id.xy];
     if (InDepth[id.xy] <= 0) {
         // Sky: alpha 0 leaves the raster pixel alone.
-        const float3 air = DebugView == 0 ? shaftsFor(id.xy) : 0;
+        float4 fog = float4(0, 0, 0, 1);
+        const float3 air = DebugView == 0 ? shaftsFor(id.xy, fog) : 0;
         const bool graded = DebugView == 0 && Look > 0;
-        const float3 shown = toGamma(toLinear(color.rgb) + air);
-        Out[id.xy] = float4(graded ? grade(shown) : shown, graded || any(air > 0) ? 1 : 0);
+        const float3 shown = toGamma(throughFog(toLinear(color.rgb), fog) + air);
+        Out[id.xy] = float4(graded ? grade(shown) : shown, graded || any(air > 0) || fog.a < 0.998 ? 1 : 0);
         return;
     }
     const float3 albedo = toLinear(color.rgb);
@@ -241,8 +256,10 @@ void main(uint3 id : SV_DispatchThreadID) {
             const float fog = saturate((clip.w - FogStart) / (FogEnd - FogStart));
             result = lerp(result, FogColor, fog);
         }
-        if (Shafts > 0) {
-            result = toGamma(toLinear(result) + shaftsFor(id.xy));
+        if (Shafts > 0 || Fog > 0) {
+            float4 fog;
+            const float3 beams = shaftsFor(id.xy, fog);
+            result = toGamma(throughFog(toLinear(result), fog) + beams);
         }
         result = grade(result);
         break;

@@ -109,6 +109,7 @@ struct Options {
     Option materials{"materials"};
     Option fur{"fur"};
     Option shafts{"shafts"};
+    Option fog{"fog"};
     Option particles{"particles"};
     Option reuse{"reuse"};
     Option debugView{"debugView"};
@@ -628,6 +629,19 @@ void fill_lighting(pt::FrameData& frame) {
                                [](const pt::Light& light) { return light.shadowRange >= 1e5f; }))
     {
         c.shafts = static_cast<float>(get_int(g_options.shafts, 100, 0, 400)) / 100.0f;
+    }
+
+    c.fog = static_cast<float>(get_int(g_options.fog, 100, 0, 400)) / 100.0f;
+    if (dKy_darkworld_check()) {
+        c.fog *= 0.3f;  // has a glow of its own
+    } else if (dKy_Outdoor_check()) {
+        // Mornings, evenings and rain are misty.
+        const float time = dComIfGs_getTime();  // 15 per hour
+        const auto near_hour = [&](float hour) {
+            const float away = (time / 15.0f - hour) / 1.8f;
+            return std::exp(-away * away);
+        };
+        c.fog *= 1.0f + 0.6f * near_hour(6.5f) + 0.5f * near_hour(18.5f) + 0.8f * c.wetness;
     }
 
     c.fogColor[0] = std::clamp(env->fog_col.r / 255.0f, 0.0f, 1.0f);
@@ -1181,6 +1195,9 @@ ModResult build_controls_tab(
 
     add_number(left, "Light Shafts", g_options.shafts, 0, 400, 10, "%",
         "Beams of sun and moon in the air, and a glow around lamps.");
+    add_number(left, "Fog", g_options.fog, 0, 400, 10, "%",
+        "Air that shows the light in it: sunbeams between leaves, halos around lamps, mist low over "
+        "the ground. Thicker in the morning, in the evening and in rain.");
     add_toggle(left, "Reuse Light Samples", g_options.reuse,
         "Pixels remember which lamps reached them and pick those more often. Less noise where "
         "walls block some of the lamps.");
@@ -1259,7 +1276,7 @@ MOD_EXPORT ModResult mod_initialize(ModError* error) {
         !register_int(g_options.realism, 0) || !register_int(g_options.look, 1) || !register_int(g_options.exposure, 100) ||
         !register_bool(g_options.autoExposure, true) ||
         !register_bool(g_options.reflections, true) ||
-        !register_bool(g_options.materials, true) || !register_bool(g_options.fur, true) || !register_int(g_options.shafts, 100) ||
+        !register_bool(g_options.materials, true) || !register_bool(g_options.fur, true) || !register_int(g_options.shafts, 100) || !register_int(g_options.fog, 100) ||
         !register_bool(g_options.particles, true) || !register_bool(g_options.reuse, true) ||
         !register_int(g_options.debugView, 0))
     {

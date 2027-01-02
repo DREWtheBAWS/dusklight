@@ -177,7 +177,7 @@ struct FrameConstants {
     uint32_t dlss;          // a DlssMode
     uint32_t jitter[2];     // which screen pixel of each light pixel is traced this frame
     float look;  // how strongly the picture is graded, 0 = not at all
-    uint32_t pad;
+    float fog;   // how thick it is, 0 = none
 };
 static_assert(sizeof(FrameConstants) % 16 == 0);
 

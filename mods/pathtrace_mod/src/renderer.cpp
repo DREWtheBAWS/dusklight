@@ -31,10 +31,10 @@ constexpr uint32_t kHeapSize = 32768;
 constexpr uint32_t kFixedDescriptors = 40;  // screen textures; bindless resources come after
 constexpr uint32_t kInputBase = 0;          // color, depth, normal SRVs
 constexpr uint32_t kOutputBase = 3;         // output UAV followed by the internal images
-constexpr uint32_t kImageCount = 30;
+constexpr uint32_t kImageCount = 32;
 constexpr uint32_t kReflectionImage = 15;  // shared with the game's renderer
 // What DLSS reads and, last, writes. Only exist while it runs.
-constexpr uint32_t kDlssImages = 23;
+constexpr uint32_t kDlssImages = 25;
 constexpr DXGI_FORMAT kDlssFormats[] = {
     DXGI_FORMAT_R16G16B16A16_FLOAT,  // light
     DXGI_FORMAT_R16G16B16A16_FLOAT,  // normal and roughness
@@ -1326,7 +1326,7 @@ struct Renderer::Impl {
         };
         dispatch(PassTrace);
         dispatch(PassBounce);
-        if (frame.constants.shafts > 0.0f) {
+        if (frame.constants.shafts > 0.0f || frame.constants.fog > 0.0f) {
             dispatch(PassShafts);
         }
         if (const auto count = static_cast<uint32_t>(points.size()); count > 0) {

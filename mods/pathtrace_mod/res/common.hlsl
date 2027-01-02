@@ -51,7 +51,7 @@ cbuffer Frame : register(b0) {
     uint Dlss;        // DLSS_*
     uint2 Jitter;     // which screen pixel of each light pixel is traced this frame
     float Look;       // how strongly the picture is graded, 0 = not at all
-    uint FramePad;
+    float Fog;        // how thick it is, 0 = none
 };
 
 cbuffer Pass : register(b1) {
@@ -156,7 +156,7 @@ Texture2D<float4> InNormal : register(t2, space3);
 
 RWTexture2D<float4> Out : register(u0);
 // Internal images. Indices match enum Image in renderer.cpp.
-RWTexture2D<float4> Img[30] : register(u1);
+RWTexture2D<float4> Img[32] : register(u1);
 
 SamplerState LinearWrap : register(s0);
 
@@ -175,14 +175,15 @@ SamplerState LinearWrap : register(s0);
 #define IMG_AIR 20            // +parity, size of IMG_SHAFTS: light of lamps caught by the air
 #define IMG_LAMP 18           // +parity: the lamp a pixel tried last plus one, whether its light got through, view depth
 #define IMG_MATERIAL 22       // what reflectance takes, roughness, metal
+#define IMG_FOG 23            // +parity, size of IMG_SHAFTS: light the fog sends, how much it lets through
 // Only there with DLSS, see guides.hlsl. All of LightSize but the last, which has Size.
-#define IMG_DLSS_COLOR 23
-#define IMG_DLSS_NORMAL 24    // and roughness
-#define IMG_DLSS_MOTION 25
-#define IMG_DLSS_DIFFUSE 26
-#define IMG_DLSS_SPECULAR 27
-#define IMG_DLSS_DEPTH 28
-#define IMG_DLSS_OUT 29
+#define IMG_DLSS_COLOR 25
+#define IMG_DLSS_NORMAL 26    // and roughness
+#define IMG_DLSS_MOTION 27
+#define IMG_DLSS_DIFFUSE 28
+#define IMG_DLSS_SPECULAR 29
+#define IMG_DLSS_DEPTH 30
+#define IMG_DLSS_OUT 31
 
 // Keeps far away depths inside the range of a 16-bit float.
 #define DEPTH_SCALE (1.0 / 16.0)

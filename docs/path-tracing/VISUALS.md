@@ -232,6 +232,18 @@ Andre found sunlit ground and rock oversharpened. Captures with one thing off at
 The color grading also bleached bright ground, so its curve is nearly straight up there now. More haze was tried and left out: it bleaches the view towards
 the sun and does nothing for a wall nearby. All of it follows the `look` setting.
 
+## Fog (2027-01-02, checked with captures only)
+
+Andre found the lighting flat and asked for air like in Red Dead Redemption 2: light has to show in it, near and far. `fogAlong` in `shafts.hlsl`:
+- Eight points along each view ray, each with real shadows from the sun, one lamp and the sky. Runs at the size of the light shafts and is smoothed over frames.
+- A thin haze everywhere, and drifting mist low over the ground (a ray down finds the ground). Starts just past Link, so the foreground stays crisp.
+- Sun counts nine times as much where something is overhead, which makes beams under leaves and arches. Shade gets little light, or it is only a grey veil.
+- Rooms have thicker air and take half the hue of the game's own fog color. A limit tied to the exposure keeps strong lamps from washing out the picture.
+- Thicker around 6:30, 18:30 and in rain. The twilight realm gets a third, as it has a glow of its own.
+
+Setting "Fog", dev file `fog N`. About 1.5 ms per frame at 1216x896 with textures being redrawn at the same time. The sun doesn't reach into houses in the game, so
+their windows throw no beams.
+
 ## Budget
 
 - Video memory: four times the size with color, normal and packed roughness maps, compressed (BC7), is about 8 GB for the whole game, but only around 250 MB
