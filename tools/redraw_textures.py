@@ -2202,38 +2202,45 @@ def meadow(s):
 
 
 def flowers(s):
-    """A meadow in bloom: every bright speck of the original is a flower with petals."""
-    c, k = s.rgba[..., :3], s.scale
-    l = luma(c)
-    other = np.maximum(c[..., 0], c[..., 2]) - c[..., 1] * 0.95  # anything but green
-    score = (l - blur(l, 2.5)) * 2 + np.maximum(other, 0) * 2.5 * (l > 0.18)
-    top = score.copy()
-    for dy in (-1, 0, 1):
-        for dx in (-1, 0, 1):
-            top = np.maximum(top, np.roll(score, (dy, dx), (0, 1)))
-    at = np.argwhere((score >= top) & (score > 0.28) & (other > 0))
-    colors = c[at[:, 0], at[:, 1]].copy()
-    if len(at):
-        fill_in(s.rgba, spread_out(np.float32(score > 0.2)) > 0)
-    r = meadow(s)
+    """A meadow in bloom. What is brighter than the ground and not of its color is a flower, and becomes one with petals
+    and a middle, in its own colors and as large as it was."""
+    c, k = s.rgba[..., :3].copy(), s.scale
+    shown = s.rgba[..., 3] > 0.5 if s.cut_out else np.ones(c.shape[:2], bool)
+    bright = c.max(-1)
+    tint = c / np.maximum(c.sum(-1, keepdims=True), 0.05)
+    around = blur(bright * shown, 7) / np.maximum(blur(np.float32(shown), 7), 0.1)
+    unlike = np.abs(tint - np.median(tint[shown], 0)).sum(-1)
+    marks = np.float32((unlike > 0.15) & (bright > around * 1.25) & (bright > 0.3) & shown)
+    close = blur(marks, 0.95) + 0.02 * blur(marks * bright, 0.6)
+    top = close.copy()
+    for dy in range(-2, 3):
+        for dx in range(-2, 3):
+            top = np.maximum(top, np.roll(close, (dy, dx), (0, 1)))
+    at = np.argwhere((close >= top) & (close > 0.16))
     if not len(at):
-        return r
+        return meadow(s)
+    # How large each is, the color of its petals and of its middle.
+    size = np.sqrt(2 * 2.2 ** 2 * blur(marks, 2.2))[at[:, 0], at[:, 1]].clip(0.9, 3.4)
+    weight = marks + 1e-4
+    ring, heart = (np.stack([blur(c[..., i] * weight, sigma) / blur(weight, sigma) for i in range(3)], -1)[at[:, 0], at[:, 1]]
+                   for sigma in (1.3, 0.45))
+    fill_in(s.rgba, (spread_out(marks) > 0) | ~shown)
+    r = meadow(s)
     rng = np.random.default_rng(s.seed + 3)
     n = len(at)
-    petals = 5
-    y, x = ((at[:, i] + 0.5 + rng.uniform(-0.3, 0.3, n)) * k for i in (0, 1))
-    size = 0.95 * k * rng.uniform(0.7, 1.25, n)
-    turn = rng.uniform(0, 6.3, n)
+    y, x = ((at[:, i] + 0.5) * k for i in (0, 1))
+    petals = np.where(size > 1.9, 9, 5)
     each_ = np.repeat(np.arange(n), petals)
-    angle = turn[each_] + np.tile(np.arange(petals), n) * 2 * np.pi / petals + rng.normal(0, 0.1, n * petals)
+    nth = np.concatenate([np.arange(p) for p in petals])
+    angle = rng.uniform(0, 6.3, n)[each_] + nth * 2 * np.pi / petals[each_] + rng.normal(0, 0.1, len(each_))
+    long = size[each_] * k * 1.12 * rng.uniform(0.88, 1.1, len(each_))
     f = lambda a: a.astype(np.float32)
-    who, far, side = scatter(s.shape, f(x[each_]), f(y[each_]), f(angle), f(size[each_]), f(size[each_] * 0.42), f(0 * angle),
-                             lambda t: np.sin(np.pi * np.clip(t, 0, 1) ** 0.75) + 0.08, s.seed + 4)
+    who, far, side = scatter(s.shape, f(x[each_]), f(y[each_]), f(angle), f(long), f(long * 2.1 / petals[each_]), f(0 * angle),
+                             lambda t: np.sin(np.pi * np.clip(t, 0, 1) ** 0.75) + 0.10, s.seed + 4)
     hit = np.float32(who >= 0)
-    strong = colors / np.maximum(colors.max(1), 0.05)[:, None] * np.clip(colors.max(1) * 1.15, 0.45, 0.95)[:, None]
-    petal = strong[each_][who] * (0.72 + 0.30 * far - 0.12 * np.abs(side))[..., None]
-    middle = smooth(0.30, 0.18, far)[..., None]
-    petal = mix(petal, np.float32([0.86, 0.66, 0.16]), middle)
+    petal = ring[each_][who] * (0.80 + 0.32 * far - 0.14 * np.abs(side))[..., None]
+    gold = np.where((np.abs(heart - ring).max(-1) > 0.12)[:, None], heart, np.float32([0.86, 0.66, 0.16]))
+    petal = mix(petal, gold[each_][who], smooth(0.34, 0.24, far)[..., None])
     where = blur(hit, 0.45)
     r.color = mix(r.color, petal, where[..., None])
     r.height = r.height + where * (1.2 + 0.5 * far) * min(k, 8) * 0.5
@@ -2758,6 +2765,114 @@ def wall_of_stones(s, rough=0.85):
     color = color * (1 + 0.10 * np.clip(face, -1.5, 1.5) + 0.05 * dust - 0.2 * pits)[..., None]
     height = (relief * 3.0 + face * 0.45 + dust * 0.06) * unit
     return Result(same_light(s, color, 3), blur(height, 0.5), rough)
+
+
+def kept(recipe, much=0.9, relief=1.2):
+    """The same, but what it lost of the original's shapes comes back: faint bands, thin bricks, worn carvings. Soft,
+    because there is no more to go by, and smoothed along its own lines, so that no steps come back with it."""
+    def whole(s):
+        r = recipe(s)
+        k, n = s.scale, 16
+        source = pad_source(s.rgba[..., :3], s.wraps, n)
+        tx, ty, _, _ = flow(source, 0.6, 1.3)
+        near = s.crop(enlarge(mix(source, along(source, tx, ty, 3, 0.7), 0.75), k), n)
+        then, now = (luma(a) / np.maximum(blur(luma(a), 3.5 * k), 0.03) for a in (near, blur(r.color, 0.45 * k)))
+        lost = np.clip(then - now, -0.6, 0.6)
+        r.color = np.clip(r.color * (1 + much * lost)[..., None], 0, 1)
+        r.height = r.height + relief * min(k, 8) * np.clip(lost, -0.5, 0.35)
+        return r
+    return whole
+
+
+def loyal(recipe):
+    """The same with an outline that stays within half a pixel of the original, for what is too small for smooth curves."""
+    def whole(s):
+        r = recipe(s)
+        r.alpha = smooth(0.38, 0.62, s.crop(enlarge(blur(pad_source(s.rgba[..., 3], s.wraps, 8), 0.42), s.scale), 8))
+        r.own_outline = True
+        return r
+    return whole
+
+
+def toothed(teeth, *middles):
+    """Large leaves with teeth along their edge and ribs. middles: x, y and size of each leaf, in pixels of the original."""
+    def whole(s):
+        r = kept(herbs, 1.0, 0.8)(s)
+        x, y = grid(s.shape)
+        x, y = (x + 0.5) / s.scale, (y + 0.5) / s.scale
+        far = np.stack([np.hypot(x - mx, y - my) / size for mx, my, size in middles])
+        mine = far.argmin(0)
+        mx, my, size = (np.float32([m[i] for m in middles])[mine] for i in range(3))
+        turn = np.arctan2(y - my, x - mx) / (2 * np.pi) * np.rint(teeth * size / max(m[2] for m in middles))
+        turn = turn + 0.25 * noise(s.shape, s.seed + 7, 14 * s.scale, 5 * s.scale, 1.0)
+        part = turn - np.floor(turn)
+        # Each tooth rises slowly and drops at once, as on a real leaf.
+        tooth = np.where(part < 0.72, part / 0.72, (1 - part) / 0.28) - 0.5
+        alpha = s.crop(enlarge(blur(pad_source(s.rgba[..., 3], s.wraps, 8), 1.0), s.scale), 8)
+        near = smooth(0.35, 0.7, far.min(0))  # not on the stalks
+        r.alpha = smooth(0.47, 0.53, alpha + 0.24 * tooth * near)
+        stalks = smooth(0.38, 0.62, s.crop(enlarge(blur(pad_source(s.rgba[..., 3], s.wraps, 8), 0.42), s.scale), 8))
+        r.alpha = mix(r.alpha, stalks, smooth(1.0, 1.15, far.min(0)))
+        r.own_outline = True
+        return r
+    return whole
+
+
+def blossoms(s):
+    """A bunch of flowers with red middles, each with its frill of thin petals."""
+    c, k = s.rgba[..., :3], s.scale
+    red = blur(np.clip((c[..., 0] - c[..., 1] * 1.9) * s.rgba[..., 3], 0, 1), 0.7)
+    top = red.copy()
+    for dy in range(-2, 3):
+        for dx in range(-2, 3):
+            top = np.maximum(top, np.roll(red, (dy, dx), (0, 1)))
+    at = np.argwhere((red >= top) & (red > 0.16))
+    rng = np.random.default_rng(s.seed + 3)
+    at = at[np.argsort(-at[:, 0] + rng.normal(0, 6, len(at)))]
+    n, petals = len(at), 46
+    each_ = np.repeat(np.arange(n), petals)
+    angle = np.tile(np.arange(petals) * 2.39996, n) + rng.normal(0, 0.12, n * petals)
+    far_out = 1 - np.tile(np.arange(petals) / petals, n) * 0.55
+    long = 9.2 * k * far_out * rng.uniform(0.86, 1.1, n * petals)
+    y, x = ((at[each_, i] + 0.5) * k for i in (0, 1))
+    f = lambda a: a.astype(np.float32)
+    who, far, side = scatter(s.shape, f(x), f(y), f(angle), f(long), f(long * 0.13), f(rng.normal(0, 0.06, len(long)) * long),
+                             lambda t: np.sin(np.pi * np.clip(t, 0, 1) ** 1.25 * 0.93) ** 0.6 + 0.05, s.seed + 4)
+    hit = who >= 0
+    tip = colors_at(s, f(x + np.cos(angle) * long * 0.7), f(y + np.sin(angle) * long * 0.7), 1.2)
+    color = tip[who] * (0.66 + 0.44 * far - 0.16 * np.abs(side) + 0.10 * (far_out[who] < 0.75))[..., None]
+    heart = colors_at(s, f(x), f(y), 0.5)
+    color = mix(color, heart[who], smooth(0.30, 0.16, far * f(long)[who] / (9.2 * k))[..., None])
+    r = Result(blur(np.where(hit[..., None], color, s.enlarged(1.0)).astype(np.float32), 0.4),
+               blur(np.where(hit, 2 - far_out[who] + 0.4 * far, 0).astype(np.float32), 0.6) * 0.5 * k, 0.6)
+    r.alpha = np.clip(blur(hit.astype(np.float32), 0.5), 0, 1)
+    r.own_outline = True
+    return r
+
+
+def coral(s):
+    """Coral: its shapes, and the fine pores all over it."""
+    r = kept(plain, 0.9, 1.0)(s)
+    unit = min(s.scale, 8)
+    pores = np.clip(noise(s.shape, s.seed + 1, 3.5 * unit, 0.7 * unit, 0.5), -2, 2)
+    r.color = np.clip(r.color * (1 + 0.10 * pores)[..., None], 0, 1)
+    r.height = r.height + 0.11 * unit * pores
+    r.rough = np.clip(np.float32(r.rough) + 0.3, 0.05, 1)
+    return r
+
+
+def bars(recipe, lines=(), shapes=()):
+    """The same, cut out along straight bars instead: ax, ay, bx, by, width, in pixels of the original."""
+    def whole(s):
+        r = recipe(s)
+        r.alpha = np.maximum.reduce([stroke(s, *line_) for line_ in lines] + [polygons(s, [shape]) for shape in shapes])
+        r.own_outline = True
+        return r
+    return whole
+
+
+def both_sides(wide, lines):
+    return [line_ for ax, ay, bx, by, w in lines for line_ in ((ax, ay, bx, by, w), (wide - ax, ay, wide - bx, by, w))]
 
 
 # ---- Hylian writing --------------------------------------------------------------------------------
@@ -3543,6 +3658,45 @@ RECIPES = [(name, inscription) for name in ("s_Yam_tile01", "F_z_sango01", "L8_R
     ("Z_BlueCarpet01", lambda s: carpet(s, [(-9, -9, 999, 49)])), ("Z_RedCarpet01", lambda s: carpet(s, [(-9, -9, 999, 49)])),
     ("W_Carpet00", lambda s: carpet(s, [(11.5, -9, 999, 52.5)])), ("W_RedCarpet00", lambda s: carpet(s, [(18, -9, 999, 999)])),
     ("Z_Carpet00", lambda s: carpet(s, [(11, 0, 999, 51)])), ("w_redcarpet00", lambda s: carpet(s, [(18, -9, 999, 999)]))] + RECIPES
+
+
+# Found on the numbered sheets of the whole world: what had lost its teeth, its flowers, its faint bands or thin bars.
+def again(names, change):
+    for name in names.split():
+        pattern = name.lower()
+        found = [r for p, r in RECIPES if p.lower() == pattern or any(fnmatch.fnmatchcase(pattern.replace("*", end), p.lower()) for end in ("", "0", "1"))]
+        if not found:
+            raise KeyError(name)
+        RECIPES.insert(0, (name, change(found[0])))
+
+
+again("""E_suimon02 Q_Tile01 Q_Tile03 E_tiles R_tilefloor F11_yuka01 R_kirikabusmall E_lv7fuchi_gold* Z_lv7fuchi_gold E_lv7gate
+    E_lv7wall_moyo128* E_panel* E_rasenfuchi L8_R50_sideblock_p Z_sekihi_* W_WoodMon* W_WoodTileSnow W_Wood_Floor00 Z_yaneura_s
+    W_Wood_DecoSnow00 F_z_kabe05b M_biridgwall_a M_IsekiRenga J_huti01 F_se_obi01 F_se_kabe05 R_relief H_gara H_hasira H_chair
+    Q_Gate_LT Q_MotifWood_* Kkirik00 F_moyou0* S_moyou0* E_eggtop* E_lv3r50wall0* E_lv7r13wall_moyo* W_wall0* R_kichenfloor
+    Q_Ceiltga Q_Crash_S D_snow_low64 D_wall00* V_kabe_03 V_kabe_04_01 V_kabe_01 H_iou01 H_kake
+    H_kazari02 F_etc_ha08 I_SekizoDai R_conclfloor T_tileLine* E_floorbl_moyo D_Haka_back L_door_shutter_00 tp_tex01
+    F_z_bou01 V_Kabe_08 Z_0727e E_lv3r03_mizo* V_Kabe05 W_isi_yuka* I_Suimon V_Arch00 R_hole_R08 Z_Lv9seimon M_hasi_s01
+    M_IsekiParts Z_Lv2_doorhori""", kept)
+again("V_castle00 kusari", loyal)
+RECIPES[:0] = [
+    ("Z_Lv9Wood2", kept(plaster)), ("Z_Wood2", kept(plaster)), ("Z_Umasaku02", stump), ("R_Hana", blossoms),
+    ("R_KobuSango", coral), ("R_SuribatiSango", loyal(coral)), ("R_TableSangoWhite", loyal(coral)),
+    ("F19_ha", toothed(40, (31.5, 31, 30))), ("F19_ha02", toothed(40, (31.5, 31, 30))), ("F11_ha", toothed(40, (31.5, 31, 30))),
+    ("F_etc_ha03", toothed(40, (31, 32, 30))),
+    ("C_SM_Ha01", toothed(30, (42, 9, 12), (30, 14, 9), (52, 18, 9), (29, 24, 7), (44, 26, 8), (11, 36, 9), (40, 45, 14))),
+    ("I_SitaHana", loyal(kept(sheet))), ("Q_flower_mini_biolet", loyal(kept(sheet))),
+    ("F_hi_saku01", bars(sheet, [
+        (9.8, 13, 14, 23, 1.5), (15.5, 13, 8.3, 22, 1.5), (14.5, 14, 19.5, 23, 1.5), (25.3, 13, 29.2, 23, 1.5), (31.8, 13, 26, 23, 1.5),
+        (35.2, 13, 32.7, 23, 1.5), (33.5, 13, 39.5, 23, 1.5), (40.8, 13, 43.5, 23.5, 1.5), (49, 13, 53.2, 23.5, 1.5), (54.8, 13, 47, 23, 1.5),
+        (53.5, 14, 57, 20, 1.5)],
+        [box(1.5, -1, 7.5, 33), box(56.5, -1, 62.5, 33), box(4, 9, 60, 13), box(4, 23, 60, 27)])),
+    ("Z_Lv9tesuri", bars(iron, both_sides(32, [
+        (3.5, 10.4, 16, 10.4, 1.0), (1, 15.4, 16, 15.4, 1.0), (0, 7.5, 3.6, 10.2, 1.0), (3.6, 10.6, 0, 13.2, 1.0),
+        (13.6, 11.5, 11.5, 15.4, 0.9), (11.5, 15.4, 13.6, 18, 0.9), (7.5, 15.4, 7.5, 23, 0.9), (2, 17.3, 6.8, 20, 0.8), (6.8, 20, 2, 20.4, 0.8),
+        (2, 22.5, 8.6, 27.6, 0.9), (8.6, 27.6, 2, 29.2, 0.9)]),
+        [box(14, 4, 18, 33), [(16, 0.6), (18, 4.2), (20, 6), (18, 8.2), (14, 8.2), (12, 6), (14, 4.2)], box(-1, 12, 2, 33), box(30, 12, 33, 33)])),
+]
 
 
 def recipe_for(name):
