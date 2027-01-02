@@ -388,8 +388,8 @@ std::shared_ptr<Fur> grow_fur(const FurRule& rule, const FurSource& source) {
                                         (weights[k] / 255.0f);
                 }
             }
-            const float x = wrapped(uv[0], source.width, source.wrapS);
-            const float y = wrapped(uv[1], source.height, source.wrapT);
+            const float x = wrapped(uv[0] + source.shift[0], source.width, source.wrapS);
+            const float y = wrapped(uv[1] + source.shift[1], source.height, source.wrapT);
             const size_t texel = static_cast<size_t>(y) * source.width + static_cast<size_t>(x);
             if (source.rgba[texel * 4 + 3] < 128) {
                 continue;

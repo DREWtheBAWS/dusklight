@@ -46,6 +46,7 @@
 #include <map>
 #include <optional>
 #include <span>
+#include <tuple>
 #include <typeinfo>
 #include <unordered_map>
 #include <unordered_set>
@@ -115,7 +116,16 @@ struct CachedFur {
     std::future<std::shared_ptr<Fur>> growing;
     uint64_t lastUsed = 0;
 };
-std::map<std::pair<uint32_t, uint16_t>, CachedFur> g_furs;  // by mesh id and shape
+// Where a texture sits on a model, in steps of a 64th. Dogs and cats have four coats in one picture.
+using TextureShift = std::array<int, 2>;
+std::map<std::tuple<uint32_t, uint16_t, TextureShift>, CachedFur> g_furs;  // by mesh id and shape
+// Models share their materials, so this is only known while one of them enters the draw lists.
+std::unordered_set<const J3DModelData*> g_furry;
+struct KnownShift {
+    TextureShift shift;
+    uint64_t lastUsed;
+};
+std::map<std::pair<const J3DModel*, const J3DMaterial*>, KnownShift> g_shifts;
 bool g_useFur = true;
 
 std::vector<DrawnShape> g_drawn;
@@ -2002,7 +2012,7 @@ std::vector<Matrix34> rest_matrices(J3DModelData* data, const std::vector<uint16
     return rest;
 }
 
-void start_fur(const DrawnShape& drawn, const Geometry& geometry,
+void start_fur(const DrawnShape& drawn, const Geometry& geometry, const TextureShift& shift,
     const FurRule& rule, std::future<std::shared_ptr<Fur>>& growing) {
     const ResTIMG* timg = drawn.texture->getResTIMG(geometry.modelTexture);
     const uint8_t* image = drawn.texture->getImgDataPtr(geometry.modelTexture);
@@ -2021,6 +2031,7 @@ void start_fur(const DrawnShape& drawn, const Geometry& geometry,
     source.height = timg->height;
     source.wrapS = timg->wrapS;
     source.wrapT = timg->wrapT;
+    source.shift = {static_cast<float>(shift[0]) / 64.0f, static_cast<float>(shift[1]) / 64.0f};
     source.vertexColor = (geometry.flags & GeomVertexColor) != 0;
     for (uint32_t c = 0; c < 3; ++c) {
         source.color[c] = geometry.tint[c] *
@@ -2068,11 +2079,18 @@ void add_fur(const DrawnShape& drawn, const CachedMesh& mesh, const Instance& in
         return;
     }
     const uint16_t index = drawn.shape->getIndex();
-    CachedFur& cached = g_furs[{mesh.id, index}];
+    g_furry.insert(data);
+    const auto known = g_shifts.find({drawn.model, drawn.material});
+    if (known == g_shifts.end()) {
+        return;
+    }
+    known->second.lastUsed = g_frame;
+    const TextureShift& shift = known->second.shift;
+    CachedFur& cached = g_furs[{mesh.id, index, shift}];
     cached.lastUsed = g_frame;
     if (cached.fur == nullptr) {
         if (!cached.growing.valid()) {
-            start_fur(drawn, geometry, *rule, cached.growing);
+            start_fur(drawn, geometry, shift, *rule, cached.growing);
         } else if (cached.growing.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
             cached.fur = cached.growing.get();
         }
@@ -2214,12 +2232,16 @@ void add_models(std::vector<DrawnShape>& drawn, Layer layer, FrameData& frame, S
 }
 
 void evict_unused(FrameData& frame) {
+    std::erase_if(g_shifts, [](const auto& entry) {
+        return g_frame - entry.second.lastUsed > kEvictAfterFrames;
+    });
     std::erase_if(g_furs, [](const auto& entry) {
         return g_frame - entry.second.lastUsed > kEvictAfterFrames;
     });
     for (auto it = g_meshes.begin(); it != g_meshes.end();) {
         if (g_frame - it->second.lastUsed > kEvictAfterFrames) {
             frame.removedMeshes.push_back(it->second.id);
+            g_furry.erase(it->first);
             it = g_meshes.erase(it);
         } else {
             ++it;
@@ -2249,6 +2271,29 @@ void use_materials(bool on) {
     g_useMaterials = on;
 }
 
+void model_entered(const J3DModel* model) {
+    J3DModelData* data = model != nullptr ? model->mModelData : nullptr;
+    if (!g_furry.contains(data)) {
+        return;
+    }
+    for (u16 i = 0; i < data->getMaterialNum(); ++i) {
+        J3DMaterial* material = data->getMaterialNodePointer(i);
+        J3DTexGenBlock* gen = material->getTexGenBlock();
+        const J3DTexCoord* coord = gen != nullptr && gen->getTexGenNum() > 0 ? gen->getTexCoord(0) : nullptr;
+        TextureShift shift{};
+        if (coord != nullptr && coord->mTexGenSrc == GX_TG_TEX0 && coord->mTexGenMtx < GX_IDENTITY) {
+            if (J3DTexMtx* matrix = gen->getTexMtx((coord->mTexGenMtx - GX_TEXMTX0) / 3)) {
+                const Mtx& m = matrix->getMtx();
+                for (int k = 0; k < 2; ++k) {
+                    const float moved = m[k][2] + m[k][3];
+                    shift[k] = static_cast<int>(std::lround((moved - std::floor(moved)) * 64.0f)) & 63;
+                }
+            }
+        }
+        g_shifts[{model, material}] = {shift, g_frame};
+    }
+}
+
 void use_fur(bool on) {
     g_useFur = on;
 }
@@ -2259,6 +2304,8 @@ void forget_fur() {
 
 void reset_scene() {
     g_furs.clear();
+    g_furry.clear();
+    g_shifts.clear();
     g_fileMaps.clear();
     g_meshes.clear();
     g_textures.clear();

@@ -127,7 +127,10 @@ grow fur, on which parts, and how long, thick, dense and combed it is, so anothe
 - Cost: 84,000 strands on Armogohma and 99,000 on Wolf Link, 5.0 to 5.9 ms per frame with the fur and 5.0 to 5.4 without, which is hardly more than the
   measurements vary.
 - Left out: rays don't see the strands, so they cast no shadows of their own and are missing from reflections. Nothing moves them but the joints: no wind, no swing.
-- Open: other furry creatures (wolves, monkeys, cats, goats, Epona), together with their textures in V4.
+- Animals, added the same day: goats, dogs, cats, monkeys, squirrels, rats, bullbos, white wolves and Yeto. About 0.2 ms per frame with a bullbo up close.
+- Dogs, cats and squirrels share one model and have several coats in one picture, which the game shifts. The shift is noted while each model enters the draw lists (`model_entered`), and every coat grows its own fur.
+- Left out: Epona, whose coat is too short to show strands (her mane is part of V4), and Yeta's woven coat.
+- Open: shadow wolves, the golden wolf and keese, which the test didn't bring up close.
 
 ### V3. Light and color grading for the new look (done 2027-01-01, checked with captures only)
 - Setting `Look`: Semi-realistic (default) or Original, which leaves light, colors and glow as they were.

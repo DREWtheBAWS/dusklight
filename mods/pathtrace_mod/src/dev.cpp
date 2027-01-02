@@ -30,6 +30,7 @@ struct Spawn {
     int actor = 0;
     unsigned parameters = 0;
     float height = 0.0f;
+    float side = 0.0f;  // to the right of the view
 } g_spawn;
 
 const char* env(const char* name) {
@@ -45,9 +46,9 @@ void spawn_pending() {
     }
     const float angle = player->shape_angle.y * 3.14159265f / 32768.0f;
     cXyz pos = player->current.pos;
-    pos.x += std::sin(angle) * 250.0f;
+    pos.x += std::sin(angle) * 250.0f - std::cos(angle) * g_spawn.side;
     pos.y += g_spawn.height;
-    pos.z += std::cos(angle) * 250.0f;
+    pos.z += std::cos(angle) * 250.0f + std::sin(angle) * g_spawn.side;
     // New actors join the current layer, which is only set while the game runs its processes.
     layer_class* const before = fpcLy_CurrentLayer();
     fpcLy_SetCurrentLayer(player->layer_tag.layer);
@@ -110,7 +111,7 @@ bool poll() {
             dComIfGs_setSelectItemIndex(button, static_cast<u8>(SLOT_9 + button));
         } else if (key == "spawn") {
             // Creates an actor by process number in front of the player, once.
-            in >> g_spawn.actor >> std::hex >> g_spawn.parameters >> std::dec >> g_spawn.height;
+            in >> g_spawn.actor >> std::hex >> g_spawn.parameters >> std::dec >> g_spawn.height >> g_spawn.side;
         } else if (key == "wolf") {
             // Takes effect with the next stage.
             int wolf = 0;

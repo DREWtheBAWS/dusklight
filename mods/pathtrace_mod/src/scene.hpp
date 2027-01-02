@@ -39,6 +39,8 @@ void use_materials(bool on);
 void use_fur(bool on);
 // After the rules for it have changed.
 void forget_fur();
+// Each time a model enters the draw lists.
+void model_entered(const J3DModel* model);
 
 // Game thread only. Reads the opaque J3D draw lists that are about to be drawn and fills in
 // geometry, matrices and any meshes/textures the renderer has not seen yet.

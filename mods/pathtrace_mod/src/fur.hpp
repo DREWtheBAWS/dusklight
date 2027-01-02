@@ -62,6 +62,7 @@ struct FurSource {
     uint32_t height;
     uint32_t wrapS;  // GXTexWrapMode
     uint32_t wrapT;
+    std::array<float, 2> shift;  // of the texture on the model
     bool vertexColor;
     std::array<float, 3> color;  // the rest of the material does this to the texture
 };

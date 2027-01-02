@@ -75,6 +75,7 @@ DEFINE_HOOK(&mDoGph_gInf_c::bloom_c::draw, GlowDraw);
 DEFINE_HOOK(&JPAResource::draw, ParticleDraw);
 DEFINE_HOOK(&JPABaseShape::setGX, ParticleSetup);
 DEFINE_HOOK(&J3DMatPacket::draw, MaterialDraw);
+DEFINE_HOOK(&J3DModel::entry, ModelEntry);
 DEFINE_HOOK(&J3DShape::drawFast, ShapeDraw);
 DEFINE_HOOK(static_cast<int (J3DUClipper::*)(f32 const (*)[4], Vec, f32) const>(&J3DUClipper::clip),
     ClipperSphereClip);
@@ -1008,6 +1009,12 @@ void on_entry_imm_post(ModContext*, void* args, void*, void*) {
     }
 }
 
+void on_model_entry_post(ModContext*, void* args, void*, void*) {
+    if (active()) {
+        pt::model_entered(mods::arg<J3DModel*>(args, 0));
+    }
+}
+
 HookAction on_particle_draw_pre(ModContext*, void* args, void*, void*) {
     if (active() && get_bool(g_options.particles, true)) {
         pt::begin_particles(mods::arg<JPAResource*>(args, 0), mods::arg<JPABaseEmitter*>(args, 2));
@@ -1308,6 +1315,7 @@ MOD_EXPORT ModResult mod_initialize(ModError* error) {
         mods::hook::add_pre<ClipperSphereClip>(on_frustum_clip_pre) != MOD_OK ||
         mods::hook::add_pre<ClipperBoxClip>(on_frustum_clip_pre) != MOD_OK ||
         mods::hook::add_post<DrawBufferEntryImm>(on_entry_imm_post) != MOD_OK ||
+        mods::hook::add_post<ModelEntry>(on_model_entry_post) != MOD_OK ||
         mods::hook::add_pre<ParticleDraw>(on_particle_draw_pre) != MOD_OK ||
         mods::hook::add_pre<ParticleSetup>(on_particle_setup_pre) != MOD_OK ||
         mods::hook::add_post<ParticleDraw>(on_particle_draw_post) != MOD_OK ||
