@@ -38,6 +38,16 @@ float3 coneDirection(float3 d, float angle, float2 u) {
     return normalize(d + t * (r * cos(a)) + b * (r * sin(a)));
 }
 
+// How near to its outline a point of a character is, as seen from the eye.
+float outline(float3 n, float3 view) {
+    return smoothstep(0.3, 0.95, 1 - saturate(-dot(n, view)));
+}
+
+// Lights behind a character draw its outline.
+float rimGain(float3 n, float3 view, float3 toLight) {
+    return 1 + 5 * Rim * outline(n, view) * smoothstep(-0.3, 0.7, dot(toLight, view));
+}
+
 // Reach of the shadows that objects cast where walls let light through (the key light of twilight and
 // lamps with Light.sunShadow).
 #define OBJECT_SHADOW 1000

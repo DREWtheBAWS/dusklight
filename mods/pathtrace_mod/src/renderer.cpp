@@ -31,12 +31,17 @@ constexpr uint32_t kHeapSize = 32768;
 constexpr uint32_t kFixedDescriptors = 48;  // screen textures; bindless resources come after
 constexpr uint32_t kInputBase = 0;          // color, depth, normal SRVs
 constexpr uint32_t kOutputBase = 3;         // output UAV followed by the internal images
-constexpr uint32_t kImageCount = 36;
+constexpr uint32_t kImageCount = 38;
+constexpr uint32_t kCloudImage = 29;       // the sky, shared with the game's renderer, and their shadow on the land
+constexpr uint32_t kCloudWidth = 4096;     // as in clouds.hlsli, like the rest
+constexpr uint32_t kCloudHeight = 512;
+constexpr uint32_t kCloudGround = 256;
+constexpr uint32_t kCloudTurns = 16;
 constexpr uint32_t kMistImage = 25;        // two of them, and the ground
 constexpr uint32_t kMistCells = 512;       // as in mist.hlsli
 constexpr uint32_t kReflectionImage = 15;  // shared with the game's renderer
 // What DLSS reads and, last, writes. Only exist while it runs.
-constexpr uint32_t kDlssImages = 29;
+constexpr uint32_t kDlssImages = 31;
 constexpr DXGI_FORMAT kDlssFormats[] = {
     DXGI_FORMAT_R16G16B16A16_FLOAT,  // light
     DXGI_FORMAT_R16G16B16A16_FLOAT,  // normal and roughness
@@ -168,6 +173,7 @@ enum PassId {
     PassGuides,
     PassMotes,
     PassRelief,
+    PassClouds,
     PassCount
 };
 
@@ -208,6 +214,11 @@ struct Renderer::Impl {
     wgpu::TextureView outputView;
     SharedTexture reflection;  // also an internal image
     wgpu::TextureView reflectionView;
+    SharedTexture clouds;  // also an internal image
+    wgpu::TextureView cloudView;
+    bool cloudsFresh = true;            // nothing in there yet
+    uint32_t cloudsSettle = 0;          // frames until what is there may be blended with
+    std::atomic<bool> cloudsReady = false;
     WGPUTextureFormat colorFormat = WGPUTextureFormat_Undefined;
     uint32_t width = 0;
     uint32_t height = 0;
@@ -454,6 +465,7 @@ struct Renderer::Impl {
             !compile("guides.hlsl", mainRoot.Get(), next[PassGuides], error) ||
             !compile("motes.hlsl", mainRoot.Get(), next[PassMotes], error) ||
             !compile("relief.hlsl", mainRoot.Get(), next[PassRelief], error) ||
+            !compile("clouds.hlsl", mainRoot.Get(), next[PassClouds], error) ||
             !compile("skin.hlsl", skinRoot.Get(), nextSkin, error))
         {
             return false;
@@ -540,12 +552,13 @@ struct Renderer::Impl {
 
     // ---- shared textures -------------------------------------------------------------------
 
-    bool create_shared(SharedTexture& out, DXGI_FORMAT format, bool uav) {
+    bool create_shared(
+        SharedTexture& out, DXGI_FORMAT format, bool uav, uint32_t w = 0, uint32_t h = 0) {
         release_shared(out);
         D3D12_RESOURCE_DESC desc{};
         desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-        desc.Width = width;
-        desc.Height = height;
+        desc.Width = w != 0 ? w : width;
+        desc.Height = h != 0 ? h : height;
         desc.DepthOrArraySize = 1;
         desc.MipLevels = 1;
         desc.Format = format;
@@ -729,6 +742,14 @@ struct Renderer::Impl {
         historyValid = false;
         outputView = nullptr;
         reflectionView = nullptr;
+        if (!clouds.texture) {
+            if (!create_shared(
+                    clouds, DXGI_FORMAT_R16G16B16A16_FLOAT, true, kCloudWidth, kCloudHeight))
+            {
+                return false;
+            }
+            cloudView = clouds.texture.CreateView();
+        }
         if (!create_shared(color, dxgi, false) ||
             !create_shared(depth, DXGI_FORMAT_R32_FLOAT, false) ||
             !create_shared(normal, DXGI_FORMAT_R10G10B10A2_UNORM, false) ||
@@ -752,6 +773,13 @@ struct Renderer::Impl {
             if (i == kReflectionImage) {
                 device->CreateUnorderedAccessView(reflection.resource.Get(), nullptr, nullptr,
                     cpu_descriptor(kOutputBase + 1 + i));
+            } else if (i == kCloudImage) {
+                device->CreateUnorderedAccessView(clouds.resource.Get(), nullptr, nullptr,
+                    cpu_descriptor(kOutputBase + 1 + i));
+            } else if (i == kCloudImage + 1) {
+                if (!create_image(i, DXGI_FORMAT_R16G16B16A16_FLOAT, kCloudGround, kCloudGround)) {
+                    return false;
+                }
             } else if (i >= kMistImage && i < kMistImage + 3) {
                 // The height of the ground needs the precision.
                 const DXGI_FORMAT numbers = i == kMistImage + 2 ? DXGI_FORMAT_R32G32B32A32_FLOAT :
@@ -1348,8 +1376,8 @@ struct Renderer::Impl {
         };
         bind();
 
-        const auto dispatch = [&](PassId pass, uint32_t a = 0, uint32_t b = 0) {
-            const uint32_t constants[4] = {a, b, 0, 0};
+        const auto dispatch = [&](PassId pass, uint32_t a = 0, uint32_t b = 0, uint32_t c = 0) {
+            const uint32_t constants[4] = {a, b, c, 0};
             list->SetPipelineState(passes[pass].Get());
             list->SetComputeRoot32BitConstants(1, 4, constants, 0);
             if (pass == PassExposure) {
@@ -1360,6 +1388,9 @@ struct Renderer::Impl {
                 list->Dispatch((a + 7) / 8, 1, 1);
             } else if (pass == PassBounce) {
                 list->Dispatch((lightWidth / stride + 8) / 8, (lightHeight + 7) / 8, 1);
+            } else if (pass == PassClouds) {
+                b == 1 ? list->Dispatch(kCloudGround / 8, kCloudGround / 8, 1) :
+                         list->Dispatch(kCloudWidth / 32, kCloudHeight / 32, 1);
             } else if (pass == PassMist) {
                 list->Dispatch(kMistCells / 8, kMistCells / 8, 1);
             } else if (pass == PassShafts) {
@@ -1372,6 +1403,20 @@ struct Renderer::Impl {
             }
             uav_barrier();
         };
+        if (frame.constants.clouds > 0.0f) {
+            if (frame.freshClouds || std::exchange(cloudsFresh, false)) {
+                cloudsSettle = 60;
+                for (uint32_t turn = 0; turn < kCloudTurns; ++turn) {
+                    dispatch(PassClouds, turn, 0, 1);
+                }
+            } else {
+                // The game's colors take a moment to settle.
+                cloudsSettle -= cloudsSettle > 0 ? 1 : 0;
+                dispatch(PassClouds, frame.constants.frame % kCloudTurns, 0, cloudsSettle > 0 ? 1 : 0);
+            }
+            dispatch(PassClouds, 0, 1);
+            cloudsReady = true;
+        }
         if (frame.constants.relief > 0.0f) {
             dispatch(PassRelief);
         }
@@ -1530,7 +1575,10 @@ void Renderer::shutdown() {
     m->dlss.shutdown();
     m->outputView = nullptr;
     m->reflectionView = nullptr;
-    for (SharedTexture* shared : {&m->color, &m->depth, &m->normal, &m->output, &m->reflection}) {
+    m->cloudView = nullptr;
+    for (SharedTexture* shared :
+        {&m->color, &m->depth, &m->normal, &m->output, &m->reflection, &m->clouds})
+    {
         m->release_shared(*shared);
     }
     if (m->fenceEvent != nullptr) {
@@ -1578,6 +1626,7 @@ void Renderer::render(FrameData& frame) {
         const bool ok = r.compile_all(error);
         r.log(!ok, ok ? "shaders reloaded" : error);
         r.historyValid = false;
+        r.cloudsFresh = true;
     }
     r.slot = &r.slots[r.frameCounter++ % kFramesInFlight];
     r.wait_for(r.slot->fenceValue);
@@ -1593,7 +1642,7 @@ void Renderer::render(FrameData& frame) {
         return;
     }
 
-    SharedTexture* shared[] = {&r.color, &r.depth, &r.normal, &r.output, &r.reflection};
+    SharedTexture* shared[] = {&r.color, &r.depth, &r.normal, &r.output, &r.reflection, &r.clouds};
     for (SharedTexture* texture : shared) {
         r.end_access(*texture);
     }
@@ -1626,6 +1675,10 @@ WGPUTextureView Renderer::output() const {
 
 WGPUTextureView Renderer::reflection() const {
     return m->failed ? nullptr : m->reflectionView.Get();
+}
+
+WGPUTextureView Renderer::clouds() const {
+    return m->failed || !m->cloudsReady ? nullptr : m->cloudView.Get();
 }
 
 std::vector<Renderer::ProbeResult> Renderer::take_probes() {

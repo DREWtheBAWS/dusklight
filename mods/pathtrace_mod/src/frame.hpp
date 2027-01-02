@@ -212,8 +212,18 @@ struct FrameConstants {
     float damp;      // wetness of the ground even where no rain falls, 0 to 1
     float relief;    // depth of walls and floors, 1 = as the height maps say, 0 = flat
     float roomFill;  // how much of roomLight counts for lamps without a visible source
-    float clouds;    // how dark the shadows of clouds are, 0 = none
-    float unused[3];
+    // See clouds.hlsli.
+    float clouds;      // how much of the sky they cover, 0 = there are none
+    float cloudBase;   // height of their feet
+    float cloudLight;  // light per shown color
+    float bounce;      // how strongly surfaces light each other, 1 = as they would
+    float cloudSun[3];  // light on them, as shown colors
+    float rim;          // light along the outline of characters, 0 = none
+    float cloudAround[3];
+    float dusk;  // how low the sun is, 0 to 1. 0 at night
+    float cloudDrift[2];
+    float lift;  // how much brighter shade is shown than it is
+    float night;  // 1 under the moon
 };
 static_assert(sizeof(FrameConstants) % 16 == 0);
 
@@ -239,6 +249,7 @@ struct FrameData {
     std::vector<Light> lights;
     std::vector<Probe> probes;  // at most kMaxProbes
     bool hasWater = false;
+    bool freshClouds = false;  // those of the last frame belong to another place or hour
     // Bounced light is traced for one in this many pixels per frame, 1 or 2. 0 = by resolution.
     uint32_t bounceStride = 0;
     uint32_t filterPasses = 5;  // up to 5

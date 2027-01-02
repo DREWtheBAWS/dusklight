@@ -11,7 +11,7 @@ static const float kReach = 7000;         // air farther away than this stays cl
 static const float kDensity = 1 / 110000.0;  // part of the light scattered per unit of distance
 static const float kMaxHistory = 24;
 static const uint kLampSteps = 2;
-static const float kGlow = 0.016;  // of a lamp's color, looking right past a large one
+static const float kGlow = 0.024;  // of a lamp's color, looking right past a large one
 
 // Henyey-Greenstein, 1 on average. Brighter towards the sun.
 float phase(float cosine) {
@@ -88,7 +88,7 @@ static const float kSkyLayer = 2200;       // how high the haze reaches
 static const float kAround = 0.12;         // light from all sides
 static const float kSun = 0.16;
 static const float kBeams = 9;             // more of the sun where leaves, arches or roofs break it up
-static const float kLamps = 0.9;
+static const float kLamps = 1.3;
 static const float kWindows = 2;           // their beams
 static const float kFill = 0.15;           // lamps without a source in the room
 
@@ -255,8 +255,16 @@ float4 fogAlong(float3 view, float full) {
     const float rest = min(full, kSkyLayer / max(view.y, 0.12)) - reach;
     if (rest > 0) {
         const float lost = 1 - exp(-Fog * kHaze * rest);
-        const float3 light = kAround * (Ambient + HorizonColor) + SunBeams * sunInFog(view);
-        sum += softLimit(light * tint) * (through * lost);
+        // Shadows of clouds stand in the far haze as beams.
+        float open = 1;
+        if (Clouds > 0 && SunBeams) {
+            open = 0;
+            for (uint k = 0; k < 3; ++k) {
+                open += cloudShade(Eye + view * (reach + min(rest, 60000) * (k + rnd()) / 3)) / 3;
+            }
+        }
+        const float3 light = kAround * (Ambient + HorizonColor) + SunBeams * open * sunInFog(view);
+        sum += softLimit(light * tint * duskTint(view)) * (through * lost);
         through *= 1 - lost;
     }
     return float4(sum, through);

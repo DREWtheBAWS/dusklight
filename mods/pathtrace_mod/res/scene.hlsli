@@ -1,39 +1,15 @@
 #include "common.hlsl"
+#include "clouds.hlsli"
 
 // Shooting rays into the scene and reading what they hit.
-
-float cloudNoise(float2 p) {
-    const float2 i = floor(p);
-    float2 f = p - i;
-    f = f * f * (3 - 2 * f);
-    float4 corners;
-    for (uint k = 0; k < 4; ++k) {
-        uint2 c = uint2(int2(i) + int2(k & 1, k >> 1));
-        uint h = c.x * 0x8da6b343u ^ c.y * 0xd8163841u;
-        h = (h ^ h >> 13) * 0x5bd1e995u;
-        corners[k] = ((h ^ h >> 15) & 0xffff) / 65535.0;
-    }
-    return lerp(lerp(corners.x, corners.y, f.x), lerp(corners.z, corners.w, f.x), f.y);
-}
-
-// Shadows of clouds that drift over open land. The part of the sun that gets through.
-float cloudShade(float3 pos) {
-    if (Clouds <= 0) {
-        return 1;
-    }
-    // Where the light comes through the layer of clouds.
-    float2 p = pos.xz + SunDir.xz / max(SunDir.y, 0.2) * (9000 - pos.y);
-    p = p / 5200 + Time * float2(0.030, 0.014);
-    p += 0.35 * (cloudNoise(p.yx * 1.7 + 9) - 0.5);
-    const float thick = 0.6 * cloudNoise(p) + 0.28 * cloudNoise(p * 2.3 + 17) + 0.12 * cloudNoise(p * 5.9 + 41);
-    return 1 - Clouds * smoothstep(0.46, 0.62, thick);
-}
 
 float3 sunAt(float3 pos) { return SunColor * cloudShade(pos); }
 
 float3 skyRadiance(float3 d) {
     const float h = saturate(d.y);
     float3 c = lerp(HorizonColor, SkyColor, pow(h, 0.5));
+    const float4 clouds = cloudsIn(d);
+    c = c * (1 - clouds.a) + clouds.rgb * CloudLight;
     // Below the horizon there is ground that was never loaded, not more sky.
     return d.y < 0 ? HorizonColor * lerp(1, 0.25, saturate(-d.y * 4)) : c;
 }
@@ -416,5 +392,5 @@ float lampShoulder(float level) {
     const float knee = 0.5;
     const float excess = 0.8;
     const float over = level - knee;
-    return over <= 0 ? 1 : lerp((knee + excess * (1 - exp(-over / excess))) / level, 1, 0.6 * Realism);
+    return over <= 0 ? 1 : lerp((knee + excess * (1 - exp(-over / excess))) / level, 1, max(0.6 * Realism, 0.65 * Look));
 }

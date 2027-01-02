@@ -22,6 +22,9 @@ void begin_translucent(J3DMatPacket* packet);
 void tint_translucent();
 void end_translucent();
 
+// Sheets of painted haze that the game hangs before far land. They turn black at night, and there is real haze.
+bool is_painted_haze(const J3DMatPacket* packet);
+
 // For the log.
 void describe_translucents(const std::function<void(const std::string&)>& print);
 

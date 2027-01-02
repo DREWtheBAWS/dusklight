@@ -1,5 +1,6 @@
 #include "scene.hlsli"
 #include "water.hlsli"
+#include "shown.hlsli"
 
 // Mirror reflections on water, drawn over the game's own water once that is on screen.
 // Nothing here is random, so the result needs no denoising.
@@ -18,7 +19,9 @@ float insideScreen(float2 uv) {
 }
 
 float3 skyShown(float3 pos, float3 d) {
-    const float3 flat = lerp(HorizonShown, SkyShown, pow(saturate(d.y), 0.5));
+    float3 flat = lerp(HorizonShown, SkyShown, pow(saturate(d.y), 0.5));
+    const float4 clouds = cloudsIn(d);
+    flat = lerp(flat, toGamma(1 - exp(-1.15 * clouds.rgb / max(clouds.a, 1e-3))), clouds.a);
     // The drawn sky has clouds: use it where the camera sees that part.
     const float3 at = screenAt(pos + d * 1e5);
     if (at.z <= 0) {
@@ -114,5 +117,21 @@ void main(uint3 id : SV_DispatchThreadID) {
     } else {
         color = skyShown(origin, d);
     }
-    Img[IMG_REFLECTION][id.xy] = float4(color, DebugView == 10 ? 1 : fresnel);
+    if (DebugView == 10) {
+        Img[IMG_REFLECTION][id.xy] = float4(color, 1);
+        return;
+    }
+    // Far water lies in the same haze as the land around it, which already has it. Close by there is hardly any.
+    float cover = fresnel;
+    const float away = smoothstep(1500, 6000, dist);
+    if (away > 0 && Look > 0) {
+        float4 fog;
+        const float3 beams = shaftsFor(id.xy, fog);
+        fog = lerp(float4(0, 0, 0, 1), fog, away);
+        cover = 1 - (1 - fresnel) * fog.a;
+        const float3 mirrored = toLinear(color) * fresnel * fog.a;
+        const float3 air = throughFog(0, fog) + beams * away;
+        color = lerp(color, grade(toGamma((mirrored + air) / max(cover, 1e-3))), away);
+    }
+    Img[IMG_REFLECTION][id.xy] = float4(color, cover);
 }

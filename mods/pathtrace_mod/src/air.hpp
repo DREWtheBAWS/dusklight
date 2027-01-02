@@ -25,6 +25,8 @@ float air_sun();
 bool open_air();
 // How strong the lights are that have no source in the room, 1 = usual.
 float air_hidden();
+// How strong the lamps and fires are that can be seen, 1 = usual.
+float air_lamps();
 
 // Color of the daylight that comes through windows, next to what windows.txt says.
 std::array<float, 3> air_window_light();

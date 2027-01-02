@@ -16,6 +16,7 @@
 #include <fmt/format.h>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace pt {
 namespace {
@@ -55,6 +56,7 @@ struct ShapeKeyHash {
 
 std::unordered_map<uint64_t, PointLight> g_points;
 std::unordered_map<ShapeKey, Lit, ShapeKeyHash> g_lit;
+std::unordered_set<ShapeKey, ShapeKeyHash> g_haze;
 const Lit* g_current = nullptr;
 J3DMaterial* g_material = nullptr;
 int g_tints = 0;  // since the last log
@@ -128,9 +130,14 @@ void add_light_stage(J3DMaterial& material) {
 
 void capture_translucents(FrameData& frame) {
     g_lit.clear();
+    g_haze.clear();
     std::erase_if(g_points, [](auto& entry) { return ++entry.second.unused > kForgetAfter; });
     const float* eye = frame.constants.eye;
     for_each_translucent(frame, [&](const TranslucentShape& drawn) {
+        if (frame.constants.look > 0.0f && drawn.name.find("MoyaStop") != std::string::npos) {
+            g_haze.insert({drawn.model, drawn.shape});
+            return;
+        }
         if (!takes_light(drawn)) {
             return;
         }
@@ -184,6 +191,11 @@ void light_translucent(uint64_t key, const float (&color)[4]) {
         point.color[i] = point.known ? point.color[i] + (target - point.color[i]) * kSpeed : target;
     }
     point.known = true;
+}
+
+bool is_painted_haze(const J3DMatPacket* packet) {
+    const J3DShapePacket* shape = packet != nullptr && !g_haze.empty() ? packet->getShapePacket() : nullptr;
+    return shape != nullptr && g_haze.contains({shape->getModel(), shape->getShape()});
 }
 
 void begin_translucent(J3DMatPacket* packet) {
@@ -255,6 +267,7 @@ void describe_translucents(const std::function<void(const std::string&)>& print)
 void clear_translucents() {
     g_current = nullptr;
     g_lit.clear();
+    g_haze.clear();
 }
 
 }  // namespace pt

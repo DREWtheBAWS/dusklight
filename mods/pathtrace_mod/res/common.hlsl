@@ -68,8 +68,18 @@ cbuffer Frame : register(b0) {
     float Damp;  // wetness of the ground even where no rain falls, 0 to 1
     float ReliefDepth;  // of walls and floors, 1 = as the height maps say, 0 = flat
     float RoomFill;  // how much of RoomLight counts for lamps without a visible source
-    float Clouds;    // how dark their shadows are, 0 = none
-    float3 Unused;
+    // See clouds.hlsli.
+    float Clouds;      // how much of the sky they cover, 0 = there are none
+    float CloudBase;   // height of their feet
+    float CloudLight;  // light per shown color
+    float Bounce;      // how strongly surfaces light each other, 1 = as they would
+    float3 CloudSun;   // light on them, as shown colors
+    float Rim;         // light along the outline of characters, 0 = none
+    float3 CloudAround;
+    float Dusk;  // how low the sun is, 0 to 1. 0 at night
+    float2 CloudDrift;
+    float Lift;  // how much brighter shade is shown than it is
+    float Night;  // 1 under the moon
 };
 
 cbuffer Pass : register(b1) {
@@ -189,7 +199,7 @@ Texture2D<float4> InNormal : register(t2, space3);
 
 RWTexture2D<float4> Out : register(u0);
 // Internal images. Indices match enum Image in renderer.cpp.
-RWTexture2D<float4> Img[36] : register(u1);
+RWTexture2D<float4> Img[38] : register(u1);
 
 SamplerState LinearWrap : register(s0);
 
@@ -212,14 +222,16 @@ SamplerState LinearWrap : register(s0);
 #define IMG_MIST 25           // +one of two, a grid on the ground: see mist.hlsl
 #define IMG_GROUND 27         // same size: height of the ground, whether it is known
 #define IMG_RELIEF 28         // size of the screen: the way to the spot that shows, in pixels, how deep it is, and can be
+#define IMG_CLOUDS 29         // panorama of the sky: light, how much they hide. See clouds.hlsli
+#define IMG_CLOUD_SHADE 30    // on the land: the part of the sun they let through
 // Only there with DLSS, see guides.hlsl. All of LightSize but the last, which has Size.
-#define IMG_DLSS_COLOR 29
-#define IMG_DLSS_NORMAL 30    // and roughness
-#define IMG_DLSS_MOTION 31
-#define IMG_DLSS_DIFFUSE 32
-#define IMG_DLSS_SPECULAR 33
-#define IMG_DLSS_DEPTH 34
-#define IMG_DLSS_OUT 35
+#define IMG_DLSS_COLOR 31
+#define IMG_DLSS_NORMAL 32    // and roughness
+#define IMG_DLSS_MOTION 33
+#define IMG_DLSS_DIFFUSE 34
+#define IMG_DLSS_SPECULAR 35
+#define IMG_DLSS_DEPTH 36
+#define IMG_DLSS_OUT 37
 
 // Keeps far away depths inside the range of a 16-bit float.
 #define DEPTH_SCALE (1.0 / 16.0)
@@ -253,6 +265,16 @@ float3 tonemap(float3 c) {
 // The part of even light that a surface reflects, diffuse and mirrored together. Traced light is stored as a factor
 // of this: dividing by the color alone would break on dark polished surfaces. Share is from shareOf in material.hlsli.
 float3 reflectance(float3 albedo, float2 share) { return max(albedo * share.x + share.y, 1e-3); }
+
+// At dusk only the sky around the sun is warm. Overhead and on the other side it is blue already. A factor for the
+// color of the sky and the far air.
+float3 duskTint(float3 d) {
+    const float2 flat = SunShadeDir.xz / max(length(SunShadeDir.xz), 1e-3);
+    const float away = 0.5 - 0.5 * dot(d.xz / max(length(d.xz), 1e-3), flat);
+    const float cool = saturate(0.35 * away + 0.9 * saturate(d.y * 1.7) * (0.45 + 0.55 * away)) * Dusk;
+    const float warm = pow(saturate(dot(d, SunShadeDir)), 6) * Dusk;
+    return lerp(1, float3(0.50, 0.66, 1.25), cool) * lerp(1, float3(1.12, 1.03, 0.85), warm);
+}
 
 float3 worldAt(float2 uv, float depth) {
     float4 p = mul(WorldFromProj, float4(uv.x * 2 - 1, 1 - uv.y * 2, depth, 1));

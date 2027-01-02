@@ -53,6 +53,9 @@ public:
     // Water reflections, alpha = how much of them to show.
     [[nodiscard]] WGPUTextureView reflection() const;
 
+    // All of the sky's clouds, see clouds.hlsli.
+    [[nodiscard]] WGPUTextureView clouds() const;
+
     struct ProbeResult {
         uint64_t key;
         // How things there look, next to their own color, and how much of that the shadows left.

@@ -1192,6 +1192,15 @@ bool is_self_lit(J3DMaterial* material) {
     return true;
 }
 
+// Death Mountain's crater glows over Hyrule Field, though the game lights it like rock.
+bool is_crater(const DrawnShape& drawn) {
+    if (drawn.actor) {
+        return false;
+    }
+    const std::string name = material_name(drawn);
+    return name.find("DM_hibi") != std::string::npos || name.find("aa_DM1_v") != std::string::npos;
+}
+
 Geometry make_geometry(const DrawnShape& drawn, const CachedShape& shape, FrameData& frame) {
     Geometry geometry{};
     geometry.firstIndex = shape.firstIndex;
@@ -1209,7 +1218,7 @@ Geometry make_geometry(const DrawnShape& drawn, const CachedShape& shape, FrameD
             color->r | color->g << 8 | color->b << 16 | static_cast<uint32_t>(color->a) << 24;
     }
 
-    if (is_self_lit(material)) {
+    if (is_self_lit(material) || is_crater(drawn)) {
         geometry.flags |= GeomSelfLit;
     }
 

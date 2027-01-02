@@ -14,7 +14,7 @@ static const float kSpread = 14;  // pixels
 // for more when they are, so the light stays right on average. Every pick is a fresh one: lamps handed from
 // frame to frame (ReSTIR) repeat themselves, which the blend over time can't average out.
 float3 reusedLamps(uint2 p, float3 pos, float3 n, float3 geoN, float3 view, float viewDepth, float3 motion,
-    float lampScale, bool room, bool flesh, Triangle corners, Material m, float3 albedo, float3 share) {
+    float lampScale, bool room, bool flesh, bool rim, Triangle corners, Material m, float3 albedo, float3 share) {
     const uint lampImage = IMG_LAMP + (FrameIndex & 1);
     const uint before = IMG_LAMP + (~FrameIndex & 1);
     int seen[kWitnesses];  // lamp, or -1
@@ -62,6 +62,7 @@ float3 reusedLamps(uint2 p, float3 pos, float3 n, float3 geoN, float3 view, floa
                 lamp.light = whole * fleshCosine(dot(n, lamp.dir));
             }
             lamp.light *= room ? roomShare(l) : 1;
+            lamp.light *= rim ? rimGain(n, view, lamp.dir) : 1;
             const float level = luma(lamp.light);
             if (level <= 0) {
                 continue;
@@ -247,17 +248,20 @@ void main(uint3 id : SV_DispatchThreadID) {
     for (uint sampleIndex = 0; sampleIndex < Samples; ++sampleIndex) {
         direct += flesh ? sunLightOnFlesh(pos, n, geoN) : sunLight(pos, n, geoN);
     }
+    const bool rim = Rim > 0 && actor && !grass;
+    direct *= rim ? rimGain(n, view, SunShadeDir) : 1;
     direct *= pitted * shade * response(m, albedo, share, n, view, SunShadeDir, 2 * SunAngle, true);
     const float leaf = Look > 0 && (grass || (!fur && (flags & GEOM_LEAF) != 0)) ? leafiness(albedo) : 0;
     if (leaf > 0) {
         direct += leaf * Samples * sunLightThroughLeaf(pos, geoN);
     }
-    direct += hollow * reusedLamps(id.xy, pos, n, geoN, view, viewDepth, motion, lampScale, !actor, flesh, under.corners, m,
+    direct += hollow * reusedLamps(id.xy, pos, n, geoN, view, viewDepth, motion, lampScale, !actor, flesh, rim, under.corners, m,
         albedo, share);
     const uint kind = (roomAmbient ? PIXEL_ROOM : PIXEL_ACTOR) + 4 * uint(round(min(m.f0, 0.25) * 1000)) +
                       (leaf > 0.5 ? PIXEL_LEAF : 0);
     // Wet ground is darker.
     direct *= 1 - 0.45 * wet;
     Img[IMG_RAW_DIRECT][id.xy] = float4(clampSample(direct / Samples), kind);
-    Img[IMG_RAW_INDIRECT][id.xy] = 0;
+    // Tells bounce.hlsl whose outline to light.
+    Img[IMG_RAW_INDIRECT][id.xy] = float4(0, 0, 0, rim ? 0.25 : 0);
 }

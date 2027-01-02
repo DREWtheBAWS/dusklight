@@ -20,13 +20,17 @@
 #
 #   wet 0            how wet the ground is even where no rain falls: dark, with puddles that mirror. In percent
 #
-#   fill 100         light that the darkest corners keep, so shapes can be made out. 0 is pitch black
+#   fill 100         light that the darkest corners keep, and how far shade is opened up. 0 is pitch black
 #
 #   shade 100        how deep shade is next to the light. 0 is flat and soft, 200 is harsh
 #   sunlight 100     how strong the sun is, and the moon
 #   hidden 100       the lights without a source that the game uses to light characters. They make rooms flat; less lets
 #                    lamps and windows lead. In percent
-#   clouds 0         how dark the shadows of clouds are that drift over the land. In percent
+#   lamps 100        lamps, torches and fires that can be seen: how much light they give. In percent
+#   bounce 100       how much light walls, ground and lava pass on to what is around them. In percent
+#   rim 100          light along the outline of characters, which lifts them off the background. 0 is none
+#   clouds 0         how much of the sky has clouds over it. They shade the land below them. 0 leaves the sky as
+#                    the game paints it, 20 is a few, 50 heaps with sun between them, 80 a grey day. Rain adds some
 #
 #   windows 100      daylight that falls in through windows, see windows.txt. In percent
 #
@@ -34,40 +38,42 @@
 
 # Woods
 F_SP108* * night    fog 110  ground 75  thick 65  tint 0.75 0.95 1.3  wind 7 3  dust 20  fireflies 100  wet 25
-F_SP108* *          ground 50  thick 30   wind 7 3  pollen 100  wet 15
+F_SP108* *          ground 50  thick 30   wind 7 3  pollen 100  wet 15  clouds 25
 F_SP117* * night    fog 110  ground 80  thick 75  tint 0.75 0.95 1.3  wind 5 2  dust 20  fireflies 130  wet 25
 F_SP117* *          ground 60  thick 28  tint 0.9 1.05 0.95  wind 5 2  pollen 120  wet 15
 
 # Ordon: the spring, and the village
-F_SP104* * night    ground 42  thick 28  tint 0.9 1.0 1.1  fireflies 120  clouds 20
-F_SP104* *          ground 30  thick 8  tint 1.05 1.05 0.85  pollen 70  clouds 30  shade 35  fill 220
-F_SP103* * night    ground 40  thick 30  tint 0.9 1.0 1.1  fireflies 50  clouds 30
+F_SP104* * night    ground 42  thick 28  tint 0.9 1.0 1.1  fireflies 120  clouds 35
+F_SP104* *          ground 30  thick 8  tint 1.05 1.05 0.85  pollen 70  clouds 35  shade 35  fill 220
+F_SP103* * night    ground 40  thick 30  tint 0.9 1.0 1.1  fireflies 50  clouds 40
 F_SP103* *          pollen 50  clouds 45
 
 # Water: Lake Hylia, Zora's Domain, the fishing hole
-F_SP115* * night    ground 55  thick 50  wind 14 5
-F_SP113* *          ground 35  thick 30  wind 10 4  wet 50
-F_SP127* * night    ground 35  thick 30  wind 8 3  fireflies 90
-F_SP127* *          ground 35  thick 30  wind 8 3  pollen 60
+F_SP115* * night    ground 55  thick 50  wind 14 5  clouds 40
+F_SP113* *          ground 35  thick 30  wind 10 4  wet 50  clouds 35
+F_SP127* * night    ground 35  thick 30  wind 8 3  fireflies 90  clouds 35
+F_SP127* *          ground 35  thick 30  wind 8 3  pollen 60  clouds 40
 
 # Lake Hylia by day, Kakariko, the land around
-F_SP115* *          clouds 60
-F_SP109* *          clouds 40
-F_SP126* *          clouds 60
+F_SP115* *          clouds 45
+F_SP109* *          clouds 35
+F_SP126* *          clouds 45
+F_SP116* *          clouds 35
+F_SP124* *          clouds 12
 
 # Kakariko's graveyard, Death Mountain, and Hyrule Field
-F_SP111* * night    fog 120  ground 70  thick 75  tint 0.9 1.05 1.0  wind 4 2
-F_SP111* *          ground 45  thick 38  wind 4 2
-F_SP110* *          embers 60  ash 60
-F_SP121* * night    ground 45  thick 32  wind 15 6  fireflies 40  clouds 50
-F_SP121* *          fog 30  pollen 40  clouds 75
-F_SP122* * night    ground 45  thick 32  wind 15 6  fireflies 40  clouds 50
-F_SP122* *          pollen 40  clouds 75
+F_SP111* * night    fog 120  ground 70  thick 75  tint 0.9 1.05 1.0  wind 4 2  clouds 50
+F_SP111* *          ground 45  thick 38  wind 4 2  clouds 50
+F_SP110* *          embers 60  ash 60  clouds 50
+F_SP121* * night    ground 45  thick 32  wind 15 6  fireflies 40  clouds 42
+F_SP121* *          fog 30  pollen 40  clouds 48
+F_SP122* * night    ground 45  thick 32  wind 15 6  fireflies 40  clouds 42
+F_SP122* *          pollen 40  clouds 48
 
 # Dungeons: Forest Temple, Goron Mines, Lakebed Temple, Arbiter's Grounds, Snowpeak Ruins, Temple of Time, Hyrule
 # Castle, the sewers. Rooms 1 and 2 of Snowpeak are lived in and heated
 D_MN05* *           ground 60  thick 50   tint 1.1 1.0 0.65  wind 4 2  dust 100  pollen 50  wet 35
-D_MN04* *           embers 130  ash 40
+D_MN04* *           embers 130  ash 40  fog 70  tint 1.35 0.85 0.5  lamps 140  bounce 140
 D_MN01* *           ground 50  thick 45   wind 6 2  wet 80  hidden 90
 D_MN10* *           ground 60  thick 65  wind 3 1  dust 150
 D_MN11* 1           dust 90

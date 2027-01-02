@@ -309,7 +309,7 @@ Andre: lighting and shading matter most, the light has to be more dramatic, the 
 
 **Light** (`apply_realism` in `mod.cpp`, words in `res/air.txt`):
 - `shade`: less light from nowhere and from the sky, a stronger sun, lamps that lead. Shadows follow the real, low sun, never lower than about 22 degrees.
-- `clouds`: shadows of clouds drift over open land (`cloudShade` in `scene.hlsli`). Sunbeams and fog have them too.
+- `clouds`: shadows of clouds drift over open land. Real clouds since, see below.
 - `sunlight`: how strong the sun and the moon are. `hidden`: how strong the lights without a source are, which make rooms flat.
 - By day the sun is warm by itself. The game's is pink at noon and counts on a green ambient that is mostly gone now. Shade takes little of the sky's hue.
 - Strong colors stay strong when they are bright (`tonemap`), and the eye adapts less, so dark halls stay dark.
@@ -323,6 +323,28 @@ Try out values with `shade N`, `clouds N`, `sunlight N`, `hidden N`, `grass N`, 
 To capture twilight leave out `daylight`: with it a twilight layer shows a mix that the game never has.
 
 At 1216x896 the 14 places of the comparison take 4.9 to 8.4 ms per frame, with other places up to about 9.4 right after loading.
+
+## Clouds, bounced light, lamps and outlines (2027-01-02, checked with captures only)
+
+Andre: more atmospheric light, with rim light, good GI, lamps with more impact, and real clouds that change the light.
+
+- **Clouds** (`clouds.hlsl`, `clouds.hlsli`, `clouds.wgsl`, `src/clouds.cpp`): a layer of air 70 m deep that rays march through. Painted onto a
+  panorama of the sky, one pixel in 16 per frame, so the cost stays the same wherever the camera looks. The game draws it right after its own sky and before the
+  land, so mountains stand in front. Everything else reads the same clouds: bounced light, reflections, and a map of their shadow on the land, which sun, fog and
+  sunbeams use. The game's painted heaps stay away while these are there; so does its painted band at the horizon. Word `clouds` in `res/air.txt`, 0 to 100. The
+  game's grey days and rain add to it. Not in twilight, nor in dungeons. Setting "Volumetric Clouds".
+- **Dusk** (`duskTint` in `common.hlsl`, `dusk` in `mod.cpp`): the sun goes gold, and shade, the sky overhead and the far air turn blue, so an evening has two colors
+  instead of one. At night (`night`, by the clock) moon and sky are blue, which makes lamps stand out.
+- **Bounced light** (`passedOn` in `bounce.hlsl`): three bounces at High instead of two. Surfaces pass on more light, and more of their color, than they would:
+  painted textures are darker and greyer than what they show. Lava lights its surroundings. Word `bounce`.
+- **Shade** (`liftShade` in `resolve.hlsl`): painted rock and bark are nearly black, and the old lighting made up for it with light from nowhere. What is dark on
+  screen is shown brighter, as an eye that looks into shade would see it; lit places stay as they are. Follows the word `fill`.
+- **Far water and haze**: water beyond 15 m lies in the same air as the land (`reflect.hlsl`). Sheets of painted haze before far land (materials `MoyaStop`)
+  are left out, they turned black at night.
+- **Fire through haze** (`burning` in `resolve.hlsl`): lava and fire are seen through haze. Death Mountain's crater counts as burning (`is_crater` in `scene.cpp`).
+- **Lamps**: about twice as strong, reaching half as far again, with a slight flicker and a larger glow in the air. Word `lamps`.
+- **Outlines** (`rimFromBehind` in `bounce.hlsl`, `rimGain` in `paths.hlsli`): characters and objects catch the light behind them along their edge, traced, more from
+  the side of the sun. In dark rooms a little stays, like the back light of a film set. Word `rim`.
 
 ## Time per frame before the grass (2027-01-02)
 

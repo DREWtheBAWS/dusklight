@@ -20,6 +20,7 @@
 #include "d/d_camera.h"
 #include "d/d_com_inf_game.h"
 #include "d/d_kankyo.h"
+#include "d/d_kankyo_wether.h"
 #include "m_Do/m_Do_graphic.h"
 #include "mods/service.hpp"
 #include "mods/svc/camera.h"
@@ -34,6 +35,7 @@
 #include "mods/svc/ui.h"
 
 #include "air.hpp"
+#include "clouds.hpp"
 #include "windows.hpp"
 #include "dev.hpp"
 #include "fur.hpp"
@@ -46,6 +48,7 @@
 #include "translucents.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -78,6 +81,7 @@ namespace {
 DEFINE_HOOK(&dDlst_shadowControl_c::imageDraw, GameShadowImageDraw);
 DEFINE_HOOK(&dDlst_shadowControl_c::draw, GameShadowDraw);
 DEFINE_HOOK(&J3DDrawBuffer::entryImm, DrawBufferEntryImm);
+DEFINE_HOOK(&dKankyo_vrkumo_Packet::draw, GameCloudDraw);
 DEFINE_HOOK(&PADRead, PadRead);
 DEFINE_HOOK(&dCamera_c::Run, CameraRun);
 DEFINE_HOOK(&daAlink_c::create, LinkCreate);
@@ -118,6 +122,7 @@ struct Options {
     Option materials{"materials"};
     Option fur{"fur"};
     Option grass{"grass"};
+    Option clouds{"realClouds"};
     Option shafts{"shafts"};
     Option fog{"fog"};
     Option groundFog{"groundFog"};
@@ -140,7 +145,7 @@ struct Quality {
 
 constexpr const char* kQualityNames[] = {"Low", "Medium", "High", "Ultra", "Custom"};
 constexpr Quality kQualities[] = {
-    {1, 1, 1, 4, 2}, {2, 2, 1, 4, 2}, {2, 1, 0, 5, 1}, {3, 1, 1, 5, 1}};
+    {1, 1, 1, 4, 2}, {2, 2, 1, 4, 2}, {3, 1, 0, 5, 1}, {4, 1, 1, 5, 1}};
 constexpr const char* kDlssNames[] = {"Off", "On", "On, at full resolution"};
 constexpr int64_t kQualityHigh = 2;
 constexpr const char* kLookNames[] = {"Original", "Semi-realistic"};
@@ -169,6 +174,7 @@ GfxDrawTypeHandle g_compositeType = 0;
 GfxDrawTypeHandle g_reflectionType = 0;
 GfxDrawTypeHandle g_furType = 0;
 GfxDrawTypeHandle g_lawnType = 0;
+GfxDrawTypeHandle g_cloudType = 0;
 GfxStageHookHandle g_sceneBeginHook = 0;
 GfxStageHookHandle g_afterOpaqueHook = 0;
 GfxStageHookHandle g_afterRefractionHook = 0;
@@ -267,6 +273,9 @@ void load_materials() {
     }
     if (load_text("lawn.wgsl", text)) {
         pt::set_lawn_shader(text);
+    }
+    if (load_text("clouds.wgsl", text)) {
+        pt::set_cloud_shader(text);
     }
     if (!error.empty()) {
         svc_log->error(mod_ctx, error.c_str());
@@ -509,6 +518,17 @@ void add_twilight_key(pt::FrameData& frame, const Color& ambient, const Color& a
 
 // Takes back what makes the traced light follow the game rather than physics, by the Realism
 // setting.
+// The band of painted clouds around the horizon, while there are real ones. Only compared, never followed.
+std::array<const J3DMaterial*, 2> g_paintedClouds{};
+
+void find_painted_clouds() {
+    g_paintedClouds = {};
+    auto* model = pt::has_clouds() ? static_cast<J3DModelData*>(dComIfG_getStageRes("vrbox_kumo.bmd")) : nullptr;
+    for (uint16_t i = 0; model != nullptr && i < std::min<size_t>(model->getMaterialNum(), g_paintedClouds.size()); ++i) {
+        g_paintedClouds[i] = model->getMaterialNodePointer(i);
+    }
+}
+
 void apply_realism(pt::FrameData& frame) {
     pt::FrameConstants& c = frame.constants;
     // The look needs deep shadows, but characters have to stand out in them.
@@ -537,7 +557,10 @@ void apply_realism(pt::FrameData& frame) {
     }
     // Light from nowhere. Some has to stay, or rooms without lamps are black.
     // Under the open sky more of it is real: light that bounced more often than the rays do.
-    const bool daylight = pt::open_air() && !dKy_darkworld_check() &&
+    // By the clock: the moon over Hyrule Field is as bright as a weak sun.
+    const float hour = dComIfGs_getTime() / 15.0f;
+    const float night = std::clamp(std::max(hour - 18.9f, 5.6f - hour) / 0.6f, 0.0f, 1.0f);
+    const bool daylight = pt::open_air() && !dKy_darkworld_check() && night < 0.5f &&
                           luminance({c.sunColor[0], c.sunColor[1], c.sunColor[2]}) > 0.5f;
     // The deeper the shade next to the sun or the lamps, the more shape everything has.
     const float shade = look ? pt::air_shade() : 0.0f;
@@ -557,8 +580,12 @@ void apply_realism(pt::FrameData& frame) {
             const float pale = std::clamp((low / std::max(high, 1e-4f) - 0.25f) / 0.35f, 0.0f, 1.0f);
             const float level = luminance({c.sunColor[0], c.sunColor[1], c.sunColor[2]});
             constexpr float kWarm[3]{1.12f, 1.0f, 0.74f};
+            // Low, it is gold more than red, and what it doesn't reach takes the blue of the sky overhead.
+            constexpr float kGold[3]{1.42f, 0.93f, 0.38f};
+            c.dusk = std::clamp((0.72f - c.sunShadeDir[1]) / 0.40f, 0.0f, 1.0f);
             for (int i = 0; i < 3; ++i) {
                 c.sunColor[i] += (level * kWarm[i] - c.sunColor[i]) * 0.75f * pale;
+                c.sunColor[i] += (level * kGold[i] - c.sunColor[i]) * 0.5f * (1.0f - pale);
             }
             // Shade shows the color of things, not that of the sky: leaves and walls around have lit it too.
             for (float* color : {c.skyColor, c.horizonColor}) {
@@ -567,7 +594,27 @@ void apply_realism(pt::FrameData& frame) {
                     color[i] += (level - color[i]) * 0.55f;
                 }
             }
+            constexpr float kBlue[3]{0.62f, 0.90f, 1.62f};
+            for (float* color : {c.skyColor, c.horizonColor, c.ambient, c.actorAmbient}) {
+                const float level = luminance({color[0], color[1], color[2]});
+                for (int i = 0; i < 3; ++i) {
+                    color[i] += (level * kBlue[i] - color[i]) * 0.75f * c.dusk;
+                }
+            }
         }
+    }
+    if (look && pt::open_air() && !dKy_darkworld_check()) {
+        // Moonlight is blue to the eye, whatever it falls on. Lamps stand out against it.
+        c.night = night;
+        constexpr float kMoon[3]{0.55f, 0.95f, 1.75f};
+        for (float* color : {c.sunColor, c.skyColor, c.horizonColor, c.ambient, c.actorAmbient}) {
+            const float level = luminance({color[0], color[1], color[2]});
+            const float much = color == c.actorAmbient ? 0.4f : 0.75f;
+            for (int i = 0; i < 3; ++i) {
+                color[i] += (level * kMoon[i] - color[i]) * much * c.night;
+            }
+        }
+        c.lift *= 1.0f - 0.4f * c.night;
     }
     for (int i = 0; i < 3; ++i) {
         // Against the light characters are dark, but not black.
@@ -596,7 +643,16 @@ void apply_realism(pt::FrameData& frame) {
     c.roomFill *= std::sqrt(hidden);
     for (pt::Light& light : frame.lights) {
         // Lamps without a visible source cast short shadows.
-        const float scale = light.shadowRange >= 1e5f ? 1.5f + 0.5f * shade : (0.5f - 0.15f * std::min(shade, 1.0f)) * std::sqrt(hidden);
+        const bool seen = light.shadowRange >= 1e5f;
+        float scale = seen ? 1.5f + 0.5f * shade : (0.5f - 0.15f * std::min(shade, 1.0f)) * std::sqrt(hidden);
+        if (seen && look) {
+            // Fires lead: they reach further, and are never still.
+            const float own = light.pos[0] * 0.013f + light.pos[2] * 0.017f;
+            const float flicker = 0.055f * std::sin(c.time * 11.3f + own) + 0.045f * std::sin(c.time * 23.7f + 2.1f * own) +
+                                  0.05f * std::sin(c.time * 4.9f + 3.7f * own);
+            scale *= 1.9f * pt::air_lamps() * (1.0f + flicker);
+            light.halfDistance *= 1.45f;
+        }
         for (float& v : light.color) {
             v *= mix(1.0f, scale);
         }
@@ -1042,6 +1098,12 @@ void on_scene_begin(ModContext*, const GfxStageContext* stage, void*) {
     c.reuse = get_bool(g_options.reuse, true) ? 1 : 0;
     apply_realism(*frame);
     override_wetness(c);
+    if (!get_bool(g_options.clouds, true)) {
+        c.clouds = 0.0f;
+    }
+    pt::fill_clouds(*frame);
+    find_painted_clouds();
+    pt::push_clouds(*frame, svc_gfx, mod_ctx, g_cloudType);
     // For measuring: how good is the light when nothing is remembered?
     long long history = 1;
     pt::dev::override_option("history", history);
@@ -1129,6 +1191,10 @@ HookAction on_game_shadow_pre(ModContext*, void*, void*, void*) {
     return active() ? HOOK_SKIP_ORIGINAL : HOOK_CONTINUE;
 }
 
+HookAction on_game_clouds_pre(ModContext*, void*, void*, void*) {
+    return active() && pt::has_clouds() ? HOOK_SKIP_ORIGINAL : HOOK_CONTINUE;
+}
+
 void on_entry_imm_post(ModContext*, void* args, void*, void*) {
     if (active()) {
         pt::record_hand_drawn(mods::arg<J3DPacket*>(args, 1));
@@ -1160,7 +1226,10 @@ void on_particle_draw_post(ModContext*, void*, void*, void*) {
 
 HookAction on_material_draw_pre(ModContext*, void* args, void*, void*) {
     auto* packet = mods::arg<J3DMatPacket*>(args, 0);
-    if (pt::is_layer_drawn(packet)) {
+    if (pt::is_layer_drawn(packet) || pt::is_painted_haze(packet)) {
+        return HOOK_SKIP_ORIGINAL;
+    }
+    if (packet->getMaterial() != nullptr && std::ranges::find(g_paintedClouds, packet->getMaterial()) != g_paintedClouds.end() && active()) {
         return HOOK_SKIP_ORIGINAL;
     }
     if (!g_unlit && active()) {
@@ -1343,6 +1412,9 @@ ModResult build_controls_tab(
         "Gives surfaces relief, roughness and reflections worked out from their textures. Off: "
         "only metal and polished stone reflect.");
     add_toggle(left, "Fur", g_options.fur, "Grows fur on the creatures that have it.");
+    add_toggle(left, "Volumetric Clouds", g_options.clouds,
+        "Clouds with a shape, that throw shadows on the land and color its light. How many there are is set "
+        "per area in air.txt. Off: the painted ones of the game.");
     add_number(left, "Grass", g_options.grass, 0, 100, 10, "%",
         "Blades of grass on green ground. Where they grow, and how, is set per area in grass.txt.");
     add_toggle(left, "Reflections and Water", g_options.reflections,
@@ -1414,7 +1486,8 @@ MOD_EXPORT ModResult mod_initialize(ModError* error) {
         !register_int(g_options.realism, 0) || !register_int(g_options.look, 1) || !register_int(g_options.exposure, 100) ||
         !register_bool(g_options.autoExposure, true) ||
         !register_bool(g_options.reflections, true) ||
-        !register_bool(g_options.materials, true) || !register_bool(g_options.fur, true) || !register_int(g_options.grass, 100) || !register_int(g_options.shafts, 100) || !register_int(g_options.fog, 100) ||
+        !register_bool(g_options.materials, true) || !register_bool(g_options.fur, true) || !register_int(g_options.grass, 100) ||
+        !register_bool(g_options.clouds, true) || !register_int(g_options.shafts, 100) || !register_int(g_options.fog, 100) ||
         !register_int(g_options.groundFog, 100) || !register_int(g_options.motes, 100) ||
         !register_int(g_options.relief, 100) ||
         !register_int(g_options.windowLight, 100) ||
@@ -1464,6 +1537,10 @@ MOD_EXPORT ModResult mod_initialize(ModError* error) {
     GfxDrawTypeDesc lawnDesc = GFX_DRAW_TYPE_DESC_INIT;
     lawnDesc.label = "Grass";
     lawnDesc.draw = pt::draw_lawn;
+    GfxDrawTypeDesc cloudDesc = GFX_DRAW_TYPE_DESC_INIT;
+    cloudDesc.label = "Clouds";
+    cloudDesc.draw = pt::draw_clouds;
+    cloudDesc.user_data = &g_renderer;
     GfxStageHookDesc beginDesc = GFX_STAGE_HOOK_DESC_INIT;
     beginDesc.callback = on_scene_begin;
     GfxStageHookDesc opaqueDesc = GFX_STAGE_HOOK_DESC_INIT;
@@ -1475,6 +1552,7 @@ MOD_EXPORT ModResult mod_initialize(ModError* error) {
         svc_gfx->register_draw_type(mod_ctx, &reflectionDesc, &g_reflectionType) != MOD_OK ||
         svc_gfx->register_draw_type(mod_ctx, &furDesc, &g_furType) != MOD_OK ||
         svc_gfx->register_draw_type(mod_ctx, &lawnDesc, &g_lawnType) != MOD_OK ||
+        svc_gfx->register_draw_type(mod_ctx, &cloudDesc, &g_cloudType) != MOD_OK ||
         svc_gfx->register_stage_hook(
             mod_ctx, GFX_STAGE_SCENE_BEGIN, &beginDesc, &g_sceneBeginHook) != MOD_OK ||
         svc_gfx->register_stage_hook(
@@ -1486,6 +1564,7 @@ MOD_EXPORT ModResult mod_initialize(ModError* error) {
     }
     if (mods::hook::add_pre<GameShadowImageDraw>(on_game_shadow_pre) != MOD_OK ||
         mods::hook::add_pre<GameShadowDraw>(on_game_shadow_pre) != MOD_OK ||
+        mods::hook::add_pre<GameCloudDraw>(on_game_clouds_pre) != MOD_OK ||
         mods::hook::add_pre<GlowDraw>(on_glow_pre) != MOD_OK ||
         mods::hook::add_post<GlowDraw>(on_glow_post) != MOD_OK ||
         mods::hook::add_pre<ClipperSphereClip>(on_frustum_clip_pre) != MOD_OK ||
@@ -1546,12 +1625,13 @@ MOD_EXPORT ModResult mod_shutdown(ModError*) {
     pt::close_material_files();
     pt::release_fur();
     pt::release_lawn();
+    pt::release_clouds();
     g_renderer.shutdown();
     g_litComposite.release();
     g_reflectionComposite.release();
     g_options = {};
     g_traceType = 0;
-    g_compositeType = g_reflectionType = g_furType = g_lawnType = 0;
+    g_compositeType = g_reflectionType = g_furType = g_lawnType = g_cloudType = 0;
     g_sceneBeginHook = g_afterOpaqueHook = g_afterRefractionHook = 0;
     g_controlsWindow = 0;
     return MOD_OK;

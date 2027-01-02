@@ -38,6 +38,9 @@ struct Air {
     float sun = 1.0f;
     float clouds = 0.0f;
     float hidden = 1.0f;
+    float lamps = 1.0f;
+    float bounce = 1.0f;
+    float rim = 1.0f;
 };
 constexpr std::array<std::string_view, 5> kMotes{"dust", "pollen", "embers", "fireflies", "ash"};
 
@@ -92,6 +95,9 @@ Air air_here() {
     override_percent("sunlight", air.sun, 0.01f);
     override_percent("clouds", air.clouds, 0.01f);
     override_percent("hidden", air.hidden, 0.01f);
+    override_percent("lamps", air.lamps, 0.01f);
+    override_percent("bounce", air.bounce, 0.01f);
+    override_percent("rim", air.rim, 0.01f);
     for (size_t i = 0; i < kMotes.size(); ++i) {
         override_percent(kMotes[i].data(), air.motes[i], 0.01f);
     }
@@ -221,6 +227,15 @@ void load_air_rules(const std::string& text, std::string& error) {
             } else if (word == "hidden") {
                 good = static_cast<bool>(in >> air.hidden);
                 air.hidden = std::clamp(air.hidden, 0.0f, 400.0f) * 0.01f;
+            } else if (word == "lamps") {
+                good = static_cast<bool>(in >> air.lamps);
+                air.lamps = std::clamp(air.lamps, 0.0f, 1000.0f) * 0.01f;
+            } else if (word == "bounce") {
+                good = static_cast<bool>(in >> air.bounce);
+                air.bounce = std::clamp(air.bounce, 0.0f, 400.0f) * 0.01f;
+            } else if (word == "rim") {
+                good = static_cast<bool>(in >> air.rim);
+                air.rim = std::clamp(air.rim, 0.0f, 400.0f) * 0.01f;
             } else if (word == "wet") {
                 good = static_cast<bool>(in >> air.wet);
                 air.wet = std::clamp(air.wet, 0.0f, 100.0f) * 0.01f;
@@ -262,6 +277,10 @@ bool open_air() {
 
 float air_hidden() {
     return g_now.hidden;
+}
+
+float air_lamps() {
+    return g_now.lamps;
 }
 
 std::array<float, 3> air_window_light() {
@@ -314,7 +333,13 @@ void fill_air(FrameConstants& c, float groundFog, float motes) {
     fade(g_now.sun, wanted.sun);
     fade(g_now.clouds, wanted.clouds);
     fade(g_now.hidden, wanted.hidden);
-    c.clouds = open_air() && !dKy_darkworld_check() ? 0.8f * g_now.clouds : 0.0f;
+    fade(g_now.lamps, wanted.lamps);
+    fade(g_now.bounce, wanted.bounce);
+    fade(g_now.rim, wanted.rim);
+    c.clouds = open_air() && !dKy_darkworld_check() ? g_now.clouds : 0.0f;
+    c.bounce = g_now.bounce;
+    c.rim = g_now.rim;
+    c.lift = 0.9f * std::min(g_now.fill, 2.5f);
     for (size_t i = 0; i < kMotes.size(); ++i) {
         fade(g_now.motes[i], wanted.motes[i]);
         c.motes[i] = g_now.motes[i] * motes;
