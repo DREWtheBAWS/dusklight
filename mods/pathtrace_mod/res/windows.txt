@@ -38,3 +38,6 @@ R_SP301   Q_Madowaku02      bright 100  slant 35  pane 0.35 0.2 1 0.82
 D_MN11*   Z_yasikiwindow    bright 80  tint 0.8 0.92 1.15  slant 35  pane 0.25 0.18 0.75 0.95
 D_MN11*   Q_yasikiwindowHalf bright 80 tint 0.8 0.92 1.15  slant 35  pane 0.5 0.18 1 0.95
 D_MN11*   Z_mado4           bright 80  tint 0.8 0.92 1.15  slant 35  pane 0.27 0.18 0.73 0.95
+
+# Agitha's house: stained glass
+R_SP160   Ok_sten_yane_mado02 bright 110  glass 260  slant 40  pane 0 0.5 1 1
