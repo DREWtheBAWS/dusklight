@@ -749,6 +749,15 @@ void on_composite(ModContext*, const GfxDrawContext* ctx, const void*, size_t, v
 
 // ---- game thread -------------------------------------------------------------------------------
 
+// Where the mod may keep files, empty when there is no such place.
+std::filesystem::path data_folder() {
+    const char* folder = nullptr;
+    if (svc_host->data_dir(mod_ctx, &folder) != MOD_OK || folder == nullptr) {
+        return {};
+    }
+    return reinterpret_cast<const char8_t*>(folder);
+}
+
 void log_stats() {
     const pt::RendererStats gpu = g_renderer.stats();
     if (pt::dev::enabled() && g_building != nullptr) {
@@ -760,8 +769,12 @@ void log_stats() {
                 [](const std::string& line) { svc_log->info(mod_ctx, line.c_str()); });
             pt::describe_translucents(
                 [](const std::string& line) { svc_log->info(mod_ctx, line.c_str()); });
-            pt::dump_scene(
-                c.eye, [](const std::string& line) { svc_log->info(mod_ctx, line.c_str()); });
+            long long textures = 0;
+            pt::dev::override_option("dumpTextures", textures);
+            const std::filesystem::path folder =
+                textures != 0 ? data_folder() / "textures" : std::filesystem::path{};
+            pt::dump_scene(c.eye, folder,
+                [](const std::string& line) { svc_log->info(mod_ctx, line.c_str()); });
         }
         svc_log->info(
             mod_ctx, fmt::format("sun {:.2f},{:.2f},{:.2f} sky {:.2f},{:.2f},{:.2f} ambient "
@@ -1254,11 +1267,9 @@ MOD_EXPORT ModResult mod_initialize(ModError* error) {
     svc_ui->register_mods_panel(mod_ctx, &panelDesc);
 
     load_materials();
-    const char* folder = nullptr;
-    if (svc_host->data_dir(mod_ctx, &folder) == MOD_OK && folder != nullptr) {
-        const auto path =
-            std::filesystem::path{reinterpret_cast<const char8_t*>(folder)} / "materials";
-        svc_log->info(mod_ctx, fmt::format("material files: {}", pt::open_material_files(path)).c_str());
+    if (const std::filesystem::path folder = data_folder(); !folder.empty()) {
+        const auto count = pt::open_material_files(folder / "materials");
+        svc_log->info(mod_ctx, fmt::format("material files: {}", count).c_str());
     }
 
     g_ready = true;

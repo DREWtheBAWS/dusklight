@@ -32,6 +32,8 @@
 
 #include <fmt/format.h>
 #define XXH_INLINE_ALL
+#include <filesystem>
+#include <fstream>
 #include <xxhash.h>
 
 #include <algorithm>
@@ -2150,10 +2152,12 @@ void capture_scene(FrameData& frame, SceneStats& stats) {
                 return entry.second.id == image.id || entry.second.map == image.id;
             });
         if (user != g_textures.end() && !image.rgba.empty()) {
-            if (user->second.map == image.id) {
+            const bool isMap = user->second.map == image.id;
+            if (isMap) {
                 g_fileMaps.insert(image.id);
             }
-            frame.textures.push_back({image.id, image.width, image.height, std::move(image.rgba)});
+            frame.textures.push_back(
+                {image.id, image.width, image.height, std::move(image.rgba), isMap});
         }
     }
     auto& lists = g_dComIfG_gameInfo.drawlist;
@@ -2270,7 +2274,61 @@ void record_hand_drawn(J3DPacket* packet) {
     build_chain(packet, chain);
 }
 
-void dump_scene(const float eye[3], void (*print)(const std::string&)) {
+// Writes a texture as a picture and notes its names in a list, for tools/redraw_textures.py. Gives
+// the name that files replacing it have.
+std::string save_texture(
+    const DrawnShape& drawn, uint16_t number, const std::filesystem::path& folder) {
+    const ResTIMG* timg = drawn.texture->getResTIMG(number);
+    const uint8_t* image = drawn.texture->getImgDataPtr(number);
+    if (timg == nullptr || image == nullptr) {
+        return {};
+    }
+    const uint8_t* header = image - static_cast<int32_t>(timg->imageOffset);
+    const uint8_t* palette =
+        timg->indexTexture != 0 ? header + static_cast<int32_t>(timg->paletteOffset) : nullptr;
+    const uint32_t w = timg->width;
+    const uint32_t h = timg->height;
+    const std::string name =
+        file_name(image, timg->format, w, h, gx_texture_size(timg->format, w, h), palette);
+    const std::filesystem::path path = folder / (name + ".tga");
+    std::error_code error;
+    if (folder.empty() || name.empty() || std::filesystem::exists(path, error)) {
+        return name;
+    }
+    const std::vector<uint8_t> rgba =
+        decode_gx_texture(timg->format, w, h, image, timg->colorFormat, palette);
+    if (rgba.size() != static_cast<size_t>(w) * h * 4) {
+        return name;
+    }
+    std::string file(18, '\0');
+    file[2] = 2;  // plain color
+    file[12] = static_cast<char>(w & 255);
+    file[13] = static_cast<char>(w >> 8);
+    file[14] = static_cast<char>(h & 255);
+    file[15] = static_cast<char>(h >> 8);
+    file[16] = 32;
+    file[17] = 0x28;  // top row first
+    for (size_t i = 0; i < rgba.size(); i += 4) {
+        for (const size_t c : {2, 1, 0, 3}) {
+            file += static_cast<char>(rgba[i + c]);
+        }
+    }
+    std::filesystem::create_directories(folder, error);
+    std::ofstream{path, std::ios::binary}.write(
+        file.data(), static_cast<std::streamsize>(file.size()));
+    J3DModelData* data = drawn.model->getModelData();
+    JUTNameTab* textures = data->getTextureName();
+    JUTNameTab* materials = data->getMaterialName();
+    const auto text = [](const char* s) { return s != nullptr ? s : ""; };
+    std::ofstream{folder / "textures.tsv", std::ios::app}
+        << name << '\t' << text(textures != nullptr ? textures->getName(number) : nullptr) << '\t'
+        << text(materials != nullptr ? materials->getName(drawn.material->getIndex()) : nullptr)
+        << '\t' << static_cast<int>(timg->wrapS) << '\t' << static_cast<int>(timg->wrapT) << '\n';
+    return name;
+}
+
+void dump_scene(const float eye[3], const std::filesystem::path& textureFolder,
+    void (*print)(const std::string&)) {
     std::map<std::string, int> handDrawn;
     for (J3DPacket* packet : g_handDrawn) {
         ++handDrawn[typeid(*packet).name()];
@@ -2373,13 +2431,9 @@ void dump_scene(const float eye[3], void (*print)(const std::string&)) {
                         JUTNameTab* names = d.model->getModelData()->getTextureName();
                         if (number < d.texture->getNum() && names != nullptr && names->getName(number)) {
                             line += fmt::format(" tex{}:{}", s, names->getName(number));
-                            const ResTIMG* timg = d.texture->getResTIMG(number);
-                            const u8* image = d.texture->getImgDataPtr(number);
-                            if (s == 0 && timg != nullptr && image != nullptr) {
-                                const u8* header = image - static_cast<s32>(timg->imageOffset);
-                                line += " file:" + file_name(image, timg->format, timg->width, timg->height,
-                                                       gx_texture_size(timg->format, timg->width, timg->height),
-                                                       timg->indexTexture != 0 ? header + static_cast<s32>(timg->paletteOffset) : nullptr);
+                            const std::string file = save_texture(d, number, textureFolder);
+                            if (s == 0) {
+                                line += " file:" + file;
                             }
                         }
                     }

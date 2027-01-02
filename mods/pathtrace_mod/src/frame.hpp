@@ -28,6 +28,7 @@ struct TextureUpload {
     uint32_t width = 0;
     uint32_t height = 0;
     std::vector<uint8_t> rgba;
+    bool relief = false;  // slopes in red and green, roughness in blue
 };
 
 enum GeomFlags : uint32_t {

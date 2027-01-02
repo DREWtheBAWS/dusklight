@@ -3,6 +3,7 @@
 #include "frame.hpp"
 
 #include <array>
+#include <filesystem>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -71,7 +72,9 @@ bool is_layer_drawn(const J3DMatPacket* packet);
 void forget_ground_layers();
 
 // One line per shape of the last capture with the state that decides how it is drawn.
-void dump_scene(const float eye[3], void (*print)(const std::string&));
+// Also saves the textures in the folder unless it is empty.
+void dump_scene(const float eye[3], const std::filesystem::path& textureFolder,
+    void (*print)(const std::string&));
 
 // Forget everything; the next capture uploads from scratch.
 void reset_scene();

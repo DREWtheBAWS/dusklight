@@ -35,16 +35,27 @@ The path tracer gives us 2. This plan adds 1, 3 and 4 first. 5 is the most work 
 
 ## Decisions
 
-**Where new textures come from.** A mix:
-- *Scanned materials* for stone, marble, plaster, wood, bark, soil, moss and metal. ambientCG and Poly Haven publish under CC0, so these may be
-  shared. They are recolored to the average color of the texture they replace, which keeps the palette of each place.
-- *Made from the original* for anything drawn: faces, clothes, ornaments, carvings, signs. Upscaled, with the painted-in
-  shadows reduced, then normal and roughness maps. Candidate: PBRFusion, made for this job in RTX Remix mods; its version 4 states Apache 2.0 and 8 GB
-  of video memory. Roughness needs checking by hand, and sheets with many small pictures confuse it.
+**Where new textures come from.** Our own code redraws them (`tools/redraw_textures.py`). No downloaded scans and no AI upscaler; decided 2027-01-01.
+- *Plain stone and marble* is drawn from scratch on the original's layout: same slabs, joints and colors, new clouds, veins, chips and grain.
+- *Ornaments* are traced: the original's shapes at several times the size with clean lines, painted light taken out, new material on top.
 - *By hand* for the few things always on screen: Link above all.
 
+**Symbols, lettering and patterns keep their design.** This holds for every texture in the game. Crests, the Triforce, Hylian writing,
+carvings and borders keep their exact shapes, strokes, order and spacing:
+- Pixels are not part of a design. Steps, little squares and compression blocks stand for the curve the artist meant, so they become that
+  curve. Long edges that are straight or round but for steps and grain become exactly straight or round, and painted shading never
+  turns into ridges.
+- Otherwise outlines may leave the original by a fraction of a pixel only, less for small shapes.
+- Hylian writing is read first, then written anew from the alphabet (`tools/hylian_letters.py`) in the same places. It stands for Latin letters one
+  to one. What can't be read keeps its original texture.
+- Symbols and ornaments too small to trace are drawn by hand over the original: the crest (`crest`), the gold vine border (`VINE`), the
+  sign on the floor (`medal`).
+- The tool compares every result with its original, over the whole picture and at its worst spot. A traced texture that lost its shapes is thrown
+  away and the original stays. That check measures against pixels, so it can't tell a copied artefact from a design: every texture is also looked at side
+  by side before it is kept.
+
 **What may be shared.** Anything made from the game's textures stays on the player's PC: never in the repository or a release. The
-repository may hold the code, the recipes (which original gets which material, with which settings) and CC0 files.
+repository holds the code and the recipes (which original is redrawn how).
 
 **Classic stays available.** The new look is a setting. Without the texture files everything works as now.
 
@@ -75,10 +86,31 @@ How it turned out:
   textures reflect less, or black fur and soot turn gray.
 - Left out: normal maps where bounced rays hit, which would hardly show, and height maps, which belong to V5.
 
-### V2. Pilot: Temple of Time
+### V2. Pilot: Temple of Time (textures redrawn 2027-01-01, checked with captures only; Armogohma and the boss room are open)
 - Materials for its own textures, and for Armogohma.
-- Color textures at four times the size, tiled scans where the surface is plain.
+- Color textures at four to sixteen times the size, 1024 pixels on the longest side.
 - **Done when:** side by side with today's captures it reads as a different generation, and no texture looks out of place next to its neighbours.
+
+How to run it: set "dumpTextures 1" and "dump 1" in the mod's dev file in the area you want, then `tools/redraw_textures.py <user folder> --preview <folder>`. It
+writes the DDS files for the picture, the maps for the rays, and pictures of old, new, and new in a light from the side.
+
+Writing in the Temple of Time: the plaque (`R_kinbutigaku`) shows the alphabet, `MNOPQABCDEF` over `GHIJKLRSTUV`, and its frame repeats `A` to `Q` all the
+way around, one round every 139 pixels. The plaque's reading comes from the
+[Zelda Wiki](https://zeldawiki.wiki/wiki/Hylian_Language_Translations/Twilight_Princess), which also lists other texts to check in V6: the Door of Time, the
+floor around the statues, the Pedestal of Time, and signs in Ordon, Kakariko and the castle town.
+
+Smaller versions of textures (mipmaps): the game already used them for replacements that bring their own, but stepped hard from one to the next where the original
+had none, and looked along floors without anisotropic filtering. Both are fixed in Aurora. The maps for rays have them too, and bumps that get too small to
+see turn into roughness instead of flicker. Measured with a slowly turning camera in four rooms: the share of fine detail that does not move along with the
+picture drops by 22 to 36 % compared to the same textures without smaller versions.
+
+Where it stands: 64 textures (66 files) of `D_MN06` are redrawn, each with a number that stays the same between rounds, so that single ones can be
+named for another pass. What is known to be weak:
+- 5: the circle on the floor is certain, the rest of the faint sign in it can't be read from the original and stays a shade.
+- 9, 12, 23, 38, 44, 46, 51: small ornaments of a few pixels are smooth now, but guesses in their details.
+- 16, 44: the signs look like writing but match no known letters; they keep the shape they have.
+- 29, 46: the painted rods bend a little at their ends.
+- 41: the rust on the boss door looks painted.
 
 ### V3. Light and color grading for the new look
 - Lights with a visible source do the work: windows, torches. Fill lights without one fade, ambient drops, and bounced light takes over.
@@ -111,7 +143,7 @@ How it turned out:
 
 | Risk | Handling |
 |---|---|
-| Light is traced at half size with DLSS, so normal map detail may blur | Checked in V1: it holds at the sizes the game's textures have. Check again with four times the detail in V2 |
+| Light is traced at half size with DLSS, so normal map detail may blur | Checked in V1: it holds at the sizes the game's textures have. The redrawn textures hold up in V2 as well |
 | Many materials mix several textures or animate them | The color stays the game's own. Extra maps follow the first texture, like the tint does now |
 | Painted-in shadows fight the traced ones | Reduce them where the color is replaced; measure on walls with strong painted light |
 | Realistic stone next to simple models looks worse than both old | Judge in the pilot, before V6. Hold detail back where the model is plain |

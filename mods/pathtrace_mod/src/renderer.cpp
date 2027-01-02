@@ -835,6 +835,26 @@ struct Renderer::Impl {
         {
             return;
         }
+        // Bumps too small to see still scatter light: what the slopes lose by averaging makes the
+        // surface rougher. Without this, polished stone with a relief sparkles in the distance.
+        const auto roughen = [](const std::array<const uint8_t*, 4>& from, uint8_t* to) {
+            float across = 0.0f;
+            float down = 0.0f;
+            float squares = 0.0f;
+            float rough = 0.0f;
+            for (const uint8_t* p : from) {
+                const float x = p[0] / 127.5f - 1.0f;
+                const float y = p[1] / 127.5f - 1.0f;
+                const float r = p[2] / 255.0f;
+                across += x / 4.0f;
+                down += y / 4.0f;
+                squares += (x * x + y * y) / 4.0f;
+                rough += r * r * r * r / 4.0f;
+            }
+            const float lost = std::max(squares - across * across - down * down, 0.0f);
+            to[2] = static_cast<uint8_t>(
+                std::lround(std::min(std::sqrt(std::sqrt(rough + lost)), 1.0f) * 255.0f));
+        };
         std::vector<uint8_t> level = std::move(upload.rgba);
         uint32_t w = upload.width;
         uint32_t h = upload.height;
@@ -873,6 +893,14 @@ struct Renderer::Impl {
                         next[(static_cast<size_t>(y) * nw + x) * 4 + c] = static_cast<uint8_t>(
                             (at(x * 2, y * 2) + at(x1, y * 2) + at(x * 2, y1) + at(x1, y1) + 2) /
                             4);
+                    }
+                    if (upload.relief) {
+                        const auto texel = [&](uint32_t px, uint32_t py) {
+                            return &level[(static_cast<size_t>(py) * w + px) * 4];
+                        };
+                        roughen({texel(x * 2, y * 2), texel(x1, y * 2), texel(x * 2, y1),
+                                    texel(x1, y1)},
+                            &next[(static_cast<size_t>(y) * nw + x) * 4]);
                     }
                 }
             }

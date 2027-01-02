@@ -88,8 +88,9 @@ float3 mirrorDirection(Material m, float3 albedo, float3 n, float3 view, float2 
     return normalize(t * l.x + b * l.y + n * max(l.z, 0.01));
 }
 
-// How steep the relief of a surface is at a point, as a new normal, and what it is made of.
-Material materialAt(Geom g, Corner c, Triangle corners, float3 pos, float3 view, float pixelSize, inout float3 n) {
+// How steep the relief of a surface is at a point, as a new normal, and what it is made of. pixelSize is how wide a pixel
+// is there, slant how much of the surface faces the viewer: at flat angles a pixel covers a long strip of it.
+Material materialAt(Geom g, Corner c, Triangle corners, float3 pos, float3 view, float pixelSize, float slant, inout float3 n) {
     Material m;
     const float roughness = (g.surface & 255) / 255.0;
     const bool reflects = Gloss && (g.surface & 255) != 255;
@@ -122,11 +123,19 @@ Material materialAt(Geom g, Corner c, Triangle corners, float3 pos, float3 view,
     float2 size;
     Textures[NonUniformResourceIndex(g.materialMap)].GetDimensions(size.x, size.y);
     const float texel = sqrt(length(across) * length(down) / (size.x * size.y));
-    const float lod = clamp(log2(pixelSize / max(texel, 1e-5)), 0, 10);
+    const uint TAPS = 4;
+    const float strip = pixelSize / slant;
+    const float lod = clamp(log2(max(pixelSize, strip / TAPS) / max(texel, 1e-5)), 0, 10);
+    const float3 away = normalize(view - n * dot(n, view) + 1e-5) * strip;
+    const float2 stretch = float2(dot(away, across) / max(dot(across, across), 1e-9),
+                                  dot(away, down) / max(dot(down, down), 1e-9));
     const float2 uv = uv0 + uv1 * c.bary.y + uv2 * c.bary.z;
     const uint wrapS = g.flags >> GEOM_WRAP_SHIFT_S & 3;
     const uint wrapT = g.flags >> GEOM_WRAP_SHIFT_T & 3;
-    const float4 map = sampleTexture(g.materialMap, uv, wrapS, wrapT, lod);
+    float4 map = 0;
+    for (uint i = 0; i < TAPS; ++i) {
+        map += sampleTexture(g.materialMap, uv + stretch * ((i + 0.5) / TAPS - 0.5), wrapS, wrapT, lod) / TAPS;
+    }
     m.roughness = reflects ? clamp(m.roughness + (map.b - 0.5) * variation, 0.04, 1) : 1;
     m.metal *= map.a;
 

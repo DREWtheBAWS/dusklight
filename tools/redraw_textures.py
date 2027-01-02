@@ -1,0 +1,1299 @@
+#!/usr/bin/env python3
+"""Redraws the game's own textures at several times their size, with relief, roughness and metal.
+
+Nothing is downloaded and no model is involved: layouts and colors come from the originals, the marble, stone and
+metal in them is drawn by the code below. What comes out is made from the game's textures, so it stays on your PC.
+
+  1. Run the game with the path tracing mod and its dev file set to "dumpTextures 1" and "dump 1". The mod writes
+     what is drawn to <user folder>/mod_data/<mod>/textures.
+  2. redraw_textures.py <user folder> [name ...]     names as in RECIPES; all of them when left out
+
+Needs numpy and OpenImageIO. The Python that comes with Blender has both.
+"""
+
+import argparse
+import concurrent.futures
+import fnmatch
+import os
+import struct
+import sys
+import time
+import zlib
+
+import numpy as np
+
+import hylian_letters
+import texture_outlines
+
+MOD = "dev.drewthebaws.pathtrace_mod"
+REPEAT, MIRROR = 1, 2
+
+
+# ---- basics --------------------------------------------------------------------------------------
+
+def load_tga(path):
+    data = open(path, "rb").read()
+    w, h = struct.unpack("<HH", data[12:16])
+    a = np.frombuffer(data, np.uint8, w * h * 4, 18).reshape(h, w, 4)
+    return a[..., [2, 1, 0, 3]].astype(np.float32) / 255
+
+
+def smooth(lo, hi, x):
+    t = np.clip((x - lo) / (hi - lo), 0, 1)
+    return t * t * (3 - 2 * t)
+
+
+def mix(a, b, t):
+    return a + (b - a) * t
+
+
+def luma(c):
+    return c[..., 0] * 0.3 + c[..., 1] * 0.59 + c[..., 2] * 0.11
+
+
+def frequencies(shape):
+    return np.fft.fftfreq(shape[0])[:, None], np.fft.rfftfreq(shape[1])[None, :]
+
+
+def blur(a, sigma):
+    """Soft blur of something that repeats."""
+    if sigma <= 0:
+        return a
+    fy, fx = frequencies(a.shape)
+    k = np.exp(-2 * (np.pi * sigma) ** 2 * (fx * fx + fy * fy))
+    if a.ndim == 3:
+        return np.stack([blur(a[..., c], sigma) for c in range(a.shape[2])], -1)
+    return np.fft.irfft2(np.fft.rfft2(a) * k, a.shape).astype(np.float32)
+
+
+def sample(a, x, y):
+    """Reads between the pixels of something that repeats."""
+    h, w = a.shape[:2]
+    left, top = np.floor(x), np.floor(y)
+    fx, fy = (x - left).astype(np.float32), (y - top).astype(np.float32)
+    if a.ndim == 3:
+        fx, fy = fx[..., None], fy[..., None]
+    x0, y0 = left.astype(np.int32) % w, top.astype(np.int32) % h
+    x1, y1 = x0 + 1, y0 + 1
+    x1[x1 == w] = 0
+    y1[y1 == h] = 0
+    y0 *= w
+    y1 *= w
+    flat = a.reshape((h * w,) + a.shape[2:])
+    upper = np.take(flat, y0 + x0, 0) * (1 - fx) + np.take(flat, y0 + x1, 0) * fx
+    lower = np.take(flat, y1 + x0, 0) * (1 - fx) + np.take(flat, y1 + x1, 0) * fx
+    return upper * (1 - fy) + lower * fy
+
+
+def grid(shape):
+    y, x = np.mgrid[0:shape[0], 0:shape[1]]
+    return x.astype(np.float32), y.astype(np.float32)
+
+
+def noise(shape, seed, largest, smallest=1.5, slope=1.0, angle=0.0, stretch=1.0):
+    """Cloudy noise that repeats: features from largest to smallest pixels, with an average of 0 and a spread of 1."""
+    rng = np.random.default_rng(seed)
+    fy, fx = frequencies(shape)
+    u = fx * np.cos(angle) + fy * np.sin(angle)
+    v = -fx * np.sin(angle) + fy * np.cos(angle)
+    f = np.sqrt((u * stretch) ** 2 + v * v)
+    f[0, 0] = 1
+    band = f ** -(1 + slope) * (1 - np.exp(-(f * largest) ** 4)) * np.exp(-(f * smallest) ** 2)
+    band[0, 0] = 0
+    a = np.fft.irfft2(np.fft.rfft2(rng.standard_normal(shape)) * band, shape)
+    return (a / max(a.std(), 1e-9)).astype(np.float32)
+
+
+# ---- materials -----------------------------------------------------------------------------------
+
+def veins(shape, seed, spacing, width, bend, angle):
+    """Cracks filled with another mineral: long, mostly one way, thick and thin. 0 to 1."""
+    x, y = grid(shape)
+    dx = noise(shape, seed + 1, spacing, 2, 0.55) * bend
+    dy = noise(shape, seed + 2, spacing, 2, 0.55) * bend
+    field = sample(noise(shape, seed, spacing * 1.3, spacing / 5, 0.9, angle, 0.28), x + dx, y + dy)
+    gy, gx = np.gradient(blur(field, 1.5))
+    distance = np.abs(field) / np.maximum(np.hypot(gx, gy), 0.3 / spacing)
+    w = width * np.exp(0.9 * noise(shape, seed + 3, spacing * 0.7, spacing / 20, 0.7))
+    fade = smooth(0.0, 1.6, noise(shape, seed + 4, spacing * 1.2, spacing / 8, 0.8))
+    return np.exp(-(distance / np.maximum(w, 0.35)) ** 1.1) * fade
+
+
+def marble(shape, seed, unit, angle=0.6):
+    """Clouds (-1 to 1) and two sets of veins (0 to 1). unit is the size of a slab in pixels."""
+    x, y = grid(shape)
+    dx = noise(shape, seed + 11, unit * 0.5, 2, 0.7) * unit * 0.05
+    dy = noise(shape, seed + 12, unit * 0.5, 2, 0.7) * unit * 0.05
+    clouds = sample(noise(shape, seed + 10, unit * 0.55, 1.5, 0.45, angle, 0.45), x + dx, y + dy)
+    # Where pieces broke and grew together again there are patches with clear borders.
+    patches = sample(noise(shape, seed + 13, unit * 0.3, unit / 25, 0.9, angle, 0.5), x + dx * 1.6, y + dy * 1.6)
+    clouds = clouds * 0.65 + np.tanh(patches * 2.5) * 0.35
+    bold = veins(shape, seed + 20, unit * 0.9, unit / 260, unit * 0.022, angle)
+    halo = blur(bold, unit / 60) * 1.3
+    fine = veins(shape, seed + 30, unit * 0.35, unit / 700, unit * 0.012, angle + 0.7)
+    return np.tanh(clouds * 0.95), np.clip(bold + halo * 0.5, 0, 1), fine
+
+
+def rock(shape, seed, unit):
+    """Height of a hewn stone face, about -1 to 1, and its pits, 0 to 1."""
+    x, y = grid(shape)
+    dx = noise(shape, seed + 1, unit * 0.3, 4, 0.9) * unit * 0.03
+    dy = noise(shape, seed + 2, unit * 0.3, 4, 0.9) * unit * 0.03
+    broad = sample(noise(shape, seed, unit * 0.7, unit / 14, 1.2, 0.4, 0.5), x + dx, y + dy)
+    # Stone breaks off in steps rather than rolling.
+    layers = sample(noise(shape, seed + 3, unit * 0.5, unit / 16, 1.3, 0.4, 0.4), x + dx, y + dy) * 0.9
+    step = np.floor(layers)
+    flakes = (step + smooth(0.4, 1.0, layers - step)) / 0.9
+    grain = noise(shape, seed + 4, unit / 12, 1.5, 0.5)
+    spots = noise(shape, seed + 5, unit / 9, unit / 70, 0.5)
+    pits = smooth(1.9, 2.9, spots + 0.5 * noise(shape, seed + 6, unit, unit / 6, 1.0))
+    return broad * 0.5 + flakes * 0.35 + grain * 0.04 - pits * 0.25, pits
+
+
+# ---- layouts -------------------------------------------------------------------------------------
+
+def boxes(shape, scale, rects, seed, chip, size):
+    """Which slab each pixel belongs to and how far it is from that slab's edge, in pixels. rects are x0, y0, x1, y1
+    in pixels of the original and may run over the right and bottom edge. Chipped corners by the noise in chip."""
+    w, h = size
+    x, y = grid(shape)
+    x, y = (x + 0.5) / scale, (y + 0.5) / scale
+    which = np.zeros(shape, np.int32)
+    edge = np.full(shape, -1e3, np.float32)
+    for i, (x0, y0, x1, y1) in enumerate(rects):
+        for ox in (0, w, -w):
+            for oy in (0, h, -h):
+                if x0 + ox >= w or x1 + ox <= 0 or y0 + oy >= h or y1 + oy <= 0:
+                    continue
+                ax = np.minimum(x - x0 - ox, x1 + ox - x) * scale
+                ay = np.minimum(y - y0 - oy, y1 + oy - y) * scale
+                # Corners are a little rounder than edges.
+                d = np.minimum(np.minimum(ax, ay), (ax + ay) * 0.75 - 0.5)
+                better = d > edge
+                which[better] = i
+                edge[better] = d[better]
+    wear = noise(shape, seed, 50, 4, 0.9)
+    edge = edge - chip * (0.5 * smooth(1.0, 2.6, wear) + 0.2 * np.abs(noise(shape, seed + 1, 40, 2, 0.8)))
+    return which, edge
+
+
+def per_slab(which, values):
+    return np.asarray(values, np.float32)[which]
+
+
+def shuffled(field, which, count, seed):
+    """Cuts each slab from another part of the field, so that veins stop at the joints."""
+    rng = np.random.default_rng(seed)
+    x, y = grid(which.shape)
+    flip = per_slab(which, rng.choice([-1, 1], count))
+    return sample(field, x * flip + per_slab(which, rng.integers(0, 4096, count)),
+                  y + per_slab(which, rng.integers(0, 4096, count)))
+
+
+# ---- tracing drawn shapes ------------------------------------------------------------------------
+
+def pad_source(a, wraps, n):
+    for axis, wrap in ((1, wraps[0]), (0, wraps[1])):
+        widths = [(0, 0)] * a.ndim
+        widths[axis] = (n, n)
+        mode = "wrap" if wrap == REPEAT else "symmetric" if wrap == MIRROR else "edge"
+        a = np.pad(a, widths, mode)
+    return a
+
+
+def enlarge(a, k):
+    """Smooth enlargement, pixel centers kept."""
+    h, w = a.shape[:2]
+    x, y = grid((h * k, w * k))
+    x, y = (x + 0.5) / k - 0.5, (y + 0.5) / k - 0.5
+    fx, fy = x - np.floor(x), y - np.floor(y)
+    # Smoother than straight lines between pixels, and never overshoots.
+    sx, sy = np.floor(x) + mix(fx, smooth(0, 1, fx), 0.4), np.floor(y) + mix(fy, smooth(0, 1, fy), 0.4)
+    return sample(a, sx, sy)
+
+
+def flow(a, sigma, rho):
+    """Direction along the lines of a picture, and how clear they are."""
+    l = blur(luma(a) if a.ndim == 3 else a, sigma)
+    gy, gx = np.gradient(l)
+    jxx, jyy, jxy = blur(gx * gx, rho), blur(gy * gy, rho), blur(gx * gy, rho)
+    angle = 0.5 * np.arctan2(2 * jxy, jxx - jyy) + np.pi / 2
+    strength = np.sqrt((jxx - jyy) ** 2 + 4 * jxy ** 2) / (jxx + jyy + 1e-5)
+    return np.cos(angle), np.sin(angle), strength, l
+
+
+def straighten(tx, ty):
+    """Lines that run nearly level or upright are meant to."""
+    level, upright = np.abs(ty) < 0.22, np.abs(tx) < 0.22
+    return (np.where(level, np.sign(tx), np.where(upright, 0, tx)).astype(np.float32),
+            np.where(upright, np.sign(ty), np.where(level, 0, ty)).astype(np.float32), level | upright)
+
+
+def along(a, tx, ty, length, step=1.0):
+    """Averages along the lines, which takes the steps out of them."""
+    x, y = grid(a.shape[:2])
+    channels = a if a.ndim == 3 else a[..., None]
+    packed = np.concatenate([channels, tx[..., None], ty[..., None]], -1).astype(np.float32)
+    total, weight = channels.copy(), 1.0
+    for side in (1, -1):
+        px, py, dx, dy = x, y, tx * side * step, ty * side * step
+        for i in range(length):
+            px, py = px + dx, py + dy
+            read = sample(packed, px, py)
+            nx, ny = read[..., -2], read[..., -1]
+            turn = np.where(nx * dx + ny * dy < 0, -step, step)
+            dx, dy = nx * turn, ny * turn
+            w = np.exp(-2 * ((i + 1) / length) ** 2)
+            total = total + read[..., :-2] * w
+            weight += w
+    total = total / weight
+    return total if a.ndim == 3 else total[..., 0]
+
+
+def fill_in(rgba, gone):
+    """Continues the colors around the pixels in gone over them."""
+    c = rgba[..., :3]
+    known = (~gone).astype(np.float32)
+    filled = np.broadcast_to(c[~gone].mean(0), c.shape)
+    # From far to near, each only where it has something to go by.
+    for sigma in (40, 15, 6, 2.5, 1):
+        weight = blur(known, sigma)
+        filled = mix(filled, blur(c * known[..., None], sigma) / np.maximum(weight, 0.01)[..., None],
+                     smooth(0.02, 0.15, weight)[..., None])
+    c[gone] = np.clip(filled, 0, 1)[gone]
+
+
+def spread_out(a):
+    for axis in (0, 1):
+        a = np.maximum(a, np.maximum(np.roll(a, 1, axis), np.roll(a, -1, axis)))
+    return a
+
+
+def drawn_lines(l):
+    """Where a picture has lines and borders rather than grain, 0 to 1."""
+    gy, gx = np.gradient(blur(l, 0.7))
+    jxx, jyy, jxy = blur(gx * gx, 1.3), blur(gy * gy, 1.3), blur(gx * gy, 1.3)
+    clear = np.sqrt((jxx - jyy) ** 2 + 4 * jxy ** 2) / (jxx + jyy + 2e-5)
+    # Small curls turn within a few pixels, but are stronger than grain.
+    strong = np.sqrt(np.maximum(jxx + jyy, 0)) / np.maximum(blur(l, 3), 0.05)
+    return blur(np.maximum(smooth(0.45, 0.75, clear), smooth(0.10, 0.18, strong)), 0.7)
+
+
+def calm(a):
+    """Takes the grain out of a picture and leaves its borders: each pixel becomes the average of those around it that
+    look alike. Faint lines are no grain: where neighbours agree on a direction, much less is taken out."""
+    l = luma(a)
+    lines = drawn_lines(l)[..., None]
+    around = np.stack([np.roll(l, (y, x), (0, 1)) for y in (-1, 0, 1) for x in (-1, 0, 1)])
+    # The grain is what is left in most of the picture. Fine drawings have more, and need their lines.
+    grain = float(np.clip(np.median(np.abs(l - np.median(around, 0))) * 1.5, 0.008, 0.045))
+    start, gentle = a, None
+    for reach, alike in ((1, 1.6), (2, 3.2), (2, 2.6), (3, 2.2)):
+        soft = blur(a, 0.6)
+        total, weight = np.zeros_like(a), np.zeros(l.shape, np.float32)
+        for y in range(-reach, reach + 1):
+            for x in range(-reach, reach + 1):
+                d = ((np.roll(soft, (y, x), (0, 1)) - soft) ** 2).sum(-1)
+                w = np.exp(-d / (2 * 3 * (grain * alike) ** 2) - (x * x + y * y) / (reach * reach))
+                total += np.roll(a, (y, x), (0, 1)) * w[..., None]
+                weight += w
+        if gentle is None:
+            gentle = total / weight[..., None]
+            a = start
+        else:
+            a = total / weight[..., None]
+    return mix(a, gentle, lines).astype(np.float32)
+
+
+def combed(a):
+    """Takes grain and steps out of lines and moldings, along them, before they are outlined."""
+    tx, ty, clear, _ = flow(a, 0.7, 2.0)
+    sx, sy, _ = straighten(tx, ty)
+    a = mix(a, along(a, sx, sy, 4), (0.8 * smooth(0.55, 0.9, clear))[..., None])
+    # Long straight ones can take much more of it.
+    tx, ty, clear, _ = flow(a, 0.7, 4.0)
+    sx, sy, straight = straighten(tx, ty)
+    sure = smooth(0.80, 0.95, clear) * straight
+    return mix(a, along(a, sx, sy, 14), np.minimum(sure, smooth(0.5, 0.9, blur(sure, 2)))[..., None]).astype(np.float32)
+
+
+def by_outlines(source, guides, k):
+    """Enlarges k times without mixing what lies on different sides of the outlines in guides."""
+    h, w = source.shape[:2]
+    small = [g.reshape(h, k, w, k).mean((1, 3)) for g in guides]
+    x, y = grid((h * k, w * k))
+    x, y = (x + 0.5) / k - 0.5, (y + 0.5) / k - 0.5
+    ix, iy = np.rint(x).astype(np.int32), np.rint(y).astype(np.int32)
+    total = np.zeros((h * k, w * k, 3), np.float32)
+    weight = np.zeros((h * k, w * k), np.float32)
+    for oy in range(-2, 3):
+        for ox in range(-2, 3):
+            px, py = np.clip(ix + ox, 0, w - 1), np.clip(iy + oy, 0, h - 1)
+            at = py * w + px
+            far = ((x - ix - ox) ** 2 + (y - iy - oy) ** 2) * 0.9
+            for g, low in zip(guides, small):
+                far = far + np.minimum((np.take(low, at) - g) ** 2 * 14, 20)
+            m = np.exp(-far) + 1e-12
+            total += np.take(source.reshape(-1, 3), at, 0) * m[..., None]
+            weight += m
+    return total / weight[..., None]
+
+
+# ---- results -------------------------------------------------------------------------------------
+
+class Result:
+    """color (gamma, h x w x 3), height in pixels, rough and metal from 0 to 1."""
+
+    def __init__(self, color, height, rough, metal=0.0):
+        shape = color.shape[:2]
+        self.color = np.clip(color, 0, 1).astype(np.float32)
+        self.height = np.broadcast_to(np.float32(height), shape)
+        self.rough = np.broadcast_to(np.float32(rough), shape)
+        self.metal = np.broadcast_to(np.float32(metal), shape)
+        self.alpha = np.ones(shape, np.float32)
+        self.emblem = None  # x0, y0, x1, y1 of a symbol in otherwise new stone
+        self.by_hand = False  # parts of it are drawn by hand
+        self.drawn = False  # follows the shapes of the original, rather than being new stone
+
+
+# Rods, flutes and moldings that run straight: parts of a texture, as x0, y0, x1, y1, and the axis they run along.
+STRAIGHT = {
+    "E_lv6_obj632block*": [(0, 34, 128, 62, "y"), (0, 0, 128, 32, "x")],
+    "E_lv6r02_ramp*": [(46, 24, 64, 128, "y"), (33, 40, 46, 128, "y"), (0, 0, 46, 22, "x")],
+    "R_cercle*": [(85, 0, 114, 32, "x"), (0, 50, 38, 128, "y")],
+    "R_lv6stopper*": [(28, 64, 53, 128, "y"), (28, 0, 128, 5, "x"), (28, 22, 128, 28, "x")],
+    "R_togetrap*": [(0, 46, 21, 128, "y"), (0, 0, 128, 22, "x")],
+}
+
+
+class Source:
+    def __init__(self, name, file, wraps, folder, target):
+        self.name, self.file, self.wraps = name, file, wraps
+        self.rgba = load_tga(os.path.join(folder, file + ".tga"))
+        alpha = self.rgba[..., 3]
+        self.cut_out = np.mean(alpha < 0.5) > 0.01 and np.mean((alpha > 0.1) & (alpha < 0.9)) < 0.15
+        if self.cut_out:
+            # What lies under the transparent parts never shows: leftovers of the compression in blocks.
+            fill_in(self.rgba, alpha < 0.5)
+        self.original = self.rgba.copy()
+        for pattern, parts in STRAIGHT.items():
+            for x0, y0, x1, y1, axis in parts if fnmatch.fnmatchcase(name, pattern) else ():
+                part = self.rgba[y0:y1, x0:x1, :3]
+                part[:] = mix(part, part.mean(0 if axis == "y" else 1, keepdims=True), 0.9)
+        self.stain = "shimi" in name.lower()  # lies flat on what is below it
+        self.size = self.rgba.shape[1], self.rgba.shape[0]
+        self.inlays = []  # (mask at full size, color) of what is drawn anew in gold
+        self.scale = 1
+        while max(self.size) * self.scale < target and self.scale < 16:
+            self.scale *= 2
+        self.shape = self.size[1] * self.scale, self.size[0] * self.scale
+        self.seed = zlib.crc32(name.encode()) % 100000
+
+    def enlarged(self, sigma):
+        """The original without details smaller than sigma of its pixels."""
+        n = 16
+        a = enlarge(blur(pad_source(self.rgba[..., :3], self.wraps, n), sigma), self.scale)
+        return self.crop(a, n)
+
+    def crop(self, a, n):
+        n *= self.scale
+        return a[n:a.shape[0] - n, n:a.shape[1] - n]
+
+    def exact(self, metal=None, smallest=2.5, faint=1.0):
+        """The original with exact outlines: lines and arcs instead of steps. Each place takes its color from pixels of
+        the original on its side of the outlines. Second, with metal: where gold is, 0 to 1.
+
+        metal: "mixed" looks for what is yellow. A function gets the source and returns where gold is inlaid.
+        smallest: area of the smallest shapes that are only lighter or darker. faint below 1 also follows weaker outlines."""
+        n, rim = 6, 16
+        k = self.scale
+        gold = metal(self) if callable(metal) else None  # may tidy up the original first
+        raw = pad_source(self.rgba[..., :3], self.wraps, n + rim)
+        wide = combed(calm(raw))
+        source = wide[rim:-rim, rim:-rim]
+        l = luma(wide)
+        base = np.maximum(blur(l, max(min(self.size) / 18, 4)), 0.03)
+        detail = ((l - base) / np.maximum(base, 0.15))[rim:-rim, rim:-rim]
+        levels = [faint * level for level in (-0.24, -0.09, 0.09, 0.24)]
+        light = sum(texture_outlines.redraw(detail, level, k, clear=0.10 * faint, smallest=smallest) for level in levels)
+        guides = [light * 3]
+        if gold is not None:
+            guides.append(pad_source(gold, self.wraps, n * k) * 4)
+        elif metal:
+            mask = metal_mask(source)
+            near = spread_out(mask)
+            # Its edges shine nearly white.
+            shine = smooth(0.62, 0.78, luma(source)) * smooth(0.03, 0.10, source[..., 0] - source[..., 2]) * (near > 0.6)
+            guides.append(texture_outlines.redraw(np.maximum(mask, shine), 0.5, k, clear=0.3) * 4)
+        color = self.crop(by_outlines(source, guides, k), n)
+        return color, self.crop(guides[1] / 4, n) if metal else np.zeros(self.shape, np.float32)
+
+    def shape_of(self, field, curved=False):
+        """A shape of the original, where field is above 0.5, at full size with smooth outlines."""
+        n = 6
+        soft = blur(pad_source(np.asarray(field, np.float32), self.wraps, n), 0.45)
+        return self.crop(texture_outlines.redraw(soft, 0.5, self.scale, smallest=2, curved=curved), n)
+
+    def mean(self, rect):
+        """Average, dark and light color of a slab."""
+        w, h = self.size
+        x0, y0, x1, y1 = (int(round(v)) for v in rect)
+        ys = np.arange(y0 + 1, max(y1 - 1, y0 + 2)) % h
+        xs = np.arange(x0 + 1, max(x1 - 1, x0 + 2)) % w
+        c = self.rgba[np.ix_(ys, xs)][..., :3].reshape(-1, 3)
+        order = np.argsort(luma(c))
+        n = max(len(c) // 8, 1)
+        return c.mean(0), c[order[:n]].mean(0), c[order[-n:]].mean(0)
+
+
+def finish_joints(color, height, rough, edge, joint, bevel, depth, dirt):
+    """Slabs with worn edges, and dirt between them. Sizes in pixels."""
+    top = smooth(-joint * 0.3, bevel, edge)
+    gap = 1 - smooth(-joint * 0.2, joint * 0.8, edge)
+    rim = np.exp(-np.maximum(edge, 0) / (bevel * 1.5))
+    color = color * (1 - 0.10 * rim)[..., None]
+    color = mix(color, color * 0.25 + np.asarray(dirt, np.float32) * 0.5, (gap * 0.85)[..., None])
+    return color, height * top + top * depth, mix(mix(rough, rough + 0.25, rim), 0.95, gap)
+
+
+def slabs(s, rects, seed=0, polish=0.14, vein=0.5, keep=0.35, joint=1.0, bevel=2.5, tilt=0.6, contrast=1.0,
+          white_veins=False, dirt=(0.33, 0.30, 0.25)):
+    """Polished marble slabs. keep is how much of the original's clouds stays."""
+    seed += s.seed
+    shape, count = s.shape, len(rects)
+    px = s.shape[1] / 1024
+    which, edge = boxes(shape, s.scale, rects, seed, 2.0 * px, s.size)
+    unit = np.median([min(r[2] - r[0], r[3] - r[1]) for r in rects]) * s.scale
+    unit = float(np.clip(unit, 150 * px, 560 * px))
+    clouds, bold, fine = (shuffled(f, which, count, seed + 5) for f in marble(shape, seed, unit))
+    colors = [s.mean(r) for r in rects]
+    mean, dark, light = (per_slab(which, [c[i] for c in colors]) for i in range(3))
+    old = s.enlarged(2.0)
+    spread = np.maximum(luma(light) - luma(dark), 0.05)
+    old_tone = np.clip((luma(old) - luma(mean)) / spread * 2, -1, 1)
+    tone = clouds * (1 - keep) + old_tone * keep
+    tone = (tone * 0.95 * contrast)[..., None]
+    color = np.where(tone > 0, mix(mean, light, tone), mix(mean, dark, -tone))
+    vein_color = light * 1.12 if white_veins else dark * np.float32([0.66, 0.63, 0.60])
+    color = mix(color, vein_color, np.clip(bold * vein, 0, 0.9)[..., None])
+    thin = mix(light, 1, 0.3) if not white_veins else dark * 0.75
+    color = mix(color, thin, (fine * vein * 0.55)[..., None])
+    color = color * (1 + 0.012 * noise(shape, seed + 50, 6, 1.2, 0.0))[..., None]
+    # No two slabs lie quite level: that is what breaks up their reflections.
+    rng = np.random.default_rng(seed + 7)
+    x, y = grid(shape)
+    lean = tilt / 100
+    height = x * per_slab(which, rng.normal(0, lean, count)) + y * per_slab(which, rng.normal(0, lean, count))
+    height = height - per_slab(which, np.bincount(which.ravel(), height.ravel(), count) /
+                               np.maximum(np.bincount(which.ravel(), minlength=count), 1))
+    height = height + noise(shape, seed + 51, unit * 0.5, unit / 8, 1.0) * 0.5 * px
+    scuffs = smooth(0.4, 2.2, noise(shape, seed + 52, unit * 0.5, 3, 0.45))
+    rough = polish + 0.10 * scuffs + 0.05 * bold + 0.02 * clouds
+    color, height, rough = finish_joints(color, height, rough, edge, joint * 2 * px, bevel * 2 * px, 4 * px, dirt)
+    return Result(color, height, rough)
+
+
+def blocks(s, rects, seed=0, relief=1.0, joint=2.0, bevel=5.0, rough=0.78, dirt=(0.26, 0.26, 0.26), keep=0.5, cracks=0.0):
+    """Hewn stone blocks."""
+    seed += s.seed
+    shape, count = s.shape, len(rects)
+    px = s.shape[1] / 1024
+    which, edge = boxes(shape, s.scale, rects, seed, 6.0 * px, s.size)
+    unit = float(np.median([r[3] - r[1] for r in rects])) * s.scale
+    face, pits = (shuffled(f, which, count, seed + 5) for f in rock(shape, seed, unit))
+    clouds = shuffled(marble(shape, seed + 60, unit)[0], which, count, seed + 6)
+    colors = [s.mean(r) for r in rects]
+    mean, dark, light = (per_slab(which, [c[i] for c in colors]) for i in range(3))
+    old = s.enlarged(1.6)
+    spread = np.maximum(luma(light) - luma(dark), 0.05)
+    old_tone = np.clip((luma(old) - luma(mean)) / spread * 2, -1, 1)
+    tone = (np.clip(clouds * (1 - keep) + old_tone * keep + face * 0.2, -1, 1) * 0.95)[..., None]
+    color = np.where(tone > 0, mix(mean, light, tone), mix(mean, dark, -tone))
+    color = color * (1 - 0.15 * pits)[..., None]
+    color = color * (1 + 0.022 * noise(shape, seed + 50, 7, 1.2, 0.2))[..., None]
+    color = color * (1 + 0.05 * np.random.default_rng(seed + 8).normal(0, 1, count).astype(np.float32)[which])[..., None]
+    out = np.random.default_rng(seed + 9).normal(0, 2.0 * px, count).astype(np.float32)[which]
+    height = face * 6.0 * px * relief + out
+    roughness = rough - 0.08 * smooth(0.3, 1.2, face) + 0.1 * pits
+    if cracks:
+        split = cracks * shuffled(np.maximum(veins(shape, seed + 70, unit * 1.3, 1.6 * px, unit * 0.05, 0.3),
+                                             0.7 * veins(shape, seed + 80, unit * 0.8, 1.0 * px, unit * 0.04, 1.2)), which, count, seed + 5)
+        color = color * (1 - 0.6 * split)[..., None]
+        height = height - 7 * px * split
+    color, height, roughness = finish_joints(color, height, roughness, edge, joint * 2 * px, bevel * 2 * px, 14 * px, dirt)
+    return Result(color, height, roughness)
+
+
+def rubble(s, rough=0.88, cells=11):
+    """Broken masonry: lumps of stone in layers, light and dark where the original is."""
+    shape, px = s.shape, max(s.shape) / 1024
+    x, y = grid(shape)
+    rng = np.random.default_rng(s.seed)
+    old = s.enlarged(1.0)
+    base = s.enlarged(6.0)
+    spread = np.clip((luma(old) - luma(base)) / np.maximum(luma(base), 0.1), -0.6, 0.6)
+    height, tone, gaps = np.zeros(shape, np.float32), np.zeros(shape, np.float32), np.ones(shape, np.float32)
+    # Big lumps with smaller ones on them. Each is the cell around a scattered point, flat and wide, cut by straight breaks.
+    for layer, (count, high) in enumerate(((cells, 1.0), (cells * 2, 0.5), (cells * 5, 0.2))):
+        rows = int(count * 1.6)
+        jitter = rng.random((rows, count, 2)) * 0.9
+        lean = rng.normal(0, 1, (rows, count, 2))
+        level = rng.random((rows, count))
+        step = shape[0] / rows, shape[1] / count
+        bend = step[0] * 0.10
+        wx = x + noise(shape, s.seed + 1 + layer * 9, step[0] * 1.5, step[0] / 5, 1.3) * bend
+        wy = y + noise(shape, s.seed + 2 + layer * 9, step[0] * 1.5, step[0] / 5, 1.3) * bend
+        cx, cy = np.floor(wx / step[1]).astype(int), np.floor(wy / step[0]).astype(int)
+        first, second = np.full(shape, 1e9, np.float32), np.full(shape, 1e9, np.float32)
+        face, own = np.zeros(shape, np.float32), np.zeros(shape, np.float32)
+        for oy in (-1, 0, 1):
+            for ox in (-1, 0, 1):
+                at = (cy + oy) % rows, (cx + ox) % count
+                dx = (wx - (cx + ox + jitter[at][..., 0]) * step[1]) / step[1]
+                dy = (wy - (cy + oy + jitter[at][..., 1]) * step[0]) / step[0]
+                d = np.hypot(dx, dy).astype(np.float32)
+                closer = d < first
+                second = np.where(closer, first, np.minimum(second, d))
+                first = np.where(closer, d, first)
+                face = np.where(closer, lean[at][..., 0] * dx + lean[at][..., 1] * dy, face)
+                own = np.where(closer, level[at], own)
+        top = smooth(0.0, (0.5, 0.45, 0.4)[layer], second - first)
+        height += (own * 0.9 + face * 0.35 + 0.35) * top * high * step[0] * 0.28
+        tone += (own - 0.5 + face * 0.15) * high
+        gaps *= mix(1, 1 - 0.38 * high, (1 - top) ** 2)
+    grain = noise(shape, s.seed + 50, 14 * px, 1.2, 0.4)
+    color = base * (1 + 0.75 * spread + 0.26 * tone + 0.05 * grain)[..., None] * gaps[..., None]
+    color = color * (base.mean() / color.mean())
+    return Result(color, blur(height, 1.2 * px) + 0.5 * px * grain + spread * 10 * px, mix(0.97, rough, gaps))
+
+
+def metal_mask(color):
+    """Where a picture shows gold or brass: yellow, and not pale."""
+    yellow = color[..., 0] - color[..., 2]
+    return smooth(0.16, 0.30, yellow / np.maximum(color[..., 0], 0.15) * np.minimum(color[..., 0] * 2, 1))
+
+
+def carving(s, kind="stone", depth=1.0, seed=0, rough=0.55, flatten=0.4, metal=None, polish=0.0, soft=0.0,
+            smallest=2.5, faint=1.0, drawn=None, glass=None):
+    """Ornaments: shapes traced from the original, with new material on them. drawn: gives shapes drawn by hand, from
+    -1 deep and dark to 1 high and light, and where they replace the traced ones. glass: gives where that is, 0 to 1."""
+    seed += s.seed
+    shape = s.shape
+    px = max(shape) / 1024
+    k = s.scale
+    inlay = callable(metal)
+    color, gold = s.exact(metal if inlay or metal == "mixed" else None, smallest, faint)
+    color = blur(color, 0.7)
+    n = 16
+    wide = pad_source(s.rgba[..., :3], s.wraps, n)
+    base = s.crop(enlarge(blur(wide, max(min(s.size) / 9, 5)), k), n)
+    l, lb = luma(color), np.maximum(luma(base), 0.03)
+    detail = np.clip((l - lb) / np.maximum(lb, 0.15), -0.9, 0.9)
+    tint = color / np.maximum(l, 0.04)[..., None]
+    if drawn:
+        by_hand, where = drawn(s)
+        detail = mix(detail, by_hand, where)
+    carved = detail
+    if kind == "marble":
+        # Veins and clouds are color in polished stone, not relief.
+        carved = np.sign(detail) * np.maximum(np.abs(detail) - 0.16, 0) * 1.2
+    if metal not in (None, "mixed") and not inlay:
+        gold = np.full(shape, np.float32(metal))
+
+    # Painted light goes, as light is traced now. Some of the dark in deep places stays, which is dirt.
+    keep = 1 - flatten
+    if inlay:
+        # Dark strokes inside gold letters are part of them.
+        keep = mix(keep, 0.8, gold)
+    flat = np.where(detail < 0, detail * mix(keep, 0.9, smooth(0.25, 0.8, -detail)), detail * keep)
+    out = np.clip(tint, 0, 3) * (lb * (1 + flat))[..., None]
+
+    for mask, paint in s.inlays:
+        out = mix(out, np.float32(paint) * (1 + 0.1 * np.clip(detail, -0.5, 0.5))[..., None], mask[..., None])
+        carved = carved * (1 - mask)
+
+    # Around what is cut out, bars and leaves are painted round. Their real shape is enough for that.
+    if s.cut_out:
+        clear = pad_source((s.rgba[..., 3] < 0.5).astype(np.float32), s.wraps, n)
+        near = s.crop(enlarge(smooth(0.02, 0.12, blur(clear, 5)), k), n)
+        carved = carved * (1 - 0.85 * near)
+        soft_paint = np.clip(blur(tint, 3 * k), 0, 3) * (lb * (1 + 0.45 * blur(flat, 0.8 * k)))[..., None]
+        out = mix(out, soft_paint, 0.7 * near[..., None])
+    pane = glass(s) if glass else 0
+    if glass:
+        out = mix(out, s.enlarged(0.8), pane[..., None])
+        carved = carved * (1 - pane)
+    # The steps from one painted shade to the next are no steps in the stone.
+    height = blur(np.tanh(carved * 2.2), max(1.2 * px, 0.24 * k)) * 9 * px * depth
+    if inlay:
+        # The gold is one raised piece, whatever light was painted on it.
+        height = height * mix(1, 0.45, gold) + 11 * px * smooth(0.1, 0.9, blur(gold, 1.6 * px))
+    if soft > 0:
+        height = blur(height, soft * px)
+    sharp_edge = np.clip((height - blur(height, 5 * px)) / (4 * px), -1, 1)
+    hollow = smooth(0.15, 0.75, -detail)
+
+    dust = noise(shape, seed + 1, 7, 1.2, 0.1)
+    face, pits = rock(shape, seed + 2, 220 * px)
+    stone = (1 - gold) * (1 - pane)
+    if kind == "marble":
+        clouds, bold, fine = marble(shape, seed + 3, 420 * px)
+        out = out * (1 + stone * (0.07 * clouds - 0.16 * bold + 0.08 * fine))[..., None]
+        height = height + stone * face * 0.15 * px
+        roughness = rough + 0.08 * clouds + 0.3 * hollow
+    elif kind == "wood":
+        height = height + noise(shape, seed + 4, 90 * px, 1.5, 0.3, 0.0, 0.06) * 0.8 * px
+        out = out * (1 + 0.05 * noise(shape, seed + 4, 90 * px, 1.5, 0.3, 0.0, 0.06))[..., None]
+        roughness = rough + 0.1 * hollow
+    else:
+        out = out * (1 + stone * (0.06 * np.clip(face, -1, 1) + 0.03 * dust - 0.2 * pits))[..., None]
+        height = height + stone * (face * 0.9 + dust * 0.10) * px
+        roughness = rough + 0.06 * np.clip(-face, -1, 1) + 0.2 * hollow
+    # Edges are where hands and time rub the stone light and the metal bright.
+    wear = np.maximum(sharp_edge, 0) * (0.6 + 0.4 * np.clip(noise(shape, seed + 5, 120 * px, 4, 0.7), -1, 1))
+    out = out * (1 + 0.16 * wear - 0.12 * np.maximum(-sharp_edge, 0))[..., None]
+
+    if np.any(gold > 0.01):
+        g = gold[..., None]
+        patina = smooth(-0.2, 2.6, noise(shape, seed + 6, 260 * px, 3, 0.8) * 0.6 + hollow * 2.5)
+        scratches = noise(shape, seed + 7, 130 * px, 1.1, 0.0, 0.5, 0.03) + noise(shape, seed + 8, 130 * px, 1.1, 0.0, -0.8, 0.03)
+        worn = out * np.float32([1.12, 1.06, 0.96])
+        old = out * np.float32([0.74, 0.70, 0.66])
+        out = mix(out, mix(worn, old, (patina * 0.75)[..., None]), g)
+        height = height + gold * (noise(shape, seed + 9, 160 * px, 20 * px, 1.0) * 0.9 + scratches * 0.06) * px
+        metal_rough = 0.26 + 0.28 * patina + 0.02 * scratches - 0.06 * wear
+        roughness = mix(roughness, metal_rough, gold)
+    roughness = mix(roughness, 0.07, pane)
+    r = Result(out, height, np.clip(roughness - polish, 0.05, 1), gold * (1 - 0.5 * hollow) * (1 - pane))
+    r.drawn = True
+    r.by_hand = drawn is not None
+    return r
+
+
+# ---- recipes -------------------------------------------------------------------------------------
+
+def grid_of(n, size):
+    step = size / n
+    return [(x * step, y * step, (x + 1) * step, (y + 1) * step) for y in range(n) for x in range(n)]
+
+
+def rows_of(rows, width):
+    """rows: (top, bottom, [joints])"""
+    rects = []
+    for top, bottom, joints in rows:
+        for a, b in zip(joints, joints[1:] + [joints[0] + width]):
+            rects.append((a, top, b, bottom))
+    return rects
+
+
+def paste(a, b, mask):
+    """b over a where mask is 1."""
+    for field in ("color", "height", "rough", "metal"):
+        x, y = getattr(a, field), getattr(b, field)
+        setattr(a, field, mix(x, y, mask[..., None] if x.ndim == 3 else mask))
+    return a
+
+
+def inside(s, rect, soft=1.0):
+    x, y = grid(s.shape)
+    x, y = (x + 0.5) / s.scale, (y + 0.5) / s.scale
+    d = np.minimum(np.minimum(x - rect[0], rect[2] - x), np.minimum(y - rect[1], rect[3] - y)) * s.scale
+    return smooth(-soft, soft, d)
+
+
+def church_wall(s):
+    return blocks(s, relief=0.45, rects=rows_of([(0, 51, [126.5, 252.5]), (51, 101, [62.5, 189]), (101, 153, [3.5, 125.5]),
+                              (153, 203, [64.5, 166.5, 226.5]), (203, 256, [89.5, 179, 253.5])], 256))
+
+
+def old_wall(s):
+    return blocks(s, rows_of([(0, 50, [125.5, 254]), (50, 102, [62.5, 189]), (102, 153, [3, 126.5]),
+                              (153, 203.5, [64, 168.5, 227]), (203.5, 256, [88.5, 179, 255])], 256),
+                  cracks=1.0, relief=0.55, joint=2.5, bevel=6, dirt=(0.20, 0.19, 0.17), keep=0.55)
+
+
+def broken_wall(s):
+    """Blocks, and holes in them where yellowish rubble shows."""
+    r = blocks(s, rows_of([(0, 25.5, [62]), (25.5, 51, [31, 94]), (51, 76.5, [0.5, 63.5]), (76.5, 101.5, [31.5, 84]),
+                           (101.5, 128, [44, 89.5, 126.5])], 128), relief=0.5, joint=2.5)
+    n = 8
+    hole = np.maximum(smooth(0.035, 0.08, warmth(s)), smooth(0.42, 0.30, luma(s.rgba)) * (warmth(s) > 0.02))
+    hole = s.crop(enlarge(blur(pad_source(hole, s.wraps, n), 1.6), s.scale), n)
+    px = s.shape[1] / 1024
+    hole = smooth(0.24, 0.36, hole + 0.05 * noise(s.shape, s.seed + 90, 60 * px, 5 * px, 1.0))
+    filling = rubble(s, cells=12)
+    filling.height = filling.height - 26 * px
+    return paste(r, filling, hole)
+
+
+def framed(x, y):
+    """The small floor pattern in one cell of the big floor."""
+    b = 6.5
+    return [(x + b, y + b, x + 64 - b, y + 64 - b), (x + b, y, x + 64 - b, y + b), (x + b, y + 64 - b, x + 64 - b, y + 64),
+            (x, y + b, x + b, y + 64 - b), (x + 64 - b, y + b, x + 64, y + 64 - b), (x, y, x + b, y + b),
+            (x + 64 - b, y, x + 64, y + b), (x, y + 64 - b, x + b, y + 64), (x + 64 - b, y + 64 - b, x + 64, y + 64)]
+
+
+def medal(s):
+    """The sign cut into one of the floor slabs: in a ring, three discs and three triangles that point at its middle."""
+    k = s.scale
+    x, y = grid(s.shape)
+    x, y = (x + 0.5) / k, (y + 0.5) / k
+
+    def disc(cx, cy, r):
+        return smooth(-0.6, 0.6, (r - np.hypot(x - cx, y - cy)) * k)
+
+    cut = disc(224.9, 94.4, 21.4) - disc(224.9, 94.4, 18.8)
+    for cx, cy in ((224.9, 83.6), (215.5, 99.9), (234.3, 99.9)):
+        cut = np.maximum(cut, disc(cx, cy, 4.6))
+    for i in range(3):
+        a = np.pi / 2 + i * np.pi * 2 / 3 + np.float64([0, -0.32, 0.32])
+        r = np.float64([3.4, 16.2, 16.2])
+        cut = np.maximum(cut, texture_outlines.fill([np.stack([224.9 + np.cos(a) * r, 94.4 + np.sin(a) * r], 1) * k], s.shape))
+    return cut
+
+
+def main_floor(s):
+    rects = []
+    for cy in range(4):
+        for cx in range(4):
+            if (cx, cy) in ((2, 0), (0, 3), (3, 1)):
+                rects += framed(cx * 64, cy * 64)
+            else:
+                rects.append((cx * 64, cy * 64, cx * 64 + 64, cy * 64 + 64))
+    r = slabs(s, rects, polish=0.10, vein=0.6, keep=0.45)
+    # Small light squares stand on their corners where four slabs meet.
+    x, y = grid(s.shape)
+    x, y = (x + 0.5) / s.scale, (y + 0.5) / s.scale
+    d = np.abs((x + 32) % 64 - 32) + np.abs((y + 32) % 64 - 32)
+    plain = np.ones(s.shape, np.float32)
+    for cx, cy in ((2, 0), (0, 3), (3, 1)):
+        plain *= 1 - inside(s, (cx * 64, cy * 64, cx * 64 + 64, cy * 64 + 64), 0.5)
+    edge = (10.5 - d) * s.scale * 0.7
+    top = smooth(0, 4, edge)
+    clouds, bold, _ = marble(s.shape, s.seed + 77, 200)
+    color = np.float32([0.90, 0.87, 0.79]) * (1 + 0.05 * clouds - 0.15 * bold)[..., None]
+    color = mix(np.float32([0.42, 0.39, 0.33]) * np.ones_like(color), color, smooth(-1.5, 1.5, edge)[..., None])
+    inlay = Result(color, top * 4, mix(0.6, 0.12, top))
+    r = paste(r, inlay, smooth(-3, -2, edge) * plain)
+    cut = medal(s)
+    px = max(s.shape) / 1024
+    # Dirt gathers along its edges.
+    edges = np.clip(blur(cut, 2.5 * px) * (1 - blur(cut, 2.5 * px)) * 4, 0, 1) * cut
+    r.color = r.color * (1 - 0.24 * cut - 0.22 * edges)[..., None]
+    r.height = r.height - 7 * px * blur(cut, px)
+    r.rough = mix(r.rough, 0.55, cut)
+    r.emblem = (198, 70, 250, 122)
+    return r
+
+
+def floor_pattern(s):
+    a, b, c, d = 12, 24.5, 103.5, 116
+    rects = [(a - 128 + 128, 0, d, a), (a, d, d, 128), (0, a, a, d), (d, a, 128, d),
+             (0, 0, a, a), (d, 0, 128, a), (0, d, a, 128), (d, d, 128, 128),
+             (a, a, b, b), (c, a, d, b), (a, c, b, d), (c, c, d, d),
+             (b, a, 56, b), (56, a, c, b), (b, c, 72, d), (72, c, c, d),
+             (a, b, b, 55.5), (a, 55.5, b, c), (c, b, d, 71.5), (c, 71.5, d, c),
+             (b, b, 64, 64), (64, b, c, 64), (b, 64, 64, c), (64, 64, c, c)]
+    r = slabs(s, rects, polish=0.10, vein=0.6, keep=0.3, joint=0.9)
+    # A faint sign lies under the scratches: a circle for certain. What is in it can't be read, so its shades stay as they are.
+    k, px = s.scale, s.shape[1] / 1024
+    x, y = grid(s.shape)
+    far = np.hypot((x + 0.5) / k - 64.5, (y + 0.5) / k - 64)
+    old, base = luma(s.enlarged(1.0)), luma(s.enlarged(6.0))
+    shade = np.clip((old - base) / base, -0.25, 0.25) * inside(s, (b, b, c, c), 2)
+    line = np.exp(-((far - 28.2) / 0.55) ** 2)
+    r.color = r.color * (1 + 0.9 * shade - 0.30 * line)[..., None]
+    r.height = r.height - 3 * px * line
+    r.rough = r.rough + 0.3 * line
+    return r
+
+
+def steps(s):
+    rects = rows_of([(8.5, 63, [27, 102.5]), (72, 127, [64.5])], 128)
+    r = slabs(s, rects, polish=0.22, vein=0.5, keep=0.4, joint=0.8)
+    band = np.maximum(inside(s, (-1, 0, 129, 9.5), 2), inside(s, (-1, 63, 129, 73), 2))
+    x, y = grid(s.shape)
+    y = ((y + 0.5) / s.scale) % 64
+    mold = carving(s, "marble", depth=0.2, rough=0.3, flatten=0.8)
+    # A rounded ledge.
+    mold.height = mold.height + 12 * np.sqrt(np.clip(1 - ((y - 4) / 5.5) ** 2, 0, 1)) * (max(s.shape) / 1024)
+    return paste(r, mold, band)
+
+
+def even(s, line, where):
+    """Straight moldings: one color all along each line. The steps in them are only from the compression."""
+    lines = np.where(where, np.floor(line).astype(int), -1)
+    for i in np.unique(lines[where]):
+        s.rgba[lines == i] = s.rgba[lines == i].mean(0)
+
+
+def warmth(s):
+    c = s.rgba
+    return c[..., 0] - c[..., 2]
+
+
+def crest(s):
+    """Half of the Hyrule crest, by hand: feathers and Triforce with straight edges. Its feet and the frame below come
+    from the original."""
+    wing = [(60.2, 28.3), (103.4, 43.8), (105.4, 37.4), (107.9, 35.6), (106.6, 40.2), (105.4, 46.5), (105.5, 52.9),
+            (107.5, 57.8), (111.6, 61.9), (118, 64.3), (119.8, 66), (120, 68.6), (118.6, 71), (116, 72), (112.8, 72),
+            (110, 87.4), (101.8, 86.8), (107.8, 70.4), (107.2, 68), (105.4, 67.6), (91.6, 83.4), (83.2, 76.2),
+            (102.6, 61.2), (102.4, 59.2), (100.8, 58.6), (73.8, 67.4), (67.9, 56.4), (100.8, 52.5), (100.8, 47),
+            (64.4, 42.2)]
+    triforce = [[(117.8, 39), (127.3, 53.4), (108.3, 53.4)], [(119, 37.3), (130, 20.5), (130, 37.3)]]
+    body = [(130, 60), (127, 63), (120.6, 76.5), (124.4, 84), (125, 92), (126.6, 99.5), (130, 102)]
+    drawn = np.zeros(s.shape, np.float32)
+    for shape in [wing, body] + triforce:
+        drawn = np.maximum(drawn, texture_outlines.fill([np.array(shape, np.float64) * s.scale], s.shape))
+    rest = warmth(s) > 0.08
+    y, x = np.mgrid[0:s.size[1], 0:s.size[0]]
+    even(s, y, ((y >= 104) & (y < 110)) | (y >= 119))
+    rest = np.where(y >= 104, (y < 110) | (y >= 119), rest)
+    rest = rest * ((y >= 104) | ((y > 86) & (x > 100) & (x < 122) & ~((y < 89) & (x < 112))))
+    return np.maximum(np.maximum(drawn, vine(s, 109, 128)), s.shape_of(rest))
+
+
+def turned(s, middle, rings, skip, joints=()):
+    """Stone moldings that run in circles: one profile all around, measured from the original. skip: pixels of it that
+    show something else. joints: angles of the cuts between its stones, in degrees, in the outermost ring."""
+    n = 16
+    l = luma(pad_source(s.rgba[..., :3], s.wraps, n))
+    base = np.maximum(blur(l, max(min(s.size) / 9, 5)), 0.03)
+    detail = ((l - base) / np.maximum(base, 0.15))[n:-n, n:-n]
+    y, x = np.mgrid[0:s.size[1], 0:s.size[0]] + 0.5
+    r = np.hypot(x - middle[0], y - middle[1])
+    fx, fy = grid(s.shape)
+    fx, fy = (fx + 0.5) / s.scale - middle[0], (fy + 0.5) / s.scale - middle[1]
+    fr = np.hypot(fx, fy)
+    field, where = np.zeros(s.shape, np.float32), np.zeros(s.shape, np.float32)
+    for inner, outer in rings:
+        at = np.arange(inner - 1, outer + 1.1, 0.5)
+        profile = [np.median(detail[(np.abs(r - a) < 0.6) & ~skip]) for a in at]
+        ring = smooth(inner - 0.5, inner + 1, fr) * smooth(outer + 0.5, outer - 1, fr)
+        field = mix(field, np.interp(fr, at, profile).astype(np.float32), ring)
+        where = np.maximum(where, ring)
+    inner, outer = rings[-1]
+    for angle in joints:
+        a = np.radians(angle)
+        off = fx * np.sin(a) - fy * np.cos(a)
+        ahead = fx * np.cos(a) + fy * np.sin(a) > 0
+        field = field - 0.22 * np.exp(-(off / 0.5) ** 2) * ahead * where * smooth(0.35, 0.5, (fr - inner) / (outer - inner))
+    near = pad_source(skip.astype(np.float32), s.wraps, 4)
+    return field, where * (1 - smooth(0.15, 0.6, s.crop(enlarge(blur(near, 1.2), s.scale), 4)))
+
+
+def crest_ground(s):
+    y, x = np.mgrid[0:s.size[1], 0:s.size[0]]
+    skip = spread_out((warmth(s) > 0.08).astype(np.float32)) > 0
+    return turned(s, (128, 107.7), [(66, 81), (89, 107)], skip | (y > 102),
+                  [260, 253, 240.5, 233, 214, 207.5, 200, 191])
+
+
+def lunette(s):
+    """The round arches on a capital."""
+    y = np.mgrid[0:s.size[1], 0:s.size[0]][0]
+    return turned(s, (32, 101.5), [(9, 22.5), (28.5, 33)], (y > 100) | (y < 60))
+
+
+def bumps(s, shapes, soft=0.5):
+    """Hand-drawn relief from full-size masks and their heights, later ones on top."""
+    field = np.zeros(s.shape, np.float32)
+    for mask, high in shapes:
+        field = mix(field, high, np.clip(mask, 0, 1))
+    return blur(field, soft * s.scale * 0.5)
+
+
+def rose(s):
+    """The round window on the pillars: twelve petals in a ring."""
+    x, y = grid(s.shape)
+    x, y = (x + 0.5) / s.scale, (y + 0.5) / s.scale - 22.5
+    r, k = np.hypot(x, y), s.scale
+
+    def up_to(a):
+        return smooth(-0.35, 0.35, a - r)
+
+    shapes = [(up_to(17.6), -0.4), (up_to(16.1), 0.25), (up_to(13.4), -0.5), (up_to(12.2), -0.3)]
+    for i in range(12):
+        a = np.radians(i * 30)
+        u, v = x * np.cos(a) + y * np.sin(a) - 8.2, -x * np.sin(a) + y * np.cos(a)
+        # Pointed towards the middle.
+        wide = 2.0 * np.clip(1 + u * 0.13, 0.2, 1.4)
+        shapes.append((smooth(-0.3, 0.3, (1 - np.hypot(u / 3.7, v / wide)) * 2), 0.28))
+    shapes += [(up_to(3.9), -0.4), (up_to(2.9), 0.25)]
+    return bumps(s, shapes), smooth(17.6, 16.9, r)
+
+
+def pierced(s):
+    """Wall with round hollows and crosses of four leaves."""
+    x, y = grid(s.shape)
+    x, y = (x + 0.5) / s.scale, (y + 0.5) / s.scale
+    deep = np.zeros(s.shape, np.float32)
+    # Distance to the nearest of each, which repeat every 32 pixels.
+    cx, cy = (x - 31.3 + 16) % 32 - 16, (y - 32 + 16) % 32 - 16
+    deep = smooth(-0.4, 0.4, 10.1 - np.hypot(cx, cy))
+    px, py = (x - 15.3 + 16) % 32 - 16, (y - 15.8 + 16) % 32 - 16
+    deep = np.maximum(deep, smooth(-0.4, 0.4, 4.3 - np.hypot(px, py)))
+    for ux, uy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+        along_it, across = px * ux + py * uy - 6.3, px * uy - py * ux
+        # Leaves with a blunt tip.
+        deep = np.maximum(deep, smooth(-0.1, 0.1, 1 - np.hypot(along_it / 5.6, across / 3.8)))
+    # Darkest where floor and sides meet.
+    corner = np.clip(blur(deep, 0.9 * s.scale) * (1 - blur(deep, 0.9 * s.scale)) * 4, 0, 1) * deep
+    return 0.06 - 0.28 * blur(deep, 0.25 * s.scale) - 0.16 * corner, np.ones(s.shape, np.float32)
+
+
+def ball(s):
+    """The glass ball in the gate."""
+    c = s.enlarged(0.5)
+    x, y = grid(s.shape)
+    # Its highlight is white.
+    shine = smooth(0.55, 0.65, luma(c)) * (x < 0.42 * s.shape[1]) * (y > 0.6 * s.shape[0]) * (y < 0.8 * s.shape[0])
+    return np.maximum(smooth(0.10, 0.20, c[..., 2] - c[..., 0]), shine)
+
+
+# The vine on the gilded borders, in pixels of the original: points a brush goes through, and its width from start to end.
+# It repeats every 64 pixels. The original is ten pixels high, so this is what its steps stand for.
+VINE = [
+    ([(5.6, 9.8), (5.1, 8.5), (3, 8.2), (1.1, 6.6), (1, 4.2), (2.6, 2.5), (5, 2.2), (7.3, 3.5), (8.5, 5.6), (9.6, 7.6), (11.6, 8.3),
+      (14, 7.8), (16.6, 7.6)], (0.5, 1.3, 1.5, 1.6, 1.5, 1.2, 0.9)),
+    ([(3.5, 0.6), (4, 2.3)], (0.6, 1.5)),
+    ([(16.8, 7.7), (15.3, 6.3), (14.4, 4.5), (13, 3.3), (11.6, 4), (11.3, 5.6), (12.5, 6.4)], (1.0, 1.7, 1.4, 0.9, 0.5)),
+    ([(20.6, 10.4), (19.5, 8.9), (18.1, 7.7), (19.7, 6.1), (21.8, 4.5), (24.3, 3.3), (26.6, 3.3), (28.8, 4.8), (31.2, 6.4),
+      (33.3, 8), (35.3, 9.2)], (0.4, 0.9, 1.5, 1.7, 1.5, 1.2, 0.8)),
+    ([(25, 1.6), (25.6, 3.2)], (0.6, 1.4)),
+    ([(29.6, 5.6), (28, 7), (25.4, 7.4), (23.4, 8.7)], (1.1, 1.1, 0.5)),
+    ([(34.3, 1.6), (35.2, 3.6), (35.5, 6.2), (35.3, 8.8), (37, 10.3), (39.6, 10.2)], (0.6, 1.2, 1.4, 1.1, 0.5)),
+    ([(35.5, 4.6), (37.8, 5), (40.2, 5), (42.2, 4), (44.8, 2.9)], (1.0, 1.3, 1.9, 2.1, 0.5)),
+    ([(41.4, 5), (42.2, 7.2), (43.5, 9.3), (45.6, 9.3), (46.8, 7.6), (47.3, 5.5), (48.8, 3.8), (51.2, 3.3), (53.2, 4.5), (54.6, 6.6),
+      (56.2, 8.3), (58.3, 8.4), (60.5, 7.5), (63, 7.4), (65.2, 7.2)], (1.2, 1.2, 1.3, 1.5, 1.6, 1.3, 1.1, 1.3)),
+    ([(47.2, 6), (48.8, 7.4), (51.2, 7.4), (53.2, 6.2)], (0.8, 1.1, 0.5)),
+    ([(58.3, 3.7), (60, 2.9), (61.8, 2.6), (63.2, 3.3), (65.2, 4)], (0.5, 1.4, 1.6, 1.3)),
+    ([(61.5, 0.9), (61.8, 2.6)], (0.5, 1.3)),
+]
+
+
+def vine(s, top, width):
+    """The ornament of the gilded borders drawn anew, with the old one taken out of the ground below it."""
+    drawn = np.zeros(s.shape, np.float32)
+    for left in range(-64, width, 64):
+        for points, widths in VINE:
+            line = (np.float64(points) + [left, top]) * s.scale
+            drawn = np.maximum(drawn, texture_outlines.stroke(line, np.float64(widths) * s.scale, s.shape))
+    drawn[:, width * s.scale:] = 0
+    y, x = np.mgrid[0:s.size[1], 0:s.size[0]]
+    band = (y > top) & (y <= top + 10) & (x < width)
+    light = luma(s.rgba)
+    ground = s.rgba.copy()
+    fill_in(ground, ~(band & (light > np.percentile(light[band], 45))))
+    s.rgba[band] = ground[band]
+    s.inlays.append((drawn, (0.60, 0.48, 0.22)))
+    return drawn
+
+
+def scroll(s):
+    """The gilded border: an ornament between gold moldings."""
+    y, x = np.mgrid[0:s.size[1], 0:s.size[0]]
+    molding = (y < 6) | ((y >= 16) & (y < 24))
+    even(s, y, molding)
+    return np.maximum(vine(s, 5, s.size[0]), s.shape_of(molding))
+
+
+def elevator(s):
+    """Stone with a piece of the gilded border in its corner."""
+    y, x = np.mgrid[0:s.size[1], 0:s.size[0]]
+    corner = (x < 64) & (y < 24)
+    molding = corner & ((y < 6) | (y >= 16))
+    even(s, y, molding)
+    return np.maximum(vine(s, 5, 64), s.shape_of(np.where(corner, molding, metal_mask(s.rgba))))
+
+
+def plaque(s):
+    """The alphabet in gold on marble, A to V starting with M, and A to Q over and over on the frame around it. Both are
+    too small in the original to trace, so they are read and written anew where they stood."""
+    y, x = np.mgrid[0:s.size[1], 0:s.size[0]] + 0.5
+    w, h = s.size
+    k = s.scale
+    edge = np.minimum(np.minimum(x, w - x), np.minimum(y, h - y))
+    # Light falls on the frame from one side, so each side has its own colors.
+    side = np.argmin(np.stack([x, w - x, y, h - y]), 0)
+    even(s, edge + side * 1000, (edge < 5) | ((edge > 15) & (edge < 20)))
+    # The bricks around the marble: their joints go straight through.
+    even(s, np.where(side < 2, y, x) + side * 1000, (edge > 20.9) & (edge < 27))
+    band = (edge > 5) & (edge < 15)
+    warm = spread_out((warmth(s) > 0.03).astype(np.float32)) > 0
+    written = (x > 55) & (x < 202) & (y > 38) & (y < 92)
+    fill_in(s.rgba, written & warm)
+    ground = s.rgba.copy()
+    fill_in(ground, ~(band & (luma(ground) > 0.82) & (warmth(s) < 0.06)))
+    s.rgba[band] = ground[band]
+
+    gold = np.zeros(s.shape, np.float32)
+    rows = (("MNOPQABCDEF", 59.6, (63.5, 79, 95, 108.5, 120.5, 134, 147.5, 160, 171.5, 183.5, 196.5)),
+            ("GHIJKLRSTUV", 83.6, (65, 79, 90, 100, 112.5, 123.5, 137.5, 152, 163.5, 175, 188)))
+    for text, line, centers in rows:
+        for letter, center in zip(text, centers):
+            left = center - hylian_letters.width(letter) * 0.097 / 2
+            gold = np.maximum(gold, hylian_letters.draw(letter, s.shape, lambda p: np.stack(
+                [p[:, 0] * 0.097 + left, line + (p[:, 1] - hylian_letters.LINE) * 0.12], 1) * k))
+
+    # One round of the text is 139 pixels long. Where each letter starts, and how far along each side begins.
+    starts = (-1, 8, 17.3, 23.6, 32, 40, 47, 57, 66, 71, 78.5, 86.5, 94, 104.5, 114, 123, 131)
+    # For each side how far the round has come, the first and last pixel for letters, and the way back to the picture.
+    sides = ((0, 0, w - 10, lambda a, b: (a + 5, b + 5)), (25, 0, w - 10, lambda a, b: (a + 5, b + h - 15)),
+             (7, 11, h - 21, lambda a, b: (w - 5 - b, a + 5)), (-3, 11, h - 21, lambda a, b: (b + 5, h - 5 - a)))
+    frame = np.zeros(s.shape, np.float32)
+    for phase, first, last, place in sides:
+        for n in range(-1, 3):
+            for letter, start in zip("ABCDEFGHIJKLMNOPQ", starts):
+                left = start + n * 139 - phase
+                # Nothing hangs down far enough to touch the molding.
+                hang = 0.25 if letter == "J" else 1
+                right = left + hylian_letters.width(letter) * 0.0645
+                if left < first - 1 or right > last + 1:
+                    continue
+                frame = np.maximum(frame, hylian_letters.draw(letter, s.shape, lambda p: np.stack(place(
+                    p[:, 0] * 0.0645 + left,
+                    9.3 + (p[:, 1] - hylian_letters.LINE) * np.where(p[:, 1] > hylian_letters.LINE, hang, 1) * 0.064), 1) * k))
+    s.inlays = [(gold, (0.80, 0.65, 0.33)), (frame, (0.50, 0.37, 0.13))]
+    rims = s.shape_of((edge < 5) | ((edge > 15) & (edge < 20)))
+    return np.maximum(np.maximum(gold, frame), rims)
+
+
+# Cut out of sheets of metal and bent, so without sharp corners.
+BENT = ("R_lv6stoppal*", "E_lv6_obj_swgate*", "l6_gold*", "R_goldami*")
+TILES = {"vein": 0.42, "polish": 0.10, "keep": 0.45, "contrast": 1.15}
+
+# First match wins. None leaves a texture alone: glows, masks, characters and what moves.
+RECIPES = [
+    ("R_corrido*", lambda s: slabs(s, grid_of(2, 128), **TILES)),
+    ("R_maintile*", main_floor),
+    ("E_floorpatern*", floor_pattern),
+    ("R_whitesquea*", lambda s: slabs(s, grid_of(2, 128), polish=0.34, vein=0.45, keep=0.5, tilt=0.3)),
+    ("R_planewall*", lambda s: slabs(s, grid_of(2, 128), polish=0.45, vein=0.4, keep=0.5, tilt=0.3, joint=1.4, bevel=4,
+                                     white_veins=True, dirt=(0.25, 0.26, 0.28))),
+    ("R_churchwall*", church_wall),
+    ("R_steps*", steps),
+    ("Q_RengaWall*", old_wall),
+    ("Q_BukimiTile*", lambda s: blocks(s, grid_of(2, 128), relief=0.25, rough=0.42, joint=3, bevel=5, keep=0.5,
+                                       cracks=0.5, dirt=(0.17, 0.16, 0.14))),
+    ("Q_RengaBroken*", rubble),
+    ("R_cercle*", lambda s: carving(s, metal=1.0)),
+    ("R_mableblack*", lambda s: carving(s, "marble", rough=0.18, flatten=0.35, smallest=14)),
+    ("E_mable3*", lambda s: slabs(s, [(-s.size[0], -s.size[1], s.size[0] * 2, s.size[1] * 2)], polish=0.2, keep=0.6)),
+    ("E_mable*", lambda s: carving(s, "marble", rough=0.2)),
+    ("E_hsma*", None), ("L_hsma*", None),
+    ("*line_mask*", None), ("*kira*", None), ("*glow*", None), ("light_*", None), ("moya_*", None), ("*_eye*", None),
+    ("lv6_siro*", None), ("test*", None), ("noise*", None), ("R_warpbaseline", None), ("R_warpbellline", None),
+    ("R_sekizoGeteline", None), ("P_white", None), ("Skz*", None), ("Q_saku*", None), ("R_sindenwind*", None),
+    ("Q_MaruMado*", None), ("R_windoshadowal*", None), ("zl2*", None), ("doku*", None),
+    ("R_goldline*", lambda s: carving(s, "marble", metal=scroll, rough=0.3)),
+    ("R_sindenzelda*", lambda s: carving(s, "stone", metal=crest, smallest=60, drawn=crest_ground)),
+    ("E_block03*", lambda s: slabs(s, [(0.5, 0.5, 63.5, 63), (0.5, 64, 63.5, 127.5)], polish=0.25, vein=0.9, keep=0.45, contrast=1.2,
+                                   white_veins=True, joint=1.2, dirt=(0.12, 0.16, 0.15))),
+    ("E_BrokenRengaWall*", broken_wall),
+    ("Q_RengaShimi*", lambda s: carving(s, "stone", depth=0.1, rough=0.8, flatten=0.1)),
+    ("E_lv6_kazari*", lambda s: carving(s, "stone", smallest=16)),
+    ("R_linepole*", lambda s: carving(s, "stone", depth=1.2, drawn=rose)),
+    ("R_releafwall2*", lambda s: carving(s, "stone", depth=3.0, drawn=pierced)),
+    ("R_poledeco3*", lambda s: carving(s, "stone", depth=1.2, drawn=lunette)),
+    ("R_kinbutigaku*", lambda s: carving(s, "marble", metal=plaque, depth=0.5, rough=0.3, flatten=0.12)),
+    ("R_lv6door*", lambda s: carving(s, "stone", metal="mixed", rough=0.5)),
+    ("R_lv6bossdoor*", lambda s: carving(s, "stone", metal="mixed", rough=0.5, smallest=14, faint=1.2)),
+    ("R_sekizoGete*", lambda s: carving(s, "stone", metal="mixed", rough=0.5, glass=ball)),
+    ("E_lv6r02_ramp*", lambda s: carving(s, metal=1.0)),
+    ("R_warpb*", lambda s: carving(s, metal=1.0, depth=1.2)),
+    ("R_lv6bota*", lambda s: carving(s, metal=1.0)),
+    ("j_l7Gold*", lambda s: carving(s, metal=1.0, depth=0.1)),
+    ("R_kinbuti*", lambda s: carving(s, metal="mixed")), ("R_tenbin*", lambda s: carving(s, metal="mixed")),
+    ("R_lv6stop*", lambda s: carving(s, metal=1.0)), ("R_goldami*", lambda s: carving(s, metal=1.0)),
+    ("l6_gold*", lambda s: carving(s, metal=1.0)), ("R_shatterhasira*", lambda s: carving(s, metal="mixed")),
+    ("E_lv6_obj_swgate*", lambda s: carving(s, metal="mixed")), ("R_lv6lamp*", lambda s: carving(s, metal="mixed")),
+    ("R_elevA00*", lambda s: carving(s, metal=elevator)), ("R_elev*", lambda s: carving(s, metal="mixed")), ("R_kirikae*", lambda s: carving(s, metal="mixed")),
+    ("R_spinerline*", lambda s: carving(s, metal="mixed")), ("E_spinerline*", lambda s: carving(s, metal="mixed")),
+    ("Q_Furiko*", lambda s: carving(s, metal=1.0)), ("Q_IronChain*", lambda s: carving(s, metal=1.0, smallest=40, faint=1.3)),
+    ("R_releafwall", lambda s: carving(s, "stone", depth=1.5)),
+    ("R_flowermar*", lambda s: carving(s, "marble", depth=1.4, rough=0.45)),
+    ("R_*", lambda s: carving(s, "stone", depth=1.2)),
+    ("E_*", lambda s: carving(s, "stone")),
+    ("Q_*", lambda s: carving(s, "stone", depth=1.2, rough=0.72)),
+]
+
+
+def recipe_for(name):
+    for pattern, recipe in RECIPES:
+        if fnmatch.fnmatchcase(name.lower(), pattern.lower()):
+            return recipe
+    return None
+
+
+# ---- files ---------------------------------------------------------------------------------------
+
+def to_bytes(a):
+    return (np.clip(a, 0, 1) * 255 + 0.5).astype(np.uint8)
+
+
+def write_png(path, rgba):
+    h, w, channels = rgba.shape
+    rows = np.zeros((h, w * channels + 1), np.uint8)
+    # Each row as the difference to the one above, which packs better.
+    rows[:, 0] = 2
+    flat = rgba.reshape(h, -1)
+    rows[0, 1:] = flat[0]
+    rows[1:, 1:] = flat[1:] - flat[:-1]
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    with open(path, "wb") as f:
+        f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6 if channels == 4 else 2, 0, 0, 0)) +
+                chunk(b"IDAT", zlib.compress(rows.tobytes(), 3)) + chunk(b"IEND", b""))
+
+
+def halve(a):
+    """In linear light."""
+    h, w = max(a.shape[0] // 2, 1), max(a.shape[1] // 2, 1)
+    if a.shape[0] > 1:
+        a = (a[0::2] + a[1::2]) / 2
+    if a.shape[1] > 1:
+        a = (a[:, 0::2] + a[:, 1::2]) / 2
+    return a.reshape(h, w, 4)
+
+
+def write_dds(path, rgba):
+    """Plain RGBA with all its smaller versions."""
+    levels, linear = [], np.concatenate([rgba[..., :3] ** 2.2, rgba[..., 3:]], -1)
+    while True:
+        levels.append(to_bytes(np.concatenate([linear[..., :3] ** (1 / 2.2), linear[..., 3:]], -1)).tobytes())
+        if linear.shape[0] == 1 and linear.shape[1] == 1:
+            break
+        linear = halve(linear)
+    h, w = rgba.shape[:2]
+    header = struct.pack("<4s7I44x", b"DDS ", 124, 0x2100F, h, w, w * 4, 0, len(levels))
+    header += struct.pack("<2I4s5I", 32, 0x41, b"\0\0\0\0", 32, 0xFF, 0xFF00, 0xFF0000, 0xFF000000)
+    header += struct.pack("<5I", 0x401008, 0, 0, 0, 0)
+    with open(path, "wb") as f:
+        f.write(header + b"".join(levels))
+
+
+def slopes(height, wraps):
+    p = pad_source(height, wraps, 1)
+    across = (p[1:-1, :-2] - p[1:-1, 2:]) * 0.5
+    down = (p[:-2, 1:-1] - p[2:, 1:-1]) * 0.5
+    length = np.sqrt(across ** 2 + down ** 2 + 1)
+    return across / length, down / length
+
+
+def likeness(s, color, part=None, alpha=None):
+    """How well the shapes still match the original, 1 is exactly: over the whole picture, and where it is worst."""
+    k = s.scale
+    h, w = s.size[1], s.size[0]
+    new, old = luma(color.reshape(h, k, w, k, 3).mean((1, 3))), luma(s.original[..., :3])
+    if alpha is not None:
+        # What is cut out is the design.
+        new = new * alpha.reshape(h, k, w, k).mean((1, 3))
+        old = old * (s.original[..., 3] > 0.5)
+    lines = drawn_lines(old)
+    new, old = (np.log(a + 0.06) for a in (new, old))
+    new, old = (blur(a, 0.6) - blur(a, 4) for a in (new, old))
+    if part:
+        x0, y0, x1, y1 = part
+        new, old, lines = (a[y0:y1, x0:x1] for a in (new, old, lines))
+        w, h = x1 - x0, y1 - y0
+    window = max(min(w, h) / 14, 4)
+    both, one, two = (blur(a * lines, window) for a in (new * old, new * new, old * old))
+    drawn = two > max(0.3 * float(two.mean()), 0.0008)
+    match = both / np.sqrt(np.maximum(one * two, 1e-10))
+    whole = float((lines * new * old).sum() /
+                  np.sqrt(max(float((lines * new ** 2).sum() * (lines * old ** 2).sum()), 1e-10)))
+    return whole, float(np.percentile(match[drawn], 3)) if drawn.any() else 1.0
+
+
+def redraw(job):
+    name, file, wraps, folder, looks, maps, target, preview = job
+    started = time.time()
+    s = Source(name, file, wraps, folder, target)
+    r = recipe_for(name)(s)
+    if s.cut_out and not s.stain:
+        alpha = s.rgba[..., 3]
+        if fnmatch.fnmatchcase(name, "E_wallpole*"):
+            alpha = (alpha + alpha[:, ::-1]) / 2  # a window, the same on both sides
+        r.alpha = s.shape_of(alpha, curved=any(fnmatch.fnmatchcase(name, n) for n in BENT))
+        # Rounded towards its edges.
+        for wide, high in ((0.35, 6), (0.8, 8), (1.5, 8)):
+            r.height = r.height + high * max(s.shape) / 1024 * blur(r.alpha, s.scale * wide)
+    elif s.rgba[..., 3].min() < 0.99:
+        r.alpha = s.crop(enlarge(pad_source(s.rgba[..., 3], s.wraps, 4), s.scale), 4)
+    # Symbols, lettering and patterns have to stay what they are. Better the original than one that lost its shapes.
+    whole, worst = likeness(s, r.color, r.emblem, r.alpha if s.cut_out else None)
+    about = "%s %dx%d %.1f s, shapes %.2f, worst %.2f" % (name, s.shape[1], s.shape[0], time.time() - started, whole, worst)
+    # What is drawn by hand has no painted light around it, unlike the original, so it only has to lie in the same place.
+    lost = whole < 0.5 if r.emblem or r.by_hand else r.drawn and (whole < 0.8 or worst < 0.55)
+    files = [os.path.join(looks, file + ".dds")] + [os.path.join(maps, file + end) for end in ("_material.png", "_color.png")]
+    across, down = slopes(r.height, wraps)
+    if preview:
+        up = np.sqrt(np.clip(1 - across ** 2 - down ** 2, 0, 1))
+        light = np.clip((across * -0.55 + down * -0.55 + up * 0.63) / 0.63, 0, 2.2)
+        lit = np.clip(r.color ** 2.2 * light[..., None], 0, 1) ** (1 / 2.2)
+        k = s.scale
+        old = np.repeat(np.repeat(load_tga(os.path.join(folder, file + ".tga")), k, 0), k, 1)
+        through = np.float32([0.16, 0.18, 0.24])
+        old = mix(through, old[..., :3], old[..., 3:]) if s.cut_out else old[..., :3]
+        new, lit = (mix(through, c, r.alpha[..., None]) if s.cut_out else c for c in (r.color, lit))
+        write_png(os.path.join(preview, name + ".png"), to_bytes(np.concatenate([old, new, lit], 1)))
+    if lost:
+        for path in files:
+            if os.path.exists(path):
+                os.remove(path)
+        return about + ": LOST ITS SHAPES, original kept"
+    rgba = np.concatenate([r.color, r.alpha[..., None]], -1)
+    write_dds(files[0], rgba)
+    write_png(files[1], to_bytes(
+        np.stack([across * 0.5 + 0.5, down * 0.5 + 0.5, r.rough, r.metal], -1)))
+    # Rays don't need it that sharp.
+    small = rgba
+    while max(small.shape) > 256:
+        small = halve(small)
+    write_png(files[2], to_bytes(small))
+    return about
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("user", help="user folder of the game")
+    parser.add_argument("names", nargs="*", help="textures to redraw, * stands for anything")
+    parser.add_argument("--size", type=int, default=1024, help="longest side, default 1024")
+    parser.add_argument("--preview", help="folder for pictures of old, new, and new in a light from the top left")
+    parser.add_argument("--jobs", type=int, default=max((os.cpu_count() or 2) - 3, 1))
+    args = parser.parse_args()
+
+    folder = os.path.join(args.user, "mod_data", MOD, "textures")
+    looks = os.path.join(args.user, "texture_replacements", "redrawn")
+    maps = os.path.join(args.user, "mod_data", MOD, "materials", "redrawn")
+    for path in (looks, maps, args.preview):
+        if path:
+            os.makedirs(path, exist_ok=True)
+    jobs, seen = [], set()
+    with open(os.path.join(folder, "textures.tsv"), encoding="utf-8", errors="replace") as f:
+        for line in f:
+            file, name, _, wrap_s, wrap_t = line.rstrip("\n").split("\t")
+            if file in seen or recipe_for(name) is None:
+                continue
+            if args.names and not any(fnmatch.fnmatchcase(name, n) for n in args.names):
+                continue
+            seen.add(file)
+            jobs.append((name, file, (int(wrap_s), int(wrap_t)), folder, looks, maps, args.size, args.preview))
+    failed = 0
+    with concurrent.futures.ProcessPoolExecutor(args.jobs) as pool:
+        for job, future in [(j, pool.submit(redraw, j)) for j in jobs]:
+            try:
+                print(future.result(), flush=True)
+            except Exception as error:
+                failed += 1
+                print("%s failed: %r" % (job[0], error), flush=True)
+    print("%d redrawn, %d failed" % (len(jobs) - failed, failed))
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

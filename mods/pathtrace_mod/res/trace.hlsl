@@ -185,9 +185,8 @@ void main(uint3 id : SV_DispatchThreadID) {
     if (under.geom != ~0u) {
         const Geom g = Geoms[under.geom];
         Corner c = cornerOf(g, under.primitive, under.corners.bary.yz);
-        const float pixelSize = distance(worldAt(uv + float2(0, 1.0 / Size.y), depth), pos) /
-                                sqrt(max(abs(dot(geoN, view)), 0.05));
-        m = materialAt(g, c, under.corners, pos, view, pixelSize, n);
+        const float pixelSize = distance(worldAt(uv + float2(0, 1.0 / Size.y), depth), pos);
+        m = materialAt(g, c, under.corners, pos, view, pixelSize, max(abs(dot(geoN, view)), 0.05), n);
         // The dark parts of painted textures are deep or matte: black fur, soot, joints. An even sheen would turn them
         // gray. Polished black stays as it is.
         m.f0 *= lerp(1, saturate(0.1 + 8 * luma(albedo)), smoothstep(0.35, 0.6, m.roughness));
